@@ -356,6 +356,7 @@ namespace rachis::metal
     [[nodiscard]] Status injectMetalDeviceLoss(DeviceFaultStatus status = DeviceFaultStatus::removed);
     [[nodiscard]] Status notifySurfaceHostClose(SurfaceHandle surface);
     [[nodiscard]] void* boundNativeMetalDeviceHandle() noexcept;
+    [[nodiscard]] std::uint32_t boundAppleGpuFamily() noexcept;
     [[nodiscard]] std::uint64_t boundSamplerGpuResourceId(SamplerHandle sampler) noexcept;
 
     struct MetalTextureNativeState final
