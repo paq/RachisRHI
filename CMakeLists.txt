@@ -2505,6 +2505,7 @@ if(rachis_build_tests)
         tests/core/FrontendDefaultsAndInternalsContractTests.cpp
         tests/core/FrontendValidationContractTests.cpp
         tests/core/HandleTableTests.cpp
+        tests/core/InPlaceBindingRetentionTests.cpp
         tests/core/PipelineLayoutDerivationTests.cpp
         tests/core/PresentTimingHistoryTests.cpp
         tests/core/RayTracingShaderTableLayoutTests.cpp
@@ -2920,6 +2921,7 @@ if(rachis_build_tests)
             tests/core/FrontendDefaultsAndInternalsContractTests.cpp
             tests/core/FrontendValidationContractTests.cpp
             tests/core/HandleTableTests.cpp
+            tests/core/InPlaceBindingRetentionTests.cpp
             tests/core/PipelineLayoutDerivationTests.cpp
             tests/core/PresentTimingHistoryTests.cpp
             tests/core/RayTracingShaderTableLayoutTests.cpp
@@ -3059,6 +3061,7 @@ if(rachis_build_tests)
             tests/core/FrontendDefaultsAndInternalsContractTests.cpp
             tests/core/FrontendValidationContractTests.cpp
             tests/core/HandleTableTests.cpp
+            tests/core/InPlaceBindingRetentionTests.cpp
             tests/core/PipelineLayoutDerivationTests.cpp
             tests/core/PresentTimingHistoryTests.cpp
             tests/core/RayTracingShaderTableLayoutTests.cpp
