@@ -21,6 +21,7 @@ namespace rachis::metal
 {
 #ifdef RACHIS_TESTING
     class MetalCommitFeedbackGate;
+    struct MetalBindingSetStorage;
 #endif
 
     struct MetalDeviceNative;
@@ -74,6 +75,7 @@ namespace rachis::metal
         [[nodiscard]] std::uint64_t samplerGpuResourceIdForTesting(SamplerHandle sampler) const noexcept;
         [[nodiscard]] std::optional<MetalTextureNativeState> textureNativeStateForTesting(
             TextureHandle texture) const noexcept;
+        [[nodiscard]] MetalBindingSetStorage bindingSetStorageForTesting(BindingSetHandle set) const;
 #endif
         [[nodiscard]] Status copyBuffersImmediate(BufferHandle source,
                                                   BufferHandle destination,
