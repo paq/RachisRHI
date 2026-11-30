@@ -989,6 +989,7 @@ namespace rachis::metal
         std::mutex mutex;
         std::condition_variable arrived;
         bool done = false;
+        std::uint64_t startedNs = 0;
         __strong id<CAMetalDrawable> drawable = nil;
     };
 

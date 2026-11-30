@@ -34,6 +34,12 @@ namespace rachis::metal
             {
                 return true;
             }
+#ifdef RACHIS_TESTING
+            if (test::ignoreWindowOcclusionState().load(std::memory_order_acquire))
+            {
+                return false;
+            }
+#endif
             const id occlusion = [window valueForKey:@"occlusionState"];
             return occlusion != nil && ([occlusion unsignedIntegerValue] & metalOcclusionStateVisible) == 0;
         }
@@ -887,6 +893,7 @@ namespace rachis::metal
         [[nodiscard]] std::shared_ptr<MetalDrawableFetch> startMetalDrawableFetch(CAMetalLayer* layer)
         {
             auto fetch = std::make_shared<MetalDrawableFetch>();
+            fetch->startedNs = metalNowNs();
             const std::shared_ptr<MetalDrawableFetch> pending = fetch;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
               id<CAMetalDrawable> const drawable = nextMetalDrawable(layer);
@@ -1085,6 +1092,27 @@ namespace rachis::metal
             return {};
         }
 
+        constexpr auto metalDrawableStarvationBound = std::chrono::milliseconds(100);
+        constexpr auto metalStarvedDrawableGrace = std::chrono::milliseconds(10);
+
+        [[nodiscard]] std::chrono::nanoseconds metalDrawableStarvationWait(const MetalDrawableFetch& fetch,
+                                                                           const MetalViewVisibility* visibility,
+                                                                           std::uint64_t poolFreedNs) noexcept
+        {
+            auto bound = std::chrono::nanoseconds(metalDrawableStarvationBound);
+            if (visibility != nullptr)
+            {
+                const auto refresh =
+                    std::chrono::nanoseconds(visibility->maxRefreshIntervalNs.load(std::memory_order_acquire));
+                bound = std::clamp(3 * refresh, bound, std::chrono::nanoseconds(std::chrono::seconds(1)));
+            }
+            const auto startedNs = std::max(fetch.startedNs, poolFreedNs);
+            const auto waitedNs = metalNowNs() - std::min(startedNs, metalNowNs());
+            const auto waited = std::chrono::nanoseconds(static_cast<std::int64_t>(waitedNs));
+            return std::max(waited >= bound ? std::chrono::nanoseconds::zero() : bound - waited,
+                            std::chrono::nanoseconds(metalStarvedDrawableGrace));
+        }
+
         [[nodiscard]] Error metalAcquireExpiry(const detail::AcquireDeadline& deadline, std::string message)
         {
             auto error = metalSelectionError(ErrorCode::notReady, std::move(message));
@@ -1125,6 +1153,7 @@ namespace rachis::metal
         }
 #endif
         const auto record = ready->first;
+        std::uint64_t poolFreedNs = 0;
         if (record->inFlightPresents >= metalDrawableCount(record->desc.presentMode) && !record->inFlight.empty())
         {
             const auto backend = native_;
@@ -1156,6 +1185,7 @@ namespace rachis::metal
                 return std::unexpected(metalAcquireExpiry(
                     deadline, "The CAMetalLayer drawable pool is exhausted until a present retires."));
             }
+            poolFreedNs = metalNowNs();
         }
 
         for (;;)
@@ -1178,8 +1208,15 @@ namespace rachis::metal
             {
                 visibility = (*surface)->viewVisibility;
             }
+            const auto starvationWait = deadline.timed()
+                                            ? std::chrono::nanoseconds::zero()
+                                            : metalDrawableStarvationWait(*fetch, visibility.get(), poolFreedNs);
             lock.unlock();
-            const bool arrived = waitForMetalDrawableFetch(fetch, deadline, std::move(visibility));
+            const bool arrived =
+                deadline.timed() ? waitForMetalDrawableFetch(fetch, deadline, std::move(visibility))
+                                 : waitForMetalDrawableFetch(fetch,
+                                                             detail::AcquireDeadline(starvationWait, starvationWait),
+                                                             std::move(visibility));
             auto active = requireActive();
             if (!deadline.relock(lock))
             {
@@ -1199,6 +1236,13 @@ namespace rachis::metal
                 if (!ready)
                 {
                     return std::unexpected(std::move(ready.error()));
+                }
+                if (!deadline.timed())
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::notReady,
+                        "CAMetalLayer has not returned a drawable within the starvation bound (the window may be "
+                        "covered); acquire returned without waiting further while the drawable request continues."));
                 }
                 return std::unexpected(
                     metalAcquireExpiry(deadline, "CAMetalLayer did not return a drawable within the acquire timeout."));

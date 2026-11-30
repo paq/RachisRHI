@@ -381,6 +381,11 @@ void* rxMetalTestCreateWindow(void* layer, double x, double y, double width, dou
           content.wantsLayer = YES;
           content.layer = metalLayer;
           window.contentView = content;
+          if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited)
+          {
+              [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+          }
+          [NSApp activate];
           [window orderFrontRegardless];
           retainedWindow = (__bridge_retained void*)window;
           retainedView = (__bridge_retained void*)content;
