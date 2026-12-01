@@ -1,7 +1,9 @@
 #include "Metal/MetalInternal.h"
 
 @interface RachisMetalWindowObserver : NSObject
-- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility;
+- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility view:(id)view;
+- (void)start;
+- (void)stop;
 - (void)windowStateChanged:(NSNotification*)notification;
 @end
 
@@ -12,6 +14,36 @@ namespace rachis::metal
     {
 
         constexpr NSUInteger nsWindowOcclusionStateVisible = 1U << 1U;
+
+        // Window and screen notifications plus KVO on the view's hidden flag keep the cached visibility
+        // current. Changes nothing reports (a view moved to another window, a hidden ancestor) are picked up
+        // by at most one main-queue refresh per backstop interval, so per-frame queries post nothing.
+        constexpr auto metalVisibilityBackstop = std::chrono::milliseconds(250);
+
+        [[nodiscard]] std::uint64_t metalNowNs() noexcept
+        {
+            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
+                                                  std::chrono::steady_clock::now().time_since_epoch())
+                                                  .count());
+        }
+
+        void postMetalMainQueue(dispatch_block_t block) noexcept
+        {
+#ifdef RACHIS_TESTING
+            test::viewVisibilityMainQueuePosts().fetch_add(1, std::memory_order_relaxed);
+#endif
+            dispatch_async(dispatch_get_main_queue(), block);
+        }
+
+        void runMetalOnMain(dispatch_block_t block) noexcept
+        {
+            if ([NSThread isMainThread])
+            {
+                block();
+                return;
+            }
+            postMetalMainQueue(block);
+        }
 
         [[nodiscard]] bool metalWindowOccluded(id window) noexcept
         {
@@ -92,19 +124,9 @@ namespace rachis::metal
                 return;
             }
             RachisMetalWindowObserver* const observer =
-                [[RachisMetalWindowObserver alloc] initWithVisibility:visibility];
-            NSNotificationCenter* const center = [NSNotificationCenter defaultCenter];
-            for (NSString* name in @[
-                     @"NSWindowDidChangeOcclusionStateNotification",
-                     @"NSWindowDidMiniaturizeNotification",
-                     @"NSWindowDidDeminiaturizeNotification",
-                     @"NSWindowDidChangeScreenNotification",
-                     @"NSWindowWillCloseNotification",
-                 ])
-            {
-                [center addObserver:observer selector:@selector(windowStateChanged:) name:name object:nil];
-            }
+                [[RachisMetalWindowObserver alloc] initWithVisibility:visibility view:visibility->view];
             visibility->windowObserver = observer;
+            [observer start];
         }
 
         void stopObservingMetalWindowState(MetalViewVisibility* visibility) noexcept
@@ -113,8 +135,25 @@ namespace rachis::metal
             {
                 return;
             }
-            [[NSNotificationCenter defaultCenter] removeObserver:visibility->windowObserver];
+            [(RachisMetalWindowObserver*)visibility->windowObserver stop];
             visibility->windowObserver = nil;
+        }
+
+        void readMetalViewVisibility(MetalViewVisibility& visibility) noexcept
+        {
+            @autoreleasepool
+            {
+                id const view = visibility.view;
+                id const window = view != nil ? [view valueForKey:@"window"] : nil;
+                const bool hidden = metalReadViewHidden(view, window);
+                visibility.hidden.store(hidden, std::memory_order_release);
+                readMetalViewScreen(window, hidden, visibility);
+                visibility.refreshedNs.store(metalNowNs(), std::memory_order_release);
+                if (hidden)
+                {
+                    wakeMetalDrawableWaiter(visibility);
+                }
+            }
         }
 
         void refreshMetalViewVisibility(const std::shared_ptr<MetalViewVisibility>& visibility) noexcept
@@ -125,18 +164,7 @@ namespace rachis::metal
             }
             if ([NSThread isMainThread])
             {
-                @autoreleasepool
-                {
-                    id const view = visibility->view;
-                    id const window = view != nil ? [view valueForKey:@"window"] : nil;
-                    const bool hidden = metalReadViewHidden(view, window);
-                    visibility->hidden.store(hidden, std::memory_order_release);
-                    readMetalViewScreen(window, hidden, *visibility);
-                    if (hidden)
-                    {
-                        wakeMetalDrawableWaiter(*visibility);
-                    }
-                }
+                readMetalViewVisibility(*visibility);
                 return;
             }
             if (visibility->refreshQueued.exchange(true, std::memory_order_acq_rel))
@@ -144,10 +172,27 @@ namespace rachis::metal
                 return;
             }
             const std::shared_ptr<MetalViewVisibility> pending = visibility;
-            dispatch_async(dispatch_get_main_queue(), ^{
+            postMetalMainQueue(^{
+              readMetalViewVisibility(*pending);
               pending->refreshQueued.store(false, std::memory_order_release);
-              refreshMetalViewVisibility(pending);
             });
+        }
+
+        void pollMetalViewVisibility(const std::shared_ptr<MetalViewVisibility>& visibility) noexcept
+        {
+            if (visibility == nullptr)
+            {
+                return;
+            }
+            const auto refreshedNs = visibility->refreshedNs.load(std::memory_order_acquire);
+            const auto nowNs = metalNowNs();
+            const auto backstopNs =
+                static_cast<std::uint64_t>(std::chrono::nanoseconds(metalVisibilityBackstop).count());
+            if (refreshedNs != 0 && nowNs - refreshedNs < backstopNs)
+            {
+                return;
+            }
+            refreshMetalViewVisibility(visibility);
         }
 
     } // namespace
@@ -236,7 +281,7 @@ namespace rachis::metal
             {
                 return false;
             }
-            refreshMetalViewVisibility(surface.viewVisibility);
+            pollMetalViewVisibility(surface.viewVisibility);
             return surface.viewVisibility->hidden.load(std::memory_order_acquire);
         }
 
@@ -362,13 +407,6 @@ namespace rachis::metal
 
     namespace
     {
-
-        [[nodiscard]] std::uint64_t metalNowNs() noexcept
-        {
-            return static_cast<std::uint64_t>(std::chrono::duration_cast<std::chrono::nanoseconds>(
-                                                  std::chrono::steady_clock::now().time_since_epoch())
-                                                  .count());
-        }
 
         void dropAcquiredSwapchainLease(MetalDeviceNative& native, MetalSwapchainRecord& record) noexcept
         {
@@ -1633,7 +1671,7 @@ namespace rachis::metal
             surface != nullptr && *surface != nullptr && (*surface)->viewVisibility != nullptr)
         {
             const auto& visibility = *(*surface)->viewVisibility;
-            refreshMetalViewVisibility((*surface)->viewVisibility);
+            pollMetalViewVisibility((*surface)->viewVisibility);
             timings.refreshIntervalNs = visibility.minRefreshIntervalNs.load(std::memory_order_acquire);
             timings.maxRefreshIntervalNs = visibility.maxRefreshIntervalNs.load(std::memory_order_acquire);
             if (timings.refreshIntervalNs == 0 || timings.maxRefreshIntervalNs < timings.refreshIntervalNs)
@@ -1652,19 +1690,92 @@ namespace rachis::metal
 
 } // namespace rachis::metal
 
+namespace rachis::metal
+{
+
+    MetalViewVisibility::~MetalViewVisibility()
+    {
+        [(RachisMetalWindowObserver*)windowObserver stop];
+    }
+
+} // namespace rachis::metal
+
+namespace
+{
+
+    char metalViewHiddenKey = 0;
+    void* const metalViewHiddenContext = &metalViewHiddenKey;
+
+} // namespace
+
 @implementation RachisMetalWindowObserver
 {
     std::weak_ptr<rachis::metal::MetalViewVisibility> _visibility;
+    id _view;
+    // Main thread only.
+    BOOL _observingView;
+    BOOL _stopped;
 }
 
-- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility
+- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility view:(id)view
 {
     self = [super init];
     if (self != nil)
     {
         _visibility = std::move(visibility);
+        _view = view;
     }
     return self;
+}
+
+- (void)start
+{
+    NSNotificationCenter* const center = [NSNotificationCenter defaultCenter];
+    for (NSString* name in @[
+             @"NSWindowDidChangeOcclusionStateNotification",
+             @"NSWindowDidMiniaturizeNotification",
+             @"NSWindowDidDeminiaturizeNotification",
+             @"NSWindowDidChangeScreenNotification",
+             @"NSWindowWillCloseNotification",
+             @"NSApplicationDidChangeScreenParametersNotification",
+         ])
+    {
+        [center addObserver:self selector:@selector(windowStateChanged:) name:name object:nil];
+    }
+    rachis::metal::runMetalOnMain(^{
+      if (self->_stopped || self->_view == nil)
+      {
+          return;
+      }
+      [self->_view addObserver:self forKeyPath:@"hidden" options:0 context:metalViewHiddenContext];
+      self->_observingView = YES;
+    });
+}
+
+- (void)stop
+{
+    [[NSNotificationCenter defaultCenter] removeObserver:self];
+    rachis::metal::runMetalOnMain(^{
+      self->_stopped = YES;
+      if (self->_observingView)
+      {
+          [self->_view removeObserver:self forKeyPath:@"hidden" context:metalViewHiddenContext];
+          self->_observingView = NO;
+      }
+    });
+}
+
+- (void)observeValueForKeyPath:(NSString*)keyPath
+                      ofObject:(id)object
+                        change:(NSDictionary<NSKeyValueChangeKey, id>*)change
+                       context:(void*)context
+{
+    if (context != metalViewHiddenContext)
+    {
+        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
+        return;
+    }
+    rachis::metal::refreshMetalViewVisibility(_visibility.lock());
 }
 
 - (void)windowStateChanged:(NSNotification*)notification
