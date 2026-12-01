@@ -2,9 +2,14 @@
 
 ## Unreleased
 
-- C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`): `rachis_device_capabilities` adds `max_storage_buffer_binding_size`, `max_uniform_buffer_binding_size`, and `min_storage_buffer_offset_alignment`.
+- C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`): `rachis_device_capabilities` adds `max_storage_buffer_binding_size`, `max_uniform_buffer_binding_size`, `min_storage_buffer_offset_alignment`, `swapchain_view_formats`, and `reserved1`; `rachis_texture_desc` and `rachis_swapchain_desc` add `view_formats`, `view_format_count`, and `reserved0`; `rachis_swapchain_image` adds `view_format_render_target_view`.
 - `DeviceLimits::maxStorageBufferBindingSize` and `DeviceLimits::minStorageBufferOffsetAlignment` report the largest storage buffer binding and its offset alignment on every backend (see [Buffer binding limits](docs/using.md#buffer-binding-limits)).
 - Direct3D 12: storage buffer bindings of more than `2^27` elements now fail with `ErrorCode::invalidArgument` instead of creating a view Direct3D 12 does not allow.
+- View formats for sRGB targets (see [View formats](docs/using.md#view-formats)):
+  - `rachis_texture_desc` adds `view_formats` and `view_format_count`, mapped to `TextureDesc::viewFormats` with the same validation.
+  - `SwapchainDesc::viewFormats` and `rachis_swapchain_desc` `view_formats` / `view_format_count` declare the sRGB or UNORM counterpart of the swapchain format. Each acquired image then carries a borrowed render-target view in that format: `AcquiredSwapchainImage::viewFormatRenderTargetView` and `rachis_swapchain_image` `view_format_render_target_view`.
+  - `DeviceCapabilities::swapchainViewFormats` and `rachis_device_capabilities` `swapchain_view_formats` report support: always on Direct3D 12 and Metal, and on Vulkan when the device exposes `VK_KHR_swapchain_mutable_format`. Without it, creating a swapchain with view formats fails with `ErrorCode::unsupported`.
+  - Metal: a swapchain with view formats keeps `CAMetalLayer.framebufferOnly` off so its drawable textures can be viewed in another pixel format.
 - Vulkan: if a driver reports `0` for a buffer binding range or offset alignment, RachisRHI now reports and enforces the weakest value the Vulkan specification allows.
 
 ## 0.5.1

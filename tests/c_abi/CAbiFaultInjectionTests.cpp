@@ -1094,7 +1094,7 @@ TEST_CASE("CAbiBorrowedImageHandles suspends restores and erases in O(1) without
     swapchainA.eraseSuspended(tokens, suspendedAgain);
     CHECK(tokens.find(texA) == nullptr);
     CHECK(tokens.find(viewA) == nullptr);
-    CHECK(swapchainA.handles() == std::array<rachis_handle, 2>{0, 0});
+    CHECK(swapchainA.handles() == std::array<rachis_handle, 3>{0, 0, 0});
     CHECK(tokens.find(texB)->native == 0xB001U);
     CHECK(tokens.find(viewB)->native == 0xB002U);
     CHECK(tokens.size() == liveResourceCount + 2);
@@ -2869,6 +2869,209 @@ TEST_CASE("C ABI destroys a swapchain with an acquired image and its surface aft
     released("rachis_command_pool_destroy", rachis_command_pool_destroy(device.get(), copyPool, &error));
     CHECK(rachis_swapchain_destroy(device.get(), swapchain, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_surface_destroy(device.get(), surface, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+}
+#endif
+
+#if RACHIS_CABI_FAULT_HAS_SURFACE_HOST
+TEST_CASE("C ABI swapchains render through the borrowed view-format render-target view",
+          "[size:large]" RACHIS_CABI_PRESENT_DESKTOP_REQUIRES RACHIS_CABI_DEVICE_REQUIRES
+          "[rachis][cabi][swapchain][view-formats]")
+{
+    const SurfaceHost host;
+    REQUIRE(host.valid());
+    auto error = makeError();
+    auto device = createDevice(error);
+    const auto surfaceDesc = host.surfaceDesc();
+    rachis_handle surface = 0;
+    requireOk(rachis_surface_create(device.get(), &surfaceDesc, &surface, &error), error);
+    rachis_surface_capabilities capabilities{};
+    capabilities.struct_size = sizeof(capabilities);
+    requireOk(rachis_surface_query_capabilities(device.get(), surface, &capabilities, &error), error);
+    const bool srgb = std::any_of(capabilities.formats,
+                                  capabilities.formats + capabilities.format_count,
+                                  [](const rachis_surface_format& format) {
+                                      return format.format == RACHIS_FORMAT_BGRA8_UNORM_SRGB &&
+                                             format.color_space == RACHIS_COLOR_SPACE_SRGB_NONLINEAR;
+                                  });
+    if (!srgb || (capabilities.usages & RACHIS_TEXTURE_COPY_SOURCE) == 0)
+    {
+        requireOk(rachis_surface_destroy(device.get(), surface, &error), error);
+        SKIP("The surface has no copyable bgra8 sRGB swapchain format.");
+    }
+
+    rachis_swapchain_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.surface = surface;
+    desc.width = capabilities.preferred_width == 0 ? SurfaceHost::width : capabilities.preferred_width;
+    desc.height = capabilities.preferred_height == 0 ? SurfaceHost::height : capabilities.preferred_height;
+    desc.image_count = std::max(capabilities.min_image_count,
+                                std::min(capabilities.max_image_count == 0 ? 3U : capabilities.max_image_count, 3U));
+    desc.format = RACHIS_FORMAT_BGRA8_UNORM_SRGB;
+    desc.color_space = RACHIS_COLOR_SPACE_SRGB_NONLINEAR;
+    desc.usage = RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_COPY_SOURCE;
+    desc.present_mode = RACHIS_PRESENT_FIFO;
+
+    const auto rejects = [&](const std::uint32_t* formats, std::uint32_t count, std::uint32_t reserved) {
+        auto invalid = desc;
+        invalid.view_formats = formats;
+        invalid.view_format_count = count;
+        invalid.reserved0 = reserved;
+        rachis_handle swapchain = 0;
+        CHECK(rachis_swapchain_create(device.get(), &invalid, &swapchain, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+        CHECK(swapchain == 0);
+    };
+    const std::array<std::uint32_t, 1> unorm{RACHIS_FORMAT_BGRA8_UNORM};
+    const std::array<std::uint32_t, 1> unknownFormat{RACHIS_FORMAT_UNKNOWN};
+    const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_RGBA8_UNORM};
+    const std::array<std::uint32_t, 1> same{RACHIS_FORMAT_BGRA8_UNORM_SRGB};
+    rejects(nullptr, 1, 0);
+    rejects(unknownFormat.data(), 1, 0);
+    rejects(incompatible.data(), 1, 0);
+    rejects(same.data(), 1, 0);
+    rejects(unorm.data(), 1, 1);
+
+    rachis_device_capabilities deviceCapabilities{};
+    deviceCapabilities.struct_size = sizeof(deviceCapabilities);
+    requireOk(rachis_device_query_capabilities(device.get(), &deviceCapabilities, &error), error);
+    desc.view_formats = unorm.data();
+    desc.view_format_count = static_cast<std::uint32_t>(unorm.size());
+    rachis_handle swapchain = 0;
+    if (deviceCapabilities.swapchain_view_formats == 0)
+    {
+        CHECK(rachis_swapchain_create(device.get(), &desc, &swapchain, &error) == RACHIS_STATUS_UNSUPPORTED);
+        requireOk(rachis_surface_destroy(device.get(), surface, &error), error);
+        SKIP("The device reports no swapchain view-format support.");
+    }
+    requireOk(rachis_swapchain_create(device.get(), &desc, &swapchain, &error), error);
+    const auto pool = createPool(device.get(), RACHIS_QUEUE_GRAPHICS, error);
+
+    // Clearing to 0.2 through the UNORM view stores 51; through the sRGB view it stores the encoded 124.
+    const auto clearFrame = [&](bool throughUnorm, std::uint8_t expected) {
+        const auto image = acquireSwapchainImage(device.get(), swapchain, error);
+        REQUIRE(image.view_format_render_target_view != 0);
+        CHECK(image.view_format_render_target_view != image.render_target_view);
+        CHECK(image.format == RACHIS_FORMAT_BGRA8_UNORM_SRGB);
+        CHECK(rachis_texture_view_destroy(device.get(), image.view_format_render_target_view, &error) ==
+              RACHIS_STATUS_INVALID_ARGUMENT);
+
+        rachis_buffer_texture_region region{};
+        region.aspect = RACHIS_ASPECT_COLOR;
+        region.width = image.width;
+        region.height = image.height;
+        region.depth = 1;
+        rachis_texture_transfer_layout layout{};
+        layout.struct_size = sizeof(layout);
+        requireOk(rachis_texture_query_transfer_layout(device.get(), image.texture, &region, &layout, &error), error);
+        const auto readback = createBuffer(
+            device.get(), layout.required_buffer_size, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
+
+        rachis_handle command = 0;
+        requireOk(rachis_command_acquire(device.get(), pool, &command, &error), error);
+        const auto barrier = [&](std::uint32_t stagesBefore,
+                                 std::uint32_t accessBefore,
+                                 std::uint32_t layoutBefore,
+                                 std::uint32_t stagesAfter,
+                                 std::uint32_t accessAfter,
+                                 std::uint32_t layoutAfter) {
+            rachis_texture_barrier textureBarrier{};
+            textureBarrier.texture = image.texture;
+            textureBarrier.stages_before = stagesBefore;
+            textureBarrier.access_before = accessBefore;
+            textureBarrier.layout_before = layoutBefore;
+            textureBarrier.stages_after = stagesAfter;
+            textureBarrier.access_after = accessAfter;
+            textureBarrier.layout_after = layoutAfter;
+            textureBarrier.aspect = RACHIS_ASPECT_COLOR;
+            textureBarrier.mip_level_count = RACHIS_REMAINING_SUBRESOURCES;
+            textureBarrier.array_layer_count = RACHIS_REMAINING_SUBRESOURCES;
+            rachis_barrier_batch batch{};
+            batch.struct_size = sizeof(batch);
+            batch.abi_version = RACHIS_ABI_VERSION;
+            batch.texture_barriers = &textureBarrier;
+            batch.texture_barrier_count = 1;
+            requireOk(rachis_command_barriers(device.get(), command, &batch, &error), error);
+        };
+        barrier(image.initial_stages,
+                image.initial_access,
+                image.initial_layout,
+                RACHIS_STAGE_RENDER_TARGET,
+                RACHIS_ACCESS_RENDER_TARGET,
+                RACHIS_LAYOUT_RENDER_TARGET);
+        rachis_color_attachment attachment{};
+        attachment.view = throughUnorm ? image.view_format_render_target_view : image.render_target_view;
+        attachment.load_op = RACHIS_LOAD_OP_CLEAR;
+        attachment.store_op = RACHIS_STORE_OP_STORE;
+        attachment.clear_color[0] = 0.2F;
+        attachment.clear_color[1] = 0.2F;
+        attachment.clear_color[2] = 0.2F;
+        attachment.clear_color[3] = 1.0F;
+        rachis_rendering_desc rendering{};
+        rendering.struct_size = sizeof(rendering);
+        rendering.abi_version = RACHIS_ABI_VERSION;
+        rendering.color_attachments = &attachment;
+        rendering.color_attachment_count = 1;
+        requireOk(rachis_command_begin_rendering(device.get(), command, &rendering, &error), error);
+        requireOk(rachis_command_end_rendering(device.get(), command, &error), error);
+        barrier(RACHIS_STAGE_RENDER_TARGET,
+                RACHIS_ACCESS_RENDER_TARGET,
+                RACHIS_LAYOUT_RENDER_TARGET,
+                RACHIS_STAGE_COPY,
+                RACHIS_ACCESS_COPY_SOURCE,
+                RACHIS_LAYOUT_COPY_SOURCE);
+        region.bytes_per_row = layout.bytes_per_row;
+        rachis_buffer_texture_copy_desc copy{};
+        copy.struct_size = sizeof(copy);
+        copy.abi_version = RACHIS_ABI_VERSION;
+        copy.buffer = readback;
+        copy.texture = image.texture;
+        copy.regions = &region;
+        copy.region_count = 1;
+        requireOk(rachis_command_copy_texture_to_buffer(device.get(), command, &copy, &error), error);
+        barrier(RACHIS_STAGE_COPY,
+                RACHIS_ACCESS_COPY_SOURCE,
+                RACHIS_LAYOUT_COPY_SOURCE,
+                image.required_final_stages,
+                image.required_final_access,
+                image.required_final_layout);
+        rachis_handle timeline = 0;
+        requireOk(rachis_command_submit(device.get(), command, &timeline, &error), error);
+        std::uint32_t status = RACHIS_PRESENT_STATUS_SURFACE_OUT_OF_DATE;
+        requireOk(rachis_swapchain_present(device.get(), swapchain, timeline, &status, &error), error);
+        requireOk(rachis_timeline_wait(device.get(), timeline, &error), error);
+        requireOk(rachis_timeline_release(device.get(), timeline, &error), error);
+#if RACHIS_CABI_FAULT_BACKEND_METAL || RACHIS_CABI_FAULT_BACKEND_D3D12
+        // Presenting retires the borrowed handles, including the view-format view.
+        CHECK(probeBorrowedViewRendering(device.get(), pool, image.view_format_render_target_view, error) ==
+              RACHIS_STATUS_INVALID_ARGUMENT);
+#endif
+
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(layout.required_buffer_size));
+        requireOk(rachis_buffer_read(device.get(), readback, 0, pixels.data(), pixels.size(), &error), error);
+        std::uint32_t mismatches = 0;
+        for (std::uint32_t y = 0; y < image.height; ++y)
+        {
+            for (std::uint32_t x = 0; x < image.width; ++x)
+            {
+                const auto* pixel = pixels.data() + static_cast<std::size_t>(y) * layout.bytes_per_row +
+                                    static_cast<std::size_t>(x) * 4;
+                for (std::size_t channel = 0; channel < 3; ++channel)
+                {
+                    const auto value = pixel[channel];
+                    mismatches += (value > expected ? value - expected : expected - value) > 1 ? 1U : 0U;
+                }
+            }
+        }
+        CAPTURE(throughUnorm, expected);
+        CHECK(mismatches == 0);
+        requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+    };
+    clearFrame(true, 51);
+    clearFrame(false, 124);
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_swapchain_destroy(device.get(), swapchain, &error), error);
+    requireOk(rachis_surface_destroy(device.get(), surface, &error), error);
 }
 #endif
 

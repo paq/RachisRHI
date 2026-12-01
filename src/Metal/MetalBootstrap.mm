@@ -275,6 +275,7 @@ namespace rachis::metal
             capabilities.debugMarkers = true;
             capabilities.persistentMapping = true;
             capabilities.textureViewComponentSwizzle = true;
+            capabilities.swapchainViewFormats = true;
             capabilities.mappedMemory.hostCoherent = true;
             capabilities.mappedMemory.nonCoherentAtomSize = 1;
             capabilities.indirectDispatch = true;

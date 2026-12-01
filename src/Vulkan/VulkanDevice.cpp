@@ -348,7 +348,8 @@ namespace rachis::vulkan
                                    queues_.graphics,
                                    queues_.presentCompletion,
                                    record_.report.khrSwapchainMaintenance1,
-                                   queues_.presentWaitEnabled);
+                                   queues_.presentWaitEnabled,
+                                   capabilities_.swapchainViewFormats);
         }
         return initialized;
     }

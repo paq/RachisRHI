@@ -995,9 +995,11 @@ namespace rachis::metal
         SurfaceHandle surface{};
         SwapchainDesc desc{};
         std::string label;
+        std::vector<Format> viewFormats;
         __strong id<CAMetalDrawable> drawable = nil;
         TextureHandle texture{};
         TextureViewHandle view{};
+        TextureViewHandle formatView{};
         rachis::detail::TimedMutex operationMutex;
         bool acquired = false;
         bool leaseDroppedByHostClose = false;

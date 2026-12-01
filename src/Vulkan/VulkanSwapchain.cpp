@@ -1,5 +1,6 @@
 #include "Internal/VulkanSwapchain.h"
 
+#include "Internal/SwapchainViewFormats.h"
 #include "Internal/TimelinePointAccess.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanRuntime.h"
@@ -8,6 +9,7 @@
 #endif
 
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <cstdint>
 #include <exception>
@@ -419,14 +421,39 @@ namespace rachis::vulkan
             return {};
         }
 
+        // The swapchain format plus its one compatible sRGB/UNORM counterpart.
+        struct SwapchainFormatList final
+        {
+            std::array<VkFormat, 2> formats{};
+            VkImageFormatListCreateInfo info{};
+        };
+
         [[nodiscard]] VkSwapchainCreateInfoKHR swapchainCreateInfo(const SwapchainDesc& desc,
                                                                    VkSurfaceKHR surface,
-                                                                   const VkSurfaceCapabilitiesKHR& nativeCaps) noexcept
+                                                                   const VkSurfaceCapabilitiesKHR& nativeCaps,
+                                                                   SwapchainFormatList& formatList) noexcept
         {
+            const bool mutableFormat = !desc.viewFormats.empty();
+            if (mutableFormat)
+            {
+                const auto count = std::min(desc.viewFormats.size() + 1, formatList.formats.size());
+                formatList.formats[0] = vulkanFormat(desc.format);
+                for (std::size_t index = 1; index < count; ++index)
+                {
+                    formatList.formats[index] = vulkanFormat(desc.viewFormats[index - 1]);
+                }
+                formatList.info = VkImageFormatListCreateInfo{
+                    .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
+                    .pNext = {},
+                    .viewFormatCount = static_cast<std::uint32_t>(count),
+                    .pViewFormats = formatList.formats.data(),
+                };
+            }
             return VkSwapchainCreateInfoKHR{
                 .sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
-                .pNext = {},
-                .flags = {},
+                .pNext = mutableFormat ? &formatList.info : nullptr,
+                .flags = mutableFormat ? VkSwapchainCreateFlagsKHR{VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR}
+                                       : VkSwapchainCreateFlagsKHR{},
                 .surface = surface,
                 .minImageCount = desc.imageCount,
                 .imageFormat = vulkanFormat(desc.format),
@@ -614,7 +641,8 @@ namespace rachis::vulkan
                                             VkQueue graphicsQueue,
                                             VulkanPresentCompletionStrategy presentCompletion,
                                             bool khrSwapchainMaintenance1,
-                                            bool presentWaitEnabled) noexcept
+                                            bool presentWaitEnabled,
+                                            bool mutableFormat) noexcept
     {
         instance_ = instance;
         instanceTable_ = instanceTable;
@@ -628,6 +656,7 @@ namespace rachis::vulkan
         presentCompletion_ = presentCompletion;
         khrSwapchainMaintenance1_ = khrSwapchainMaintenance1;
         presentWaitEnabled_ = presentWaitEnabled;
+        mutableFormat_ = mutableFormat;
         const auto load = [instanceTable, device](const char* name) -> PFN_vkVoidFunction {
             if (device == VK_NULL_HANDLE || instanceTable == nullptr || instanceTable->vkGetDeviceProcAddr == nullptr)
             {
@@ -945,6 +974,7 @@ namespace rachis::vulkan
             .height = record.desc.height,
             .format = record.desc.format,
             .usage = record.desc.usage,
+            .viewFormats = record.desc.viewFormats,
             .label = record.label,
         };
         for (std::uint32_t index = 0; index < count; ++index)
@@ -966,10 +996,28 @@ namespace rachis::vulkan
                 releaseImages(record);
                 return std::unexpected(std::move(view.error()));
             }
+            TextureViewHandle formatView{};
+            if (!record.desc.viewFormats.empty())
+            {
+                auto created = resources_->createTextureView({
+                    .texture = *texture,
+                    .usage = TextureViewUsage::renderTarget,
+                    .format = record.desc.viewFormats.front(),
+                });
+                if (!created)
+                {
+                    static_cast<void>(resources_->destroyTextureView(*view));
+                    static_cast<void>(resources_->forgetSwapchainImage(*texture));
+                    releaseImages(record);
+                    return std::unexpected(std::move(created.error()));
+                }
+                formatView = *created;
+            }
             record.images[index] = SwapchainImage{
                 .image = images[index],
                 .texture = *texture,
                 .view = *view,
+                .formatView = formatView,
                 .lease = std::move(lease),
             };
         }
@@ -985,6 +1033,10 @@ namespace rachis::vulkan
         }
         for (auto& image : record.images)
         {
+            if (image.formatView.isValid())
+            {
+                static_cast<void>(resources_->destroyTextureView(image.formatView));
+            }
             if (image.view.isValid())
             {
                 static_cast<void>(resources_->destroyTextureView(image.view));
@@ -1009,7 +1061,8 @@ namespace rachis::vulkan
         }
         for (const auto& image : record.images)
         {
-            if (image.texture.isValid() && resources_->hasOtherTextureViews(image.texture, image.view))
+            if (image.texture.isValid() &&
+                resources_->hasOtherTextureViews(image.texture, image.view, image.formatView))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidState,
@@ -1589,6 +1642,7 @@ namespace rachis::vulkan
         record->desc = desc;
         record->label = std::string(desc.label);
         record->desc.label = record->label;
+        rachis::detail::retainSwapchainViewFormats(record->desc, record->viewFormats);
         record->hasUndefinedSurfaceExtent = hasUndefinedExtent(nativeCaps);
         if (swapchain == VK_NULL_HANDLE)
         {
@@ -1635,6 +1689,10 @@ namespace rachis::vulkan
                 "A swapchain present mode must be a valid portable enumerator.",
             });
         }
+        if (auto viewFormats = rachis::detail::validateSwapchainViewFormats(desc, mutableFormat_); !viewFormats)
+        {
+            return std::unexpected(std::move(viewFormats.error()));
+        }
         auto claimed = claimSurface(desc.surface);
         if (!claimed)
         {
@@ -1666,7 +1724,8 @@ namespace rachis::vulkan
         VkSwapchainKHR native = VK_NULL_HANDLE;
         if (resolved.width != 0 && resolved.height != 0)
         {
-            const auto info = swapchainCreateInfo(resolved, surface->surface, nativeCaps);
+            SwapchainFormatList formatList{};
+            const auto info = swapchainCreateInfo(resolved, surface->surface, nativeCaps, formatList);
             auto swapchain = createNativeSwapchain(*surface, info);
             if (!swapchain)
             {
@@ -1773,7 +1832,8 @@ namespace rachis::vulkan
         const auto imageCount = std::clamp(record.desc.imageCount,
                                            nativeCaps.minImageCount,
                                            nativeCaps.maxImageCount == 0 ? UINT32_MAX : nativeCaps.maxImageCount);
-        auto info = swapchainCreateInfo(record.desc, record.surface->surface, nativeCaps);
+        SwapchainFormatList formatList{};
+        auto info = swapchainCreateInfo(record.desc, record.surface->surface, nativeCaps, formatList);
         info.minImageCount = imageCount;
         info.imageExtent = extent;
         info.oldSwapchain = record.swapchain;
@@ -2132,6 +2192,7 @@ namespace rachis::vulkan
         return AcquiredSwapchainImage{
             .texture = image.texture,
             .renderTargetView = image.view,
+            .viewFormatRenderTargetView = image.formatView,
             .initialLayout = image.contentsDefined ? TextureLayout::present : TextureLayout::undefined,
             .initialStages = PipelineStage::none,
             .initialAccess = Access::none,

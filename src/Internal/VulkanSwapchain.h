@@ -48,7 +48,8 @@ namespace rachis::vulkan
                         VkQueue graphicsQueue,
                         VulkanPresentCompletionStrategy presentCompletion,
                         bool khrSwapchainMaintenance1,
-                        bool presentWaitEnabled = false) noexcept;
+                        bool presentWaitEnabled = false,
+                        bool mutableFormat = false) noexcept;
         void shutdown() noexcept;
 
         void flushDeferredAcquireWaits() noexcept;
@@ -96,6 +97,7 @@ namespace rachis::vulkan
             VkImage image = VK_NULL_HANDLE;
             TextureHandle texture{};
             TextureViewHandle view{};
+            TextureViewHandle formatView{};
             std::shared_ptr<VulkanSwapchainImageLease> lease;
             VkSemaphore acquire = VK_NULL_HANDLE;
             TimelinePoint acquireBridge{};
@@ -120,6 +122,7 @@ namespace rachis::vulkan
             VkSwapchainKHR swapchain = VK_NULL_HANDLE;
             SwapchainDesc desc{};
             std::string label;
+            std::vector<Format> viewFormats;
             std::vector<SwapchainImage> images;
             std::vector<VkSemaphore> unusedAcquire;
             std::vector<RetiringAcquireSemaphore> retiringAcquire;
@@ -238,6 +241,7 @@ namespace rachis::vulkan
         VulkanPresentCompletionStrategy presentCompletion_ = VulkanPresentCompletionStrategy::imageLifetimeAssociation;
         bool khrSwapchainMaintenance1_ = false;
         bool presentWaitEnabled_ = false;
+        bool mutableFormat_ = false;
         PFN_vkCreateSwapchainKHR vkCreateSwapchainKHR_ = nullptr;
         PFN_vkDestroySwapchainKHR vkDestroySwapchainKHR_ = nullptr;
         PFN_vkGetSwapchainImagesKHR vkGetSwapchainImagesKHR_ = nullptr;

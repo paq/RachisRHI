@@ -5,7 +5,7 @@
 - **Setup & basics:** [CMake targets](#cmake-targets) · [Windows runtime DLLs](#windows-runtime-dlls) · [Headers](#headers) · [Creating a device](#creating-a-device) · [Errors](#errors)
 - **Shaders & pipelines:** [Shaders](#shaders) ([Optional shader stages](#optional-shader-stages), [Stage inputs and outputs](#stage-inputs-and-outputs)) · [Vertex input](#vertex-input) · [Graphics pipeline limits on Metal](#graphics-pipeline-limits-on-metal) · [Point lists](#point-lists) · [Multiview rendering](#multiview-rendering)
 - **Presentation:** [Surfaces](#surfaces)
-- **Resources & lifetimes:** [Handles and lifetime](#handles-and-lifetime) · [Texture layouts](#texture-layouts) · [Readback buffers](#readback-buffers) · [Acceleration structures](#acceleration-structures) · [Sharing resources](#sharing-resources)
+- **Resources & lifetimes:** [Handles and lifetime](#handles-and-lifetime) · [View formats](#view-formats) · [Texture layouts](#texture-layouts) · [Readback buffers](#readback-buffers) · [Acceleration structures](#acceleration-structures) · [Sharing resources](#sharing-resources)
 - **Bindings & barriers:** [Samplers](#samplers) · [Buffer binding limits](#buffer-binding-limits) · [Binding pools](#binding-pools) · [Variable-count binding arrays](#variable-count-binding-arrays) · [Direct3D 12 without enhanced barriers](#direct3d-12-without-enhanced-barriers)
 - **Execution & operations:** [Threads](#threads) · [Queries](#queries) · [Device loss](#device-loss) · [Diagnostics](#diagnostics) · [Examples](#examples)
 
@@ -311,7 +311,8 @@ Surface and swapchain lifecycle rules:
 - **One swapchain per native window:** RachisRHI allows at most one active swapchain per `HWND`, `(wl_display*, wl_surface*)`, `(xcb_connection_t*, xcb_window_t)`, or `CAMetalLayer*` within a `Device`. Cross-device swapchains on the same Wayland surface violate the Wayland protocol inside Mesa.
 - **Metal layer & `NSView` handling:** If passed an `NSView*`, RachisRHI expects a layer-backed view carrying a `CAMetalLayer` (reads occur on the main thread when needed). Occluded or unavailable drawables return `ErrorCode::notReady` on acquire or `PresentStatus::occluded` on present.
 - **Metal threads & shared-event limit:** Surface and swapchain calls drain an internal autorelease pool and may run on threads without an active `NSAutoreleasePool`. If the system-wide IOSurface shared-event table is exhausted, `createDevice` returns `ErrorCode::resourceExhausted` until the holding process exits.
-- **Surface usage flags:** Query `SurfaceCapabilities::usages` first. On Direct3D 12, requesting `TextureUsage::sampled` with `rgba8UnormSrgb` or `bgra8UnormSrgb` fails with `ErrorCode::unsupported` unless the adapter supports `CastingFullyTypedFormatSupported`.
+- **View formats:** See [View formats](#view-formats) for drawing through the sRGB or UNORM counterpart of the swapchain format.
+- **Surface usage flags:** Query `SurfaceCapabilities::usages` first. On Direct3D 12, requesting `TextureUsage::sampled` with `rgba8UnormSrgb` or `bgra8UnormSrgb` (as the format or a view format) fails with `ErrorCode::unsupported` unless the adapter supports `CastingFullyTypedFormatSupported`.
 - **Acquired image & queue rules:**
   - On Vulkan, the `TimelinePoint` passed to `present` must come from a graphics queue and satisfy post-acquire ordering (`ErrorCode::invalidArgument` otherwise).
   - `acquireNextImage` returns `ErrorCode::notReady` on transient timeout, hidden surfaces, or a pending present; `acquireNextImage(swapchain, timeout)` returns `ErrorCode::timeout` when `timeout` expires (`nanoseconds::max()` waits unboundedly).
@@ -352,6 +353,22 @@ All GPU objects are returned as typed generational handles backed by monotonic p
 - **Process handle ceiling:** Each handle kind can allocate up to `16,777,215` (`2^24 - 1`) unique identities over the lifetime of a process before returning `ErrorCode::resourceExhausted`.
 - **Automatic retention vs. unretained pools:** By default, submitted command buffers retain referenced resources, views, samplers, pipelines, binding sets, heaps, and query pools until the submission retires on the GPU, so destroying handles right after `submit` is safe. Pools created with `CommandPoolFlag::unretainedResources` (C++ only) skip retention tracking; callers using unretained pools **must** observe GPU completion—via `Device::wait`, `TimelinePointStatus::complete` from `queryTimelinePoint`/timed `wait`, or `completedValue >= point`—before destroying referenced handles (backend-owned internal temporaries remain retained automatically).
 - **Texture views:** Keeping a `TextureViewHandle` alive extends the parent texture's native lifetime on Direct3D 12, whereas Vulkan and Metal require destroying all views before `destroyTexture` (`ErrorCode::invalidState` otherwise). Destroy swapchain image views before `resizeSwapchain` or `destroySwapchain` (except `destroySwapchain` after device loss; on Vulkan surviving swapchain views become stale and accept only `destroyTextureView`).
+
+---
+
+## View formats
+
+A texture or swapchain can declare *view formats*: other formats its views may use. The supported pair is the sRGB and UNORM form of one base format (`rgba8Unorm`/`rgba8UnormSrgb`, `bgra8Unorm`/`bgra8UnormSrgb`). A typical use is a `bgra8UnormSrgb` target that 3D rendering writes in linear space, while 2D overlays (UI, text) draw through a `bgra8Unorm` view so blending works on the stored, encoded values. Drawing 50% white over a stored `51/255` gives `153` through the UNORM view and `190` through the sRGB view.
+
+- **Textures:** List the formats in `TextureDesc::viewFormats` (C: `rachis_texture_desc::view_formats` and `view_format_count`), then pass one as `TextureViewDesc::format`. A view in an undeclared format fails with `ErrorCode::invalidArgument`.
+- **Swapchains:** `SwapchainDesc::viewFormats` (C: `rachis_swapchain_desc::view_formats` and `view_format_count`) accepts only the sRGB or UNORM counterpart of `SwapchainDesc::format`, at most once. Every acquired image then carries `AcquiredSwapchainImage::viewFormatRenderTargetView` (C: `rachis_swapchain_image::view_format_render_target_view`), a borrowed render-target view in that format with the same lifetime as `renderTargetView`. C++ callers may also create their own views of the image in a declared format.
+- **Support:** `DeviceCapabilities::swapchainViewFormats` (C: `rachis_device_capabilities::swapchain_view_formats`) reports whether swapchains accept view formats. When it is `false`, `createSwapchain` with view formats fails with `ErrorCode::unsupported`; fall back to an offscreen sRGB texture with a UNORM view, then copy or draw it into the swapchain.
+
+| Backend | Swapchain view formats |
+| --- | --- |
+| Direct3D 12 | Always. Flip-model back buffers are stored as UNORM even for an sRGB swapchain format, and RachisRHI creates sRGB and UNORM render-target views of them as requested. |
+| Vulkan | When the device exposes `VK_KHR_swapchain_mutable_format`; RachisRHI then creates the swapchain with `VK_SWAPCHAIN_CREATE_MUTABLE_FORMAT_BIT_KHR` and a `VkImageFormatListCreateInfo` holding both formats. |
+| Metal | Always. The view is `newTextureViewWithPixelFormat:` of the drawable texture, and the layer's `framebufferOnly` is turned off. |
 
 ---
 

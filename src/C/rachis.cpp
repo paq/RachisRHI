@@ -95,6 +95,7 @@ namespace
         rachis::SwapchainHandle native;
         std::shared_ptr<rachis::detail::TimedMutex> gate;
         rachis::cabi::detail::CAbiBorrowedImageHandles borrowed;
+        bool viewFormatView = false;
     };
 
     rachis::detail::MonotonicIdentitySource nextToken;
@@ -430,6 +431,32 @@ namespace
         default:
             return std::nullopt;
         }
+    }
+
+    // Each C format value can appear at most once in a view-format list, so a longer list is
+    // always invalid and is rejected before anything is allocated for it.
+    inline constexpr std::uint32_t maxCViewFormats = 15;
+
+    [[nodiscard]] std::optional<std::vector<rachis::Format>> nativeViewFormats(const std::uint32_t* formats,
+                                                                               std::uint32_t count,
+                                                                               std::uint32_t reserved)
+    {
+        if (reserved != 0 || (count != 0 && formats == nullptr) || count > maxCViewFormats)
+        {
+            return std::nullopt;
+        }
+        std::vector<rachis::Format> native;
+        native.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index)
+        {
+            const auto format = nativeFormat(formats[index]);
+            if (!format)
+            {
+                return std::nullopt;
+            }
+            native.push_back(*format);
+        }
+        return native;
     }
 
     [[nodiscard]] std::uint32_t formatOf(rachis::Format format) noexcept
@@ -1278,6 +1305,8 @@ extern "C"
             output->max_storage_buffer_binding_size = capabilities->limits.maxStorageBufferBindingSize;
             output->max_uniform_buffer_binding_size = capabilities->limits.maxUniformBufferSize;
             output->min_storage_buffer_offset_alignment = capabilities->limits.minStorageBufferOffsetAlignment;
+            output->swapchain_view_formats = capabilities->swapchainViewFormats ? 1U : 0U;
+            output->reserved1 = 0;
             return RACHIS_STATUS_OK;
         });
     }
@@ -1554,6 +1583,14 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid texture enum value");
             }
+            const auto viewFormats = nativeViewFormats(desc->view_formats, desc->view_format_count, desc->reserved0);
+            if (!viewFormats)
+            {
+                return fail(error,
+                            RACHIS_STATUS_INVALID_ARGUMENT,
+                            "texture view_formats must be valid formats, with view_format_count 0 or a non-null "
+                            "view_formats pointer, and reserved0 must be 0");
+            }
             std::scoped_lock const lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
@@ -1569,6 +1606,7 @@ extern "C"
                 native.sampleCount = desc->sample_count;
                 native.format = *format;
                 native.usage = static_cast<rachis::TextureUsage>(desc->usage);
+                native.viewFormats = *viewFormats;
                 native.label = optionalString(desc->label);
                 return device->native.createTexture(native);
             });
@@ -3714,6 +3752,14 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid swapchain enum value");
             }
+            const auto viewFormats = nativeViewFormats(desc->view_formats, desc->view_format_count, desc->reserved0);
+            if (!viewFormats)
+            {
+                return fail(error,
+                            RACHIS_STATUS_INVALID_ARGUMENT,
+                            "swapchain view_formats must be valid formats, with view_format_count 0 or a non-null "
+                            "view_formats pointer, and reserved0 must be 0");
+            }
             std::scoped_lock const lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
@@ -3725,8 +3771,9 @@ extern "C"
                 return invalidHandle(error);
             }
             const auto nativeSurface = rachis::SurfaceHandle{surface->native};
-            const auto id = device->swapchains.emplace(activeTokenSource(),
-                                                       SwapchainEntry{.native = {}, .gate = {}, .borrowed = {}});
+            const auto id = device->swapchains.emplace(
+                activeTokenSource(),
+                SwapchainEntry{.native = {}, .gate = {}, .borrowed = {}, .viewFormatView = !viewFormats->empty()});
             if (id == 0)
             {
                 return fail(error, RACHIS_STATUS_RESOURCE_EXHAUSTED, "C handle space exhausted");
@@ -3744,6 +3791,7 @@ extern "C"
                     .usage = desc->usage == 0 ? rachis::TextureUsage::renderTarget
                                               : static_cast<rachis::TextureUsage>(desc->usage),
                     .presentMode = static_cast<rachis::PresentMode>(desc->present_mode),
+                    .viewFormats = *viewFormats,
                     .label = optionalString(desc->label),
                 });
                 if (!created)
@@ -3837,6 +3885,7 @@ namespace
             }
             output->texture = 0;
             output->render_target_view = 0;
+            output->view_format_render_target_view = 0;
             const rachis::detail::AcquireDeadline deadline(timeout, std::chrono::nanoseconds::zero());
             const auto gate = lockSwapchainGate(*device, swapchain, deadline);
             if (!gate)
@@ -3863,18 +3912,32 @@ namespace
                 return fail(error, RACHIS_STATUS_RESOURCE_EXHAUSTED, "C handle space exhausted");
             }
             rachis_handle view = 0;
+            rachis_handle formatView = 0;
+            const auto eraseReserved = [&]() noexcept {
+                for (const auto handle : {texture, view, formatView})
+                {
+                    if (handle != 0)
+                    {
+                        device->tokens.erase(handle);
+                    }
+                }
+            };
             try
             {
                 view = reserveToken(device->tokens, TokenKind::borrowedView, swapchain);
+                if (view != 0 && swapchainEntry->viewFormatView)
+                {
+                    formatView = reserveToken(device->tokens, TokenKind::borrowedView, swapchain);
+                }
             }
             catch (...)
             {
-                device->tokens.erase(texture);
+                eraseReserved();
                 throw;
             }
-            if (view == 0)
+            if (view == 0 || (swapchainEntry->viewFormatView && formatView == 0))
             {
-                device->tokens.erase(texture);
+                eraseReserved();
                 return fail(error, RACHIS_STATUS_RESOURCE_EXHAUSTED, "C handle space exhausted");
             }
             std::optional<rachis::Result<rachis::AcquiredSwapchainImage>> acquired;
@@ -3886,22 +3949,25 @@ namespace
             }
             catch (...)
             {
-                device->tokens.erase(texture);
-                device->tokens.erase(view);
+                eraseReserved();
                 throw;
             }
             if (!*acquired)
             {
-                device->tokens.erase(texture);
-                device->tokens.erase(view);
+                eraseReserved();
                 return result(error, acquired->error());
             }
             swapchainEntry->borrowed.erase(device->tokens);
             device->tokens.find(texture)->native = (*acquired)->texture.identity;
             device->tokens.find(view)->native = (*acquired)->renderTargetView.identity;
-            swapchainEntry->borrowed.publish(texture, view);
+            if (formatView != 0)
+            {
+                device->tokens.find(formatView)->native = (*acquired)->viewFormatRenderTargetView.identity;
+            }
+            swapchainEntry->borrowed.publish(texture, view, formatView);
             output->texture = texture;
             output->render_target_view = view;
+            output->view_format_render_target_view = formatView;
             output->image_index = (*acquired)->imageIndex;
             output->width = (*acquired)->width;
             output->height = (*acquired)->height;
@@ -4030,7 +4096,8 @@ extern "C"
             const auto gate = lockSwapchainGate(*device, swapchain);
             rachis::SwapchainHandle native;
             rachis::TimelinePoint point;
-            std::array<rachis::cabi::detail::CAbiSuspendedHandle, 2> borrowed{};
+            std::array<rachis::cabi::detail::CAbiSuspendedHandle, rachis::cabi::detail::borrowedImageHandleCount>
+                borrowed{};
             {
                 std::scoped_lock const lock(device->mutex);
                 if (const auto lost = rejectLostDevice(*device, error))

@@ -388,6 +388,8 @@ namespace rachis
 
         bool textureViewComponentSwizzle = false;
 
+        bool swapchainViewFormats = false;
+
         bool sharedTextureHandles = false;
 
         bool sharedBufferHandles = false;

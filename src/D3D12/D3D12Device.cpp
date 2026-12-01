@@ -648,6 +648,7 @@ namespace rachis::d3d12
 
             capabilities.samplerMinMaxReduction = true;
             capabilities.textureViewComponentSwizzle = true;
+            capabilities.swapchainViewFormats = true;
             capabilities.debugMarkers = RACHIS_ENABLE_DEBUG_MARKERS != 0;
             return capabilities;
         }

@@ -4756,7 +4756,9 @@ namespace rachis::vulkan
         textures_.erase(texture);
     }
 
-    bool VulkanResourceAllocator::hasOtherTextureViews(TextureHandle texture, TextureViewHandle view) const noexcept
+    bool VulkanResourceAllocator::hasOtherTextureViews(TextureHandle texture,
+                                                       TextureViewHandle view,
+                                                       TextureViewHandle formatView) const noexcept
     {
         const std::scoped_lock lock(mutex_);
         const auto* record = textures_.find(texture);
@@ -4764,9 +4766,11 @@ namespace rachis::vulkan
         {
             return false;
         }
-        const auto* own = views_.find(view);
-        const std::uint32_t ownViews = own != nullptr && own->texture == texture ? 1U : 0U;
-        return record->liveViews > ownViews;
+        const auto owns = [&](TextureViewHandle handle) {
+            const auto* own = handle.isValid() ? views_.find(handle) : nullptr;
+            return own != nullptr && own->texture == texture ? 1U : 0U;
+        };
+        return record->liveViews > owns(view) + owns(formatView);
     }
 
     Status VulkanResourceAllocator::destroyTexture(TextureHandle texture)

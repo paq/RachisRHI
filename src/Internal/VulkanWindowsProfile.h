@@ -106,6 +106,7 @@ namespace rachis
         bool hostQueryReset = false;
 
         bool khrSwapchain = false;
+        bool khrSwapchainMutableFormat = false;
         bool khrPortabilitySubset = false;
         bool khrSwapchainMaintenance1 = false;
         bool extSwapchainMaintenance1 = false;
@@ -311,6 +312,10 @@ namespace rachis
             if (name == "VK_KHR_swapchain")
             {
                 return device.khrSwapchain;
+            }
+            if (name == "VK_KHR_swapchain_mutable_format")
+            {
+                return device.khrSwapchainMutableFormat;
             }
             if (name == "VK_KHR_portability_subset")
             {
