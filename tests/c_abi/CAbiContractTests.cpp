@@ -2351,13 +2351,13 @@ TEST_CASE("C ABI texture view formats validate the list and render through a dec
         device.get(), layout.required_buffer_size, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
 
     // Clearing to 0.2 through the UNORM view stores 51; through the sRGB view it stores the encoded 124.
-    const auto clearThrough = [&](rachis_handle clearView, std::uint32_t oldLayout, std::uint8_t expected) {
+    const auto clearThrough = [&](rachis_handle clearView, bool written, std::uint8_t expected) {
         rachis_handle pool = 0;
         const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
         const auto toRenderTarget = textureBarrier(texture,
-                                                   RACHIS_STAGE_ALL,
-                                                   RACHIS_ACCESS_NONE,
-                                                   oldLayout,
+                                                   written ? RACHIS_STAGE_COPY : RACHIS_STAGE_NONE,
+                                                   written ? RACHIS_ACCESS_COPY_SOURCE : RACHIS_ACCESS_NONE,
+                                                   written ? RACHIS_LAYOUT_COPY_SOURCE : RACHIS_LAYOUT_UNDEFINED,
                                                    RACHIS_STAGE_RENDER_TARGET,
                                                    RACHIS_ACCESS_RENDER_TARGET,
                                                    RACHIS_LAYOUT_RENDER_TARGET);
@@ -2407,8 +2407,8 @@ TEST_CASE("C ABI texture view formats validate the list and render through a dec
             }
         }
     };
-    clearThrough(unormView, RACHIS_LAYOUT_UNDEFINED, 51);
-    clearThrough(srgbView, RACHIS_LAYOUT_COPY_SOURCE, 124);
+    clearThrough(unormView, false, 51);
+    clearThrough(srgbView, true, 124);
 
     requireOk(rachis_texture_view_destroy(device.get(), unormView, &error), error);
     requireOk(rachis_texture_view_destroy(device.get(), srgbView, &error), error);
