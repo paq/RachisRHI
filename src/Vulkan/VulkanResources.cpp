@@ -4690,8 +4690,10 @@ namespace rachis::vulkan
         }
         TextureRecord record{};
         record.image = image;
+        record.viewFormats.assign(desc.viewFormats.begin(), desc.viewFormats.end());
         record.desc = desc;
         record.label = std::string(desc.label);
+        record.desc.viewFormats = record.viewFormats;
         record.sharingFamilies.add(families_.graphics);
         record.swapchainBorrowed = true;
         record.submittedLayouts = makeSubmittedLayouts(record.desc, record.layout);

@@ -2168,6 +2168,65 @@ TEST_CASE("Vulkan queue properties come from queue families read once at discove
     gMock = nullptr;
 }
 
+TEST_CASE("Vulkan adopted swapchain images keep the swapchain's declared view formats",
+          "[size:small][rhi][vulkan][view-formats][graphics-mock]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    const auto table = makeMockDeviceTable();
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    instanceTable.vkGetPhysicalDeviceFormatProperties = &mockGetPhysicalDeviceFormatProperties;
+    instanceTable.vkGetPhysicalDeviceImageFormatProperties = &mockGetPhysicalDeviceImageFormatProperties;
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(
+        fakeHandle<VkDevice>(0x21), &table, &instanceTable, fakeHandle<VkPhysicalDevice>(0x11), families);
+
+    const auto adopt = [&](VkImage image, std::span<const rachis::Format> viewFormats) {
+        // The swapchain owns its view-format list; the adopted record must not depend on the caller's storage.
+        const std::vector<rachis::Format> transient(viewFormats.begin(), viewFormats.end());
+        auto adopted = resources.adoptSwapchainImage(image,
+                                                     {
+                                                         .width = 8,
+                                                         .height = 8,
+                                                         .format = rachis::Format::bgra8UnormSrgb,
+                                                         .usage = rachis::TextureUsage::renderTarget,
+                                                         .viewFormats = transient,
+                                                     });
+        REQUIRE(adopted.has_value());
+        return *adopted;
+    };
+    const auto viewOf = [&](rachis::TextureHandle texture, rachis::Format format) {
+        return resources.createTextureView({
+            .texture = texture,
+            .usage = rachis::TextureViewUsage::renderTarget,
+            .format = format,
+        });
+    };
+
+    const std::array viewFormats{rachis::Format::bgra8Unorm};
+    const auto declared = adopt(fakeHandle<VkImage>(0x8001), viewFormats);
+    const auto unorm = viewOf(declared, rachis::Format::bgra8Unorm);
+    if (!unorm)
+    {
+        UNSCOPED_INFO(unorm.error().message);
+    }
+    REQUIRE(unorm.has_value());
+    const auto srgb = viewOf(declared, rachis::Format::bgra8UnormSrgb);
+    REQUIRE(srgb.has_value());
+
+    const auto undeclared = adopt(fakeHandle<VkImage>(0x8002), {});
+    const auto rejected = viewOf(undeclared, rachis::Format::bgra8Unorm);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code == rachis::ErrorCode::invalidArgument);
+
+    CHECK(resources.destroyTextureView(*unorm).has_value());
+    CHECK(resources.destroyTextureView(*srgb).has_value());
+    CHECK(resources.forgetSwapchainImage(declared).has_value());
+    CHECK(resources.forgetSwapchainImage(undeclared).has_value());
+    gMock = nullptr;
+}
+
 TEST_CASE("Vulkan graphics encoder and pipeline manager guard depthBiasClamp, push constants, and VRS splits",
           "[size:small][rhi][vulkan][vuid][graphics-mock]")
 {
