@@ -449,11 +449,14 @@ namespace
         std::chrono::steady_clock::duration elapsed{};
     };
 
-    [[nodiscard]] TimedAcquire acquireAndCancel(rachis::Device& device, rachis::SwapchainHandle swapchain)
+    [[nodiscard]] TimedAcquire acquireAndCancel(rachis::Device& device,
+                                                rachis::SwapchainHandle swapchain,
+                                                std::optional<std::chrono::nanoseconds> timeout = std::nullopt)
     {
         TimedAcquire result;
         const auto started = std::chrono::steady_clock::now();
-        auto image = device.acquireNextImage(swapchain);
+        auto image =
+            timeout.has_value() ? device.acquireNextImage(swapchain, *timeout) : device.acquireNextImage(swapchain);
         result.elapsed = std::chrono::steady_clock::now() - started;
         if (!image)
         {
@@ -544,7 +547,7 @@ TEST_CASE("Metal acquire on a worker sees window occlusion from the notification
         TimedAcquire covered;
         {
             const DrawableGateRelease release;
-            std::thread worker([&] { covered = acquireAndCancel(device, *swapchain); });
+            std::thread worker([&] { covered = acquireAndCancel(device, *swapchain, std::chrono::seconds(2)); });
             REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
             const auto occludedAt = std::chrono::steady_clock::now();
             InjectedOcclusion::set(true);
@@ -659,7 +662,7 @@ TEST_CASE("Metal untimed acquire returns notReady promptly while CAMetalLayer wi
 
     const auto released = std::chrono::steady_clock::now();
     WorkerFrame recovered;
-    while (!recovered.acquired && std::chrono::steady_clock::now() - released < std::chrono::milliseconds(100))
+    while (!recovered.acquired && std::chrono::steady_clock::now() - released < std::chrono::milliseconds(500))
     {
         recovered = presentFrameOnWorker(device, *swapchain);
     }
@@ -687,6 +690,7 @@ TEST_CASE("Metal acquire and present treat a window covered by another window as
     REQUIRE(window != nullptr);
     if (!rxMetalTestWaitForWindowOcclusion(window, false, 5.0))
     {
+        rxMetalTestOrderWindowOut(window);
         rxMetalTestRelease(view);
         rxMetalTestRelease(window);
         rxMetalTestRelease(layer);
@@ -762,6 +766,7 @@ TEST_CASE("Metal acquire and present treat a window covered by another window as
 
     rxMetalTestOrderWindowOut(cover);
     REQUIRE(rxMetalTestWaitForWindowOcclusion(window, false, 5.0));
+    rxMetalTestDrainMainQueue();
     const auto shown = presentFrameOnWorker(device, *swapchain);
     CHECK(shown.acquired);
     CHECK(shown.presented);

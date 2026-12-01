@@ -1,12 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Fixed
-
-- Metal: treat a window that another window fully covers (`NSWindow.occlusionState` without `NSWindowOcclusionStateVisible`) or that is miniaturized as occluded, so `acquireNextImage` / `rachis_swapchain_acquire` return `ErrorCode::notReady` / `RACHIS_STATUS_NOT_READY` without blocking about 1 s in `nextDrawable` and `present` returns `PresentStatus::occluded`. Window occlusion and miniaturize notifications update the surface state on the main thread, so worker-thread acquires see the change before the next acquire and an acquire already waiting on `nextDrawable` returns early.
-- Metal: untimed `acquireNextImage` / `rachis_swapchain_acquire` wait at most 100 ms (or three refresh intervals) for CAMetalLayer to return a drawable and then return `ErrorCode::notReady` / `RACHIS_STATUS_NOT_READY` while the request continues, instead of blocking about 1 s when a window is covered and the window server still reports it visible.
-
 ## 0.5.1
 
 - Metal: match the `acquireNextImage` in-flight present wait threshold and `SwapchainInfo::framesInFlightBound` to the layer's drawable count (2 in `PresentMode::immediate`, 3 otherwise) so immediate acquires wait on the oldest present instead of blocking inside `nextDrawable`.

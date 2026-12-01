@@ -11,7 +11,7 @@ namespace rachis::metal
     namespace
     {
 
-        constexpr NSUInteger metalOcclusionStateVisible = 1U << 1U; // NSWindowOcclusionStateVisible
+        constexpr NSUInteger nsWindowOcclusionStateVisible = 1U << 1U;
 
         [[nodiscard]] bool metalWindowOccluded(id window) noexcept
         {
@@ -34,14 +34,8 @@ namespace rachis::metal
             {
                 return true;
             }
-#ifdef RACHIS_TESTING
-            if (test::ignoreWindowOcclusionState().load(std::memory_order_acquire))
-            {
-                return false;
-            }
-#endif
             const id occlusion = [window valueForKey:@"occlusionState"];
-            return occlusion != nil && ([occlusion unsignedIntegerValue] & metalOcclusionStateVisible) == 0;
+            return occlusion != nil && ([occlusion unsignedIntegerValue] & nsWindowOcclusionStateVisible) == 0;
         }
 
         [[nodiscard]] bool metalReadViewHidden(id view, id window) noexcept
@@ -111,6 +105,16 @@ namespace rachis::metal
                 [center addObserver:observer selector:@selector(windowStateChanged:) name:name object:nil];
             }
             visibility->windowObserver = observer;
+        }
+
+        void stopObservingMetalWindowState(MetalViewVisibility* visibility) noexcept
+        {
+            if (visibility == nullptr || visibility->windowObserver == nil)
+            {
+                return;
+            }
+            [[NSNotificationCenter defaultCenter] removeObserver:visibility->windowObserver];
+            visibility->windowObserver = nil;
         }
 
         void refreshMetalViewVisibility(const std::shared_ptr<MetalViewVisibility>& visibility) noexcept
@@ -347,6 +351,7 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidState,
                                                        "A Metal surface with a live swapchain cannot be destroyed."));
         }
+        stopObservingMetalWindowState((*found)->viewVisibility.get());
         if (!native_->surfaces.erase(surface))
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -493,6 +498,7 @@ namespace rachis::metal
                     }
                 }
             });
+            stopObservingMetalWindowState((*found)->viewVisibility.get());
             if (!native_->surfaces.erase(surface))
             {
                 return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -990,33 +996,49 @@ namespace rachis::metal
             std::shared_ptr<MetalViewVisibility> visibility_;
         };
 
-        [[nodiscard]] bool waitForMetalDrawableFetch(const std::shared_ptr<MetalDrawableFetch>& fetch,
-                                                     const detail::AcquireDeadline& deadline,
-                                                     std::shared_ptr<MetalViewVisibility> visibility)
+        enum class MetalDrawableWaitOutcome : std::uint8_t
+        {
+            arrived,
+            hidden,
+            timedOut,
+        };
+
+        [[nodiscard]] MetalDrawableWaitOutcome waitForMetalDrawableFetch(
+            const std::shared_ptr<MetalDrawableFetch>& fetch,
+            const detail::AcquireDeadline& deadline,
+            std::shared_ptr<MetalViewVisibility> visibility)
         {
             const MetalDrawableWaiter waiter(std::move(visibility), fetch);
             {
                 std::scoped_lock const fetchLock(fetch->mutex);
                 if (fetch->done)
                 {
-                    return true;
+                    return MetalDrawableWaitOutcome::arrived;
                 }
-                if (deadline.expired() || waiter.hidden())
+                if (waiter.hidden())
                 {
-                    return false;
+                    return MetalDrawableWaitOutcome::hidden;
+                }
+                if (deadline.expired())
+                {
+                    return MetalDrawableWaitOutcome::timedOut;
                 }
             }
             if (deadline.remaining() == std::chrono::nanoseconds::max())
             {
                 std::unique_lock fetchLock(fetch->mutex);
                 fetch->arrived.wait(fetchLock, [&] { return fetch->done || waiter.hidden(); });
-                return fetch->done;
+                return fetch->done ? MetalDrawableWaitOutcome::arrived : MetalDrawableWaitOutcome::hidden;
             }
             const auto left = deadline.remaining();
             if (left == std::chrono::nanoseconds::zero())
             {
                 std::scoped_lock const fetchLock(fetch->mutex);
-                return fetch->done;
+                if (fetch->done)
+                {
+                    return MetalDrawableWaitOutcome::arrived;
+                }
+                return waiter.hidden() ? MetalDrawableWaitOutcome::hidden : MetalDrawableWaitOutcome::timedOut;
             }
             const auto expired = std::make_shared<std::atomic_bool>(false);
             const std::shared_ptr<MetalDrawableFetch> pending = fetch;
@@ -1032,7 +1054,11 @@ namespace rachis::metal
             {
                 static_cast<void>(fetch->arrived.wait_for(fetchLock, deadline.remaining()));
             }
-            return fetch->done;
+            if (fetch->done)
+            {
+                return MetalDrawableWaitOutcome::arrived;
+            }
+            return waiter.hidden() ? MetalDrawableWaitOutcome::hidden : MetalDrawableWaitOutcome::timedOut;
         }
 
         [[nodiscard]] Result<TimelinePointStatus> waitForMetalValueStrictly(const MetalDeviceNative& native,
@@ -1107,10 +1133,13 @@ namespace rachis::metal
                 bound = std::clamp(3 * refresh, bound, std::chrono::nanoseconds(std::chrono::seconds(1)));
             }
             const auto startedNs = std::max(fetch.startedNs, poolFreedNs);
-            const auto waitedNs = metalNowNs() - std::min(startedNs, metalNowNs());
-            const auto waited = std::chrono::nanoseconds(static_cast<std::int64_t>(waitedNs));
-            return std::max(waited >= bound ? std::chrono::nanoseconds::zero() : bound - waited,
-                            std::chrono::nanoseconds(metalStarvedDrawableGrace));
+            const auto nowNs = metalNowNs();
+            const auto waitedNs = nowNs > startedNs ? nowNs - startedNs : 0;
+            const auto boundNs = static_cast<std::uint64_t>(bound.count());
+            const auto remaining = waitedNs >= boundNs
+                                       ? std::chrono::nanoseconds::zero()
+                                       : std::chrono::nanoseconds(static_cast<std::int64_t>(boundNs - waitedNs));
+            return std::max(remaining, std::chrono::nanoseconds(metalStarvedDrawableGrace));
         }
 
         [[nodiscard]] Error metalAcquireExpiry(const detail::AcquireDeadline& deadline, std::string message)
@@ -1196,12 +1225,6 @@ namespace rachis::metal
                 record->drawableFetch = startMetalDrawableFetch(ready->second);
             }
             const auto fetch = record->drawableFetch;
-            bool settledEarlier = false;
-            if (reusedFetch)
-            {
-                std::scoped_lock const fetchLock(fetch->mutex);
-                settledEarlier = fetch->done;
-            }
             std::shared_ptr<MetalViewVisibility> visibility;
             if (const auto* surface = native_->surfaces.find(record->surface);
                 surface != nullptr && *surface != nullptr)
@@ -1212,7 +1235,7 @@ namespace rachis::metal
                                             ? std::chrono::nanoseconds::zero()
                                             : metalDrawableStarvationWait(*fetch, visibility.get(), poolFreedNs);
             lock.unlock();
-            const bool arrived =
+            const auto waitOutcome =
                 deadline.timed() ? waitForMetalDrawableFetch(fetch, deadline, std::move(visibility))
                                  : waitForMetalDrawableFetch(fetch,
                                                              detail::AcquireDeadline(starvationWait, starvationWait),
@@ -1230,12 +1253,16 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(current.error()));
             }
-            if (!arrived)
+            if (waitOutcome != MetalDrawableWaitOutcome::arrived)
             {
                 ready = validateMetalSwapchainAcquirable(native_, swapchain);
                 if (!ready)
                 {
                     return std::unexpected(std::move(ready.error()));
+                }
+                if (waitOutcome == MetalDrawableWaitOutcome::hidden && !deadline.expired())
+                {
+                    continue;
                 }
                 if (!deadline.timed())
                 {
@@ -1262,7 +1289,7 @@ namespace rachis::metal
                 }
             }
             drawable = nil;
-            if ((!settledEarlier && !deadline.timed()) || deadline.expired())
+            if ((!reusedFetch && !deadline.timed()) || deadline.expired())
             {
                 return std::unexpected(
                     metalAcquireExpiry(deadline, "CAMetalLayer nextDrawable timed out or returned nil."));
