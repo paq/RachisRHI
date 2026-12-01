@@ -777,7 +777,8 @@ TEST_CASE("Metal timed acquire returns timeout within its bound while another ac
         std::jthread parked;
         const AcquireGateRelease release{std::make_shared<rachis::metal::MetalCommitFeedbackGate>()};
         rachis::metal::holdNextDrawableAcquire(release.gate);
-        parked = std::jthread([&] { parkedAcquire.emplace(device.acquireNextImage(*swapchain)); });
+        parked =
+            std::jthread([&] { parkedAcquire.emplace(device.acquireNextImage(*swapchain, std::chrono::seconds(3))); });
         REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
 
         for (const auto timeout :
@@ -869,7 +870,8 @@ TEST_CASE("Metal acquireNextImage releases the device lock while it waits for a 
         std::jthread prober;
         const AcquireGateRelease release{std::make_shared<rachis::metal::MetalCommitFeedbackGate>()};
         rachis::metal::holdNextDrawableAcquire(release.gate);
-        acquirer = std::jthread([&] { acquired.emplace(device.acquireNextImage(*swapchain)); });
+        acquirer =
+            std::jthread([&] { acquired.emplace(device.acquireNextImage(*swapchain, std::chrono::seconds(3))); });
         parked = release.gate->waitForEntry(std::chrono::seconds(10));
         serializer = std::jthread([&] {
             serialized.emplace(destroyDuringWait ? device.destroySwapchain(*swapchain)

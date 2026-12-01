@@ -955,14 +955,19 @@ namespace rachis::metal
 
     inline constexpr std::size_t metalQueueCount = 3;
 
+    struct MetalDrawableFetch;
+
     struct MetalViewVisibility final
     {
         __strong id view = nil;
+        __strong id windowObserver = nil;
         std::atomic<bool> hidden{false};
         std::atomic<bool> onScreen{true};
         std::atomic<std::uint64_t> minRefreshIntervalNs{0};
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
         std::atomic<bool> refreshQueued{false};
+        std::mutex waiterMutex;
+        std::weak_ptr<MetalDrawableFetch> waiter;
     };
 
     struct MetalSurfaceRecord final
@@ -984,6 +989,7 @@ namespace rachis::metal
         std::mutex mutex;
         std::condition_variable arrived;
         bool done = false;
+        std::uint64_t startedNs = 0;
         __strong id<CAMetalDrawable> drawable = nil;
     };
 

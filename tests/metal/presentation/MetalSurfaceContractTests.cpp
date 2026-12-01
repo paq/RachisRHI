@@ -9,6 +9,7 @@
 #include <atomic>
 #include <chrono>
 #include <future>
+#include <memory>
 #include <optional>
 #include <thread>
 #include <utility>
@@ -392,6 +393,391 @@ TEST_CASE("Metal acquire and present on a worker thread read the host NSView onl
     REQUIRE(device.destroySwapchain(*swapchain).has_value());
     REQUIRE(device.destroySurface(*surface).has_value());
     rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+namespace
+{
+
+    struct InjectedOcclusion final
+    {
+        InjectedOcclusion() noexcept = default;
+
+        ~InjectedOcclusion()
+        {
+            set(false);
+        }
+
+        InjectedOcclusion(const InjectedOcclusion&) = delete;
+        InjectedOcclusion& operator=(const InjectedOcclusion&) = delete;
+        InjectedOcclusion(InjectedOcclusion&&) = delete;
+        InjectedOcclusion& operator=(InjectedOcclusion&&) = delete;
+
+        static void set(bool occluded)
+        {
+            rachis::metal::test::injectedWindowOccluded().store(occluded, std::memory_order_release);
+            rxMetalTestPostWindowOcclusionChange();
+        }
+    };
+
+    struct DrawableGateRelease final
+    {
+        std::shared_ptr<rachis::metal::MetalCommitFeedbackGate> gate =
+            std::make_shared<rachis::metal::MetalCommitFeedbackGate>();
+
+        DrawableGateRelease()
+        {
+            rachis::metal::holdNextDrawableAcquire(gate);
+        }
+
+        ~DrawableGateRelease()
+        {
+            gate->release();
+            rachis::metal::holdNextDrawableAcquire(nullptr);
+        }
+
+        DrawableGateRelease(const DrawableGateRelease&) = delete;
+        DrawableGateRelease& operator=(const DrawableGateRelease&) = delete;
+        DrawableGateRelease(DrawableGateRelease&&) = delete;
+        DrawableGateRelease& operator=(DrawableGateRelease&&) = delete;
+    };
+
+    struct TimedAcquire final
+    {
+        std::optional<rachis::ErrorCode> error;
+        std::chrono::steady_clock::duration elapsed{};
+    };
+
+    [[nodiscard]] TimedAcquire acquireAndCancel(rachis::Device& device,
+                                                rachis::SwapchainHandle swapchain,
+                                                std::optional<std::chrono::nanoseconds> timeout = std::nullopt)
+    {
+        TimedAcquire result;
+        const auto started = std::chrono::steady_clock::now();
+        auto image =
+            timeout.has_value() ? device.acquireNextImage(swapchain, *timeout) : device.acquireNextImage(swapchain);
+        result.elapsed = std::chrono::steady_clock::now() - started;
+        if (!image)
+        {
+            result.error = image.error().code;
+            return result;
+        }
+        static_cast<void>(device.cancelSwapchainImage(swapchain));
+        return result;
+    }
+
+    [[nodiscard]] std::optional<rachis::PresentStatus> presentAcquired(rachis::Device& device,
+                                                                       rachis::SwapchainHandle swapchain,
+                                                                       const rachis::AcquiredSwapchainImage& image)
+    {
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+        if (!command || !recordClearFrame(device, *command, image))
+        {
+            return std::nullopt;
+        }
+        auto submitted = device.submit(std::move(*command));
+        if (!submitted)
+        {
+            return std::nullopt;
+        }
+        auto presented = device.present(swapchain, *submitted);
+        return presented ? std::optional{*presented} : std::nullopt;
+    }
+
+    constexpr auto occludedAcquireBound = std::chrono::milliseconds(100);
+
+} // namespace
+
+TEST_CASE("Metal window notification names match the AppKit constants", "[size:small][rhi][metal][surface]")
+{
+    CHECK(rxMetalTestWindowNotificationNamesMatch());
+}
+
+TEST_CASE("Metal acquire on a worker sees window occlusion from the notification without waiting on nextDrawable",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "occlusion surface",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "occlusion drawable",
+    });
+    REQUIRE(swapchain);
+    const InjectedOcclusion occlusion;
+
+    SECTION("an occlusion change seen before the next acquire skips nextDrawable")
+    {
+        InjectedOcclusion::set(true);
+        TimedAcquire covered;
+        std::thread worker([&] { covered = acquireAndCancel(device, *swapchain); });
+        worker.join();
+        REQUIRE(covered.error.has_value());
+        CHECK(*covered.error == rachis::ErrorCode::notReady);
+        CHECK(covered.elapsed < occludedAcquireBound);
+        auto timing = device.querySwapchainFrameTiming(*swapchain);
+        REQUIRE(timing);
+        CHECK(timing->hidden);
+
+        InjectedOcclusion::set(false);
+        const auto shown = presentFrameOnWorker(device, *swapchain);
+        CHECK(shown.acquired);
+        CHECK(shown.presented);
+    }
+
+    SECTION("an occlusion change during a drawable wait ends the wait")
+    {
+        TimedAcquire covered;
+        {
+            const DrawableGateRelease release;
+            std::thread worker([&] { covered = acquireAndCancel(device, *swapchain, std::chrono::seconds(2)); });
+            REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+            const auto occludedAt = std::chrono::steady_clock::now();
+            InjectedOcclusion::set(true);
+            worker.join();
+            covered.elapsed = std::chrono::steady_clock::now() - occludedAt;
+        }
+        REQUIRE(covered.error.has_value());
+        CHECK(*covered.error == rachis::ErrorCode::notReady);
+        CHECK(covered.elapsed < occludedAcquireBound);
+
+        InjectedOcclusion::set(false);
+        const auto shown = presentFrameOnWorker(device, *swapchain);
+        CHECK(shown.acquired);
+        CHECK(shown.presented);
+    }
+
+    SECTION("present reports occluded when the window is covered after acquire")
+    {
+        auto image = device.acquireNextImage(*swapchain);
+        REQUIRE(image);
+        InjectedOcclusion::set(true);
+        const auto status = presentAcquired(device, *swapchain, *image);
+        REQUIRE(status.has_value());
+        CHECK(*status == rachis::PresentStatus::occluded);
+        CHECK_FALSE(device.hasAcquiredSwapchainImage(*swapchain));
+
+        InjectedOcclusion::set(false);
+        auto again = device.acquireNextImage(*swapchain);
+        REQUIRE(again);
+        const auto shown = presentAcquired(device, *swapchain, *again);
+        REQUIRE(shown.has_value());
+        CHECK(*shown == rachis::PresentStatus::presented);
+    }
+
+    SECTION("resize while occluded recovers once the window is shown")
+    {
+        InjectedOcclusion::set(true);
+        rxMetalTestSetDrawableSize(layer, 32, 24);
+        REQUIRE(device.resizeSwapchain(*swapchain, 32, 24).has_value());
+        const auto covered = acquireAndCancel(device, *swapchain);
+        REQUIRE(covered.error.has_value());
+        CHECK(*covered.error == rachis::ErrorCode::notReady);
+
+        InjectedOcclusion::set(false);
+        auto image = device.acquireNextImage(*swapchain);
+        REQUIRE(image);
+        CHECK(image->width == 32);
+        CHECK(image->height == 24);
+        REQUIRE(device.cancelSwapchainImage(*swapchain).has_value());
+    }
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Metal untimed acquire returns notReady promptly while CAMetalLayer withholds drawables",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "starved surface",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "starved drawable",
+    });
+    REQUIRE(swapchain);
+
+    {
+        const DrawableGateRelease release;
+        const auto first = acquireAndCancel(device, *swapchain);
+        REQUIRE(first.error.has_value());
+        CHECK(*first.error == rachis::ErrorCode::notReady);
+        CHECK(first.elapsed < std::chrono::milliseconds(400));
+        REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            const auto starved = acquireAndCancel(device, *swapchain);
+            REQUIRE(starved.error.has_value());
+            CHECK(*starved.error == rachis::ErrorCode::notReady);
+            CHECK(starved.elapsed < std::chrono::milliseconds(40));
+        }
+
+        const auto started = std::chrono::steady_clock::now();
+        auto timed = device.acquireNextImage(*swapchain, std::chrono::milliseconds(50));
+        const auto elapsed = std::chrono::steady_clock::now() - started;
+        REQUIRE_FALSE(timed);
+        CHECK(timed.error().code == rachis::ErrorCode::timeout);
+        CHECK(elapsed >= std::chrono::milliseconds(45));
+        CHECK(elapsed < std::chrono::milliseconds(50) + std::chrono::milliseconds(20));
+    }
+
+    const auto released = std::chrono::steady_clock::now();
+    WorkerFrame recovered;
+    while (!recovered.acquired && std::chrono::steady_clock::now() - released < std::chrono::milliseconds(500))
+    {
+        recovered = presentFrameOnWorker(device, *swapchain);
+    }
+    CHECK(recovered.acquired);
+    CHECK(recovered.presented);
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Metal acquire and present treat a window covered by another window as occluded",
+          "[size:large][requires:InteractiveDesktop][rhi][metal][surface][gpu][regression]")
+{
+    if (rxMetalTestScreenCount() == 0)
+    {
+        SKIP("No screen is attached to this session.");
+    }
+    void* const layer = rxMetalTestCreateLayer(160, 120);
+    void* view = nullptr;
+    void* const window = rxMetalTestCreateWindow(layer, 200.0, 200.0, 160.0, 120.0, &view);
+    REQUIRE(window != nullptr);
+    if (!rxMetalTestWaitForWindowOcclusion(window, false, 5.0))
+    {
+        rxMetalTestOrderWindowOut(window);
+        rxMetalTestRelease(view);
+        rxMetalTestRelease(window);
+        rxMetalTestRelease(layer);
+        SKIP("The window server did not report the test window as visible.");
+    }
+
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "covered window",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 160,
+        .height = 120,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "covered window drawable",
+    });
+    REQUIRE(swapchain);
+    const auto visible = presentFrameOnWorker(device, *swapchain);
+    CHECK(visible.acquired);
+    CHECK(visible.presented);
+
+    auto image = device.acquireNextImage(*swapchain);
+    REQUIRE(image);
+    void* const cover = rxMetalTestCreateCoverWindow(100.0, 100.0, 400.0, 400.0);
+    REQUIRE(cover != nullptr);
+    if (rxMetalTestWaitForWindowOcclusion(window, true, 2.0))
+    {
+        const auto status = presentAcquired(device, *swapchain, *image);
+        REQUIRE(status.has_value());
+        CHECK(*status == rachis::PresentStatus::occluded);
+
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            TimedAcquire covered;
+            std::thread worker([&] { covered = acquireAndCancel(device, *swapchain); });
+            worker.join();
+            REQUIRE(covered.error.has_value());
+            CHECK(*covered.error == rachis::ErrorCode::notReady);
+            CHECK(covered.elapsed < occludedAcquireBound);
+        }
+        const auto onMain = acquireAndCancel(device, *swapchain);
+        REQUIRE(onMain.error.has_value());
+        CHECK(*onMain.error == rachis::ErrorCode::notReady);
+        CHECK(onMain.elapsed < occludedAcquireBound);
+    }
+    else
+    {
+        WARN("The window server still reports the covered window as visible; checking the drawable starvation bound.");
+        REQUIRE(device.cancelSwapchainImage(*swapchain).has_value());
+        const auto coveredUntil = std::chrono::steady_clock::now() + std::chrono::milliseconds(1500);
+        while (std::chrono::steady_clock::now() < coveredUntil)
+        {
+            TimedAcquire covered;
+            std::thread worker([&] { covered = acquireAndCancel(device, *swapchain); });
+            worker.join();
+            CHECK(covered.elapsed < std::chrono::milliseconds(400));
+            if (covered.error.has_value())
+            {
+                CHECK(*covered.error == rachis::ErrorCode::notReady);
+            }
+        }
+    }
+
+    rxMetalTestOrderWindowOut(cover);
+    REQUIRE(rxMetalTestWaitForWindowOcclusion(window, false, 5.0));
+    rxMetalTestDrainMainQueue();
+    const auto shown = presentFrameOnWorker(device, *swapchain);
+    CHECK(shown.acquired);
+    CHECK(shown.presented);
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestOrderWindowOut(window);
+    rxMetalTestRelease(cover);
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(window);
     rxMetalTestRelease(layer);
     CHECK(device.diagnosticCounts().errors == 0);
 }

@@ -362,3 +362,128 @@ void rxMetalTestPumpMainRunLoop(double seconds)
     }
     static_cast<void>(CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true));
 }
+
+void* rxMetalTestCreateWindow(void* layer, double x, double y, double width, double height, void** view)
+{
+    __block void* retainedWindow = nullptr;
+    __block void* retainedView = nullptr;
+    runOnMain(^{
+      @autoreleasepool
+      {
+          CAMetalLayer* const metalLayer = (__bridge CAMetalLayer*)layer;
+          NSWindow* const window = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, y, width, height)
+                                                               styleMask:NSWindowStyleMaskBorderless
+                                                                 backing:NSBackingStoreBuffered
+                                                                   defer:NO];
+          window.releasedWhenClosed = NO;
+          window.opaque = YES;
+          NSView* const content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+          content.wantsLayer = YES;
+          content.layer = metalLayer;
+          window.contentView = content;
+          if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited)
+          {
+              [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+          }
+          [NSApp activate];
+          [window orderFrontRegardless];
+          retainedWindow = (__bridge_retained void*)window;
+          retainedView = (__bridge_retained void*)content;
+      }
+    });
+    if (view != nullptr)
+    {
+        *view = retainedView;
+    }
+    else
+    {
+        rxMetalTestRelease(retainedView);
+    }
+    return retainedWindow;
+}
+
+void* rxMetalTestCreateCoverWindow(double x, double y, double width, double height)
+{
+    __block void* retained = nullptr;
+    runOnMain(^{
+      @autoreleasepool
+      {
+          NSWindow* const window = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, y, width, height)
+                                                               styleMask:NSWindowStyleMaskBorderless
+                                                                 backing:NSBackingStoreBuffered
+                                                                   defer:NO];
+          window.releasedWhenClosed = NO;
+          window.opaque = YES;
+          window.backgroundColor = NSColor.blackColor;
+          window.level = NSFloatingWindowLevel;
+          [window orderFrontRegardless];
+          retained = (__bridge_retained void*)window;
+      }
+    });
+    return retained;
+}
+
+void rxMetalTestOrderWindowOut(void* window)
+{
+    runOnMain(^{
+      @autoreleasepool
+      {
+          [(__bridge NSWindow*)window orderOut:nil];
+      }
+    });
+}
+
+bool rxMetalTestWindowOccluded(void* window)
+{
+    __block bool occluded = true;
+    runOnMain(^{
+      @autoreleasepool
+      {
+          NSWindow* const nsWindow = (__bridge NSWindow*)window;
+          occluded = (nsWindow.occlusionState & NSWindowOcclusionStateVisible) == 0;
+      }
+    });
+    return occluded;
+}
+
+bool rxMetalTestWaitForWindowOcclusion(void* window, bool occluded, double seconds)
+{
+    if (!NSThread.isMainThread)
+    {
+        return false;
+    }
+    NSDate* const deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (rxMetalTestWindowOccluded(window) != occluded)
+    {
+        if (deadline.timeIntervalSinceNow <= 0)
+        {
+            return false;
+        }
+        @autoreleasepool
+        {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
+        }
+    }
+    return true;
+}
+
+void rxMetalTestPostWindowOcclusionChange()
+{
+    runOnMain(^{
+      @autoreleasepool
+      {
+          [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeOcclusionStateNotification
+                                                              object:nil];
+      }
+    });
+}
+
+bool rxMetalTestWindowNotificationNamesMatch()
+{
+    return
+        [NSWindowDidChangeOcclusionStateNotification isEqualToString:@"NSWindowDidChangeOcclusionStateNotification"] &&
+        [NSWindowDidMiniaturizeNotification isEqualToString:@"NSWindowDidMiniaturizeNotification"] &&
+        [NSWindowDidDeminiaturizeNotification isEqualToString:@"NSWindowDidDeminiaturizeNotification"] &&
+        [NSWindowDidChangeScreenNotification isEqualToString:@"NSWindowDidChangeScreenNotification"] &&
+        [NSWindowWillCloseNotification isEqualToString:@"NSWindowWillCloseNotification"];
+}

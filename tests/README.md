@@ -71,7 +71,7 @@ Medium tests with extra environment requirements carry `requires:` CTest labels:
 | --- | --- |
 | `requires:HardwareD3D12` | Physical Direct3D 12 adapter instead of WARP |
 | `requires:HardwareVulkan` | Hardware Vulkan adapter *(untagged Vulkan cases need one too; see below)* |
-| `requires:InteractiveDesktop` | Visible windows (signed-in Windows desktop session, or Linux display server named by `requires:Wayland` / `requires:X11`) |
+| `requires:InteractiveDesktop` | Visible windows (signed-in Windows or macOS desktop session, or Linux display server named by `requires:Wayland` / `requires:X11`) |
 | `requires:Wayland` | Running Wayland compositor (skips if unavailable) |
 | `requires:X11` | Running X server (skips when `DISPLAY` is unset) |
 
