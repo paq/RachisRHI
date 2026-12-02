@@ -397,6 +397,83 @@ TEST_CASE("Metal acquire and present on a worker thread read the host NSView onl
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
+TEST_CASE("Metal present-timing queries and acquires read cached view visibility without posting to the main queue",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateProbeView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "steady-state visibility",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::immediate,
+        .label = "steady-state drawable",
+    });
+    REQUIRE(swapchain);
+    rxMetalTestDrainMainQueue();
+
+    constexpr int iterations = 500;
+    const auto postsBefore = rachis::metal::test::viewVisibilityMainQueuePosts().load();
+    std::atomic<bool> finished{false};
+    int timingsRead = 0;
+    int acquired = 0;
+    std::chrono::steady_clock::duration elapsed{};
+    std::thread worker([&] {
+        std::array<rachis::PresentTiming, 4> records{};
+        const auto started = std::chrono::steady_clock::now();
+        for (int index = 0; index < iterations; ++index)
+        {
+            if (device.querySwapchainPresentTimings(*swapchain, 0, records))
+            {
+                ++timingsRead;
+            }
+            if (auto image = device.acquireNextImage(*swapchain))
+            {
+                ++acquired;
+                static_cast<void>(device.cancelSwapchainImage(*swapchain));
+            }
+        }
+        elapsed = std::chrono::steady_clock::now() - started;
+        finished.store(true, std::memory_order_release);
+    });
+    while (!finished.load(std::memory_order_acquire))
+    {
+        rxMetalTestPumpMainRunLoop(0.001);
+    }
+    worker.join();
+    const auto posts = rachis::metal::test::viewVisibilityMainQueuePosts().load() - postsBefore;
+
+    CHECK(timingsRead == iterations);
+    CHECK(acquired == iterations);
+    const auto backstopRefreshes = static_cast<std::uint64_t>(elapsed / std::chrono::milliseconds(250)) + 1;
+    INFO("main-queue posts: " << posts << " over " << iterations << " frames in "
+                              << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms");
+    CHECK(posts <= backstopRefreshes);
+    CHECK(rxMetalTestProbeViewOffMainAccesses() == 0);
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestDrainMainQueue();
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
 namespace
 {
 

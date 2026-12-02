@@ -485,5 +485,7 @@ bool rxMetalTestWindowNotificationNamesMatch()
         [NSWindowDidMiniaturizeNotification isEqualToString:@"NSWindowDidMiniaturizeNotification"] &&
         [NSWindowDidDeminiaturizeNotification isEqualToString:@"NSWindowDidDeminiaturizeNotification"] &&
         [NSWindowDidChangeScreenNotification isEqualToString:@"NSWindowDidChangeScreenNotification"] &&
-        [NSWindowWillCloseNotification isEqualToString:@"NSWindowWillCloseNotification"];
+        [NSWindowWillCloseNotification isEqualToString:@"NSWindowWillCloseNotification"] &&
+        [NSApplicationDidChangeScreenParametersNotification
+            isEqualToString:@"NSApplicationDidChangeScreenParametersNotification"];
 }

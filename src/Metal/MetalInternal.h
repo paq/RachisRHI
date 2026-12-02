@@ -962,12 +962,20 @@ namespace rachis::metal
 
     struct MetalViewVisibility final
     {
+        MetalViewVisibility() noexcept = default;
+        ~MetalViewVisibility();
+        MetalViewVisibility(const MetalViewVisibility&) = delete;
+        MetalViewVisibility& operator=(const MetalViewVisibility&) = delete;
+        MetalViewVisibility(MetalViewVisibility&&) = delete;
+        MetalViewVisibility& operator=(MetalViewVisibility&&) = delete;
+
         __strong id view = nil;
         __strong id windowObserver = nil;
         std::atomic<bool> hidden{false};
         std::atomic<bool> onScreen{true};
         std::atomic<std::uint64_t> minRefreshIntervalNs{0};
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
+        std::atomic<std::uint64_t> refreshedNs{0};
         std::atomic<bool> refreshQueued{false};
         std::mutex waiterMutex;
         std::weak_ptr<MetalDrawableFetch> waiter;
