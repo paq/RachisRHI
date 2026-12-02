@@ -2304,6 +2304,7 @@ if(rachis_build_tests)
         tests/metal/resources/MetalCopiesContractTests.cpp
         tests/metal/resources/MetalTextureContractTests.cpp
         tests/portable/PortableBackendContractTests.cpp
+        tests/portable/PortableViewFormatContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
         tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
@@ -2590,6 +2591,7 @@ if(rachis_build_tests)
             tests/metal/resources/MetalCopiesContractTests.cpp
             tests/metal/resources/MetalTextureContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
+            tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
             tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
@@ -2745,6 +2747,7 @@ if(rachis_build_tests)
             tests/metal/shaders/MetalShaderCookingContractTests.cpp
             tests/metal/shaders/MetalShaderModuleContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
+            tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/vulkan/internals/VulkanCachingAndRetentionContractTests.cpp
             tests/vulkan/internals/VulkanDispatchTableContractTests.cpp
@@ -2904,6 +2907,16 @@ if(rachis_build_tests)
             NAME PortableDrawIdPixel
             SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/PortableDrawIds.hlsl"
             ENTRY drawIdPixel
+            STAGE pixel)
+        rachis_add_shader(RachisRHITests
+            NAME ViewFormatBlendVertex
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ViewFormatBlend.hlsl"
+            ENTRY viewFormatBlendVertex
+            STAGE vertex)
+        rachis_add_shader(RachisRHITests
+            NAME ViewFormatBlendPixel
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ViewFormatBlend.hlsl"
+            ENTRY viewFormatBlendPixel
             STAGE pixel)
         rachis_add_shader(RachisRHITests
             NAME PortableDrawIdVertexSlang

@@ -5,6 +5,7 @@
 #include "Rachis/Resource.h"
 
 #include <cstdint>
+#include <span>
 #include <string_view>
 #include <vector>
 
@@ -108,6 +109,7 @@ namespace rachis
         SurfaceColorSpace colorSpace = SurfaceColorSpace::srgbNonlinear;
         TextureUsage usage = TextureUsage::renderTarget;
         PresentMode presentMode = PresentMode::fifo;
+        std::span<const Format> viewFormats = {};
         std::string_view label = {};
     };
 
@@ -115,6 +117,7 @@ namespace rachis
     {
         TextureHandle texture = {};
         TextureViewHandle renderTargetView = {};
+        TextureViewHandle viewFormatRenderTargetView = {};
         TextureLayout initialLayout = TextureLayout::present;
         PipelineStage initialStages = PipelineStage::none;
         Access initialAccess = Access::none;

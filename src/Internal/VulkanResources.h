@@ -276,7 +276,9 @@ namespace rachis::vulkan
         [[nodiscard]] Status destroyTexture(TextureHandle texture);
         [[nodiscard]] Status forgetSwapchainImage(TextureHandle texture);
         void retireSwapchainImage(TextureHandle texture) noexcept;
-        [[nodiscard]] bool hasOtherTextureViews(TextureHandle texture, TextureViewHandle view) const noexcept;
+        [[nodiscard]] bool hasOtherTextureViews(TextureHandle texture,
+                                                TextureViewHandle view,
+                                                TextureViewHandle formatView = {}) const noexcept;
         [[nodiscard]] Result<TextureViewHandle> createTextureView(const TextureViewDesc& desc);
         [[nodiscard]] Status destroyTextureView(TextureViewHandle view);
         [[nodiscard]] Result<SamplerHandle> createSampler(const SamplerDesc& desc);
