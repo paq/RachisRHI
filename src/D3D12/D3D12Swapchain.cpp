@@ -8,6 +8,7 @@
 #include "D3D12/D3D12PresentationProgress.h"
 #include "D3D12/D3D12RuntimePolicies.h"
 #include "D3D12/D3D12TestHooks.h"
+#include "Internal/SwapchainViewFormats.h"
 
 #include <dcomp.h>
 #include <dxgi1_6.h>
@@ -66,6 +67,7 @@ namespace rachis::d3d12
         {
             TextureHandle texture = {};
             TextureViewHandle renderTargetView = {};
+            TextureViewHandle viewFormatRenderTargetView = {};
             std::shared_ptr<SwapchainImageLeaseState> lease = {};
             TimelinePoint lastUse = {};
         };
@@ -82,6 +84,7 @@ namespace rachis::d3d12
             SwapchainLatencySlotState latencySlot;
             SwapchainDesc desc;
             std::string label;
+            std::vector<Format> viewFormats;
             std::vector<SwapchainBuffer> buffers;
             PresentationProgressTracker presentation;
             std::uint64_t generation = 1;
@@ -322,6 +325,13 @@ namespace rachis::d3d12
         {
             for (const auto& buffer : record.buffers)
             {
+                if (buffer.viewFormatRenderTargetView.isValid())
+                {
+                    if (!views.destroyTextureView(buffer.viewFormatRenderTargetView, true))
+                    {
+                        std::terminate();
+                    }
+                }
                 if (buffer.renderTargetView.isValid())
                 {
                     if (!views.destroyTextureView(buffer.renderTargetView, true))
@@ -411,6 +421,7 @@ namespace rachis::d3d12
                                                                     .sampleCount = 1,
                                                                     .format = record.desc.format,
                                                                     .usage = record.desc.usage,
+                                                                    .viewFormats = record.desc.viewFormats,
                                                                     .label = imageLabel,
                                                                 },
                                                                 lease);
@@ -419,32 +430,45 @@ namespace rachis::d3d12
                     releaseBackBuffers(resources, views, record);
                     return std::unexpected(std::move(texture.error()));
                 }
-                auto view = views.createTextureView(resources,
-                                                    TextureViewDesc{
-                                                        .texture = *texture,
-                                                        .usage = TextureViewUsage::renderTarget,
-                                                        .dimension = TextureViewDimension::texture2D,
-                                                        .format = record.desc.format,
-                                                        .aspect = TextureAspect::color,
-                                                        .firstMipLevel = 0,
-                                                        .mipLevelCount = 1,
-                                                        .firstArrayLayer = 0,
-                                                        .arrayLayerCount = 1,
-                                                        .label = imageLabel,
-                                                    },
-                                                    true);
-                if (!view)
+                const auto createView = [&](Format format) {
+                    return views.createTextureView(resources,
+                                                   TextureViewDesc{
+                                                       .texture = *texture,
+                                                       .usage = TextureViewUsage::renderTarget,
+                                                       .dimension = TextureViewDimension::texture2D,
+                                                       .format = format,
+                                                       .aspect = TextureAspect::color,
+                                                       .firstMipLevel = 0,
+                                                       .mipLevelCount = 1,
+                                                       .firstArrayLayer = 0,
+                                                       .arrayLayerCount = 1,
+                                                       .label = imageLabel,
+                                                   },
+                                                   true);
+                };
+                auto view = createView(record.desc.format);
+                Result<TextureViewHandle> formatView = TextureViewHandle{};
+                if (view && !record.desc.viewFormats.empty())
+                {
+                    formatView = createView(record.desc.viewFormats.front());
+                    if (!formatView && !views.destroyTextureView(*view, true))
+                    {
+                        std::terminate();
+                    }
+                }
+                if (!view || !formatView)
                 {
                     if (!resources.destroyTexture(*texture, true))
                     {
                         std::terminate();
                     }
                     releaseBackBuffers(resources, views, record);
-                    return std::unexpected(std::move(view.error()));
+                    return std::unexpected(std::move(!view ? view.error() : formatView.error()));
                 }
                 record.buffers.push_back(SwapchainBuffer{
                     .texture = *texture,
                     .renderTargetView = *view,
+                    .viewFormatRenderTargetView = *formatView,
                     .lease = std::move(lease),
                 });
             }
@@ -540,14 +564,15 @@ namespace rachis::d3d12
                     "The swapchain format, color space, present mode, or usage is not supported by this surface.",
                 });
             }
-            if (hasAny(desc.usage, TextureUsage::sampled) && viewsCastBackBufferFormat(desc.format) &&
-                !fullyTypedFormatCasting)
+            const bool castsBackBufferFormat = viewsCastBackBufferFormat(desc.format) ||
+                                               std::ranges::any_of(desc.viewFormats, viewsCastBackBufferFormat);
+            if (hasAny(desc.usage, TextureUsage::sampled) && castsBackBufferFormat && !fullyTypedFormatCasting)
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Sampled usage on an sRGB swapchain format requires a D3D12 device that can cast fully typed "
-                    "formats, because flip-model back buffers are stored as UNORM.",
+                    "Sampled usage on an sRGB swapchain format or view format requires a D3D12 device that can cast "
+                    "fully typed formats, because flip-model back buffers are stored as UNORM.",
                 });
             }
             return {};
@@ -857,6 +882,7 @@ namespace rachis::d3d12
             record->desc = desc;
             record->label = desc.label;
             record->desc.label = record->label;
+            rachis::detail::retainSwapchainViewFormats(record->desc, record->viewFormats);
             record->allowTearing = allowsTearing(surfaceKind, desc.presentMode);
             if (std::uint32_t presentCount = 0; readPresentCount(*record->swapchain.Get(), presentCount))
             {
@@ -1324,6 +1350,10 @@ namespace rachis::d3d12
                 "A swapchain present mode and color space must be valid portable enumerators.",
             });
         }
+        if (auto viewFormats = rachis::detail::validateSwapchainViewFormats(desc, true); !viewFormats)
+        {
+            return std::unexpected(std::move(viewFormats.error()));
+        }
 
         auto surface = findSurfaceRecord(impl_->mutex, impl_->surfaces, desc.surface);
         if (surface == nullptr)
@@ -1578,6 +1608,7 @@ namespace rachis::d3d12
         return AcquiredSwapchainImage{
             .texture = buffer.texture,
             .renderTargetView = buffer.renderTargetView,
+            .viewFormatRenderTargetView = buffer.viewFormatRenderTargetView,
             .imageIndex = imageIndex,
             .width = record.desc.width,
             .height = record.desc.height,

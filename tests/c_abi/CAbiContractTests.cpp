@@ -742,6 +742,87 @@ TEST_CASE("C ABI texture and sampler bindings validate handles and publish a set
     requireNoValidationErrors(device.get(), error);
 }
 
+TEST_CASE("C ABI buffer bindings reject ranges and offsets past the reported limits",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
+{
+    auto error = makeError();
+    auto device = createDevice(error);
+    rachis_device_capabilities capabilities{};
+    capabilities.struct_size = sizeof(capabilities);
+    requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
+
+    constexpr std::uint64_t largestTestBuffer = std::uint64_t{1} << 30;
+    constexpr std::uint64_t uniformSlack = 256;
+    const bool uniformLimitTestable = capabilities.max_uniform_buffer_binding_size + uniformSlack <= largestTestBuffer;
+    const auto uniformBytes = uniformLimitTestable ? capabilities.max_uniform_buffer_binding_size + uniformSlack : 4096;
+    const auto uniform =
+        createBuffer(device.get(), uniformBytes, RACHIS_BUFFER_CONSTANT, RACHIS_MEMORY_DEVICE_LOCAL, error);
+    const auto storage = createBuffer(device.get(), 4096, RACHIS_BUFFER_STORAGE, RACHIS_MEMORY_DEVICE_LOCAL, error);
+
+    const std::array entries{
+        rachis_binding_layout_entry{0, RACHIS_BINDING_UNIFORM_BUFFER, RACHIS_SHADER_COMPUTE, 1},
+        rachis_binding_layout_entry{1, RACHIS_BINDING_STORAGE_BUFFER, RACHIS_SHADER_COMPUTE, 1},
+    };
+    rachis_binding_layout_desc layoutDesc{};
+    layoutDesc.struct_size = sizeof(layoutDesc);
+    layoutDesc.abi_version = RACHIS_ABI_VERSION;
+    layoutDesc.entries = entries.data();
+    layoutDesc.entry_count = static_cast<std::uint32_t>(entries.size());
+    rachis_handle layout = 0;
+    requireOk(rachis_binding_layout_create(device.get(), &layoutDesc, &layout, &error), error);
+    const std::array sizes{
+        rachis_binding_pool_size{RACHIS_BINDING_UNIFORM_BUFFER, 1},
+        rachis_binding_pool_size{RACHIS_BINDING_STORAGE_BUFFER, 1},
+    };
+    rachis_binding_pool_desc poolDesc{};
+    poolDesc.struct_size = sizeof(poolDesc);
+    poolDesc.abi_version = RACHIS_ABI_VERSION;
+    poolDesc.max_binding_sets = 1;
+    poolDesc.sizes = sizes.data();
+    poolDesc.size_count = static_cast<std::uint32_t>(sizes.size());
+    rachis_handle pool = 0;
+    requireOk(rachis_binding_pool_create(device.get(), &poolDesc, &pool, &error), error);
+
+    const auto bind = [&](std::uint64_t uniformSize, std::uint64_t storageOffset) {
+        const std::array writes{
+            rachis_buffer_binding{0, 0, uniform, 0, uniformSize, 0},
+            rachis_buffer_binding{1, 0, storage, storageOffset, 256, 0},
+        };
+        rachis_binding_set_desc setDesc{};
+        setDesc.struct_size = sizeof(setDesc);
+        setDesc.abi_version = RACHIS_ABI_VERSION;
+        setDesc.layout = layout;
+        setDesc.pool = pool;
+        setDesc.writes = writes.data();
+        setDesc.write_count = static_cast<std::uint32_t>(writes.size());
+        rachis_handle set = 0;
+        const auto status = rachis_binding_set_create(device.get(), &setDesc, &set, &error);
+        if (status == RACHIS_STATUS_OK)
+        {
+            requireOk(rachis_binding_set_destroy(device.get(), set, &error), error);
+        }
+        return status;
+    };
+
+    const auto storageAlignment = (std::max<std::uint64_t>)(capabilities.min_storage_buffer_offset_alignment, 4);
+    CHECK(bind(256, 0) == RACHIS_STATUS_OK);
+    CHECK(bind(256, storageAlignment) == RACHIS_STATUS_OK);
+    if (capabilities.min_storage_buffer_offset_alignment > 4)
+    {
+        CHECK(bind(256, 4) == RACHIS_STATUS_INVALID_ARGUMENT);
+    }
+    if (uniformLimitTestable)
+    {
+        CHECK(bind(capabilities.max_uniform_buffer_binding_size, 0) == RACHIS_STATUS_OK);
+        CHECK(bind(capabilities.max_uniform_buffer_binding_size + uniformSlack, 0) == RACHIS_STATUS_INVALID_ARGUMENT);
+    }
+
+    requireOk(rachis_binding_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_binding_layout_destroy(device.get(), layout, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), storage, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), uniform, &error), error);
+}
+
 TEST_CASE("C ABI stage masks accept RACHIS_SHADER_ALL and reject stages outside the C ABI",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {
@@ -1276,7 +1357,7 @@ TEST_CASE("C ABI maps one range per buffer and validates mapped ranges",
           RACHIS_STATUS_INVALID_ARGUMENT);
 }
 
-TEST_CASE("C ABI reports mapping and vertex input capabilities",
+TEST_CASE("C ABI reports mapping, vertex input, buffer binding, and swapchain view-format capabilities",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {
     auto error = makeError();
@@ -1286,6 +1367,7 @@ TEST_CASE("C ABI reports mapping and vertex input capabilities",
     CHECK(rachis_device_query_capabilities(device.get(), &capabilities, &error) == RACHIS_STATUS_ABI_MISMATCH);
     capabilities.struct_size = sizeof(capabilities);
     capabilities.reserved0 = 7;
+    capabilities.reserved1 = 7;
     requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
 
     CHECK(capabilities.unified_memory <= 1);
@@ -1317,6 +1399,29 @@ TEST_CASE("C ABI reports mapping and vertex input capabilities",
     CHECK(capabilities.max_vertex_buffer_stride >= 1);
     CHECK(capabilities.max_vertex_instance_step_rate >= 1);
     CHECK(capabilities.reserved0 == 0);
+
+    CHECK(capabilities.swapchain_view_formats <= 1);
+    CHECK(capabilities.reserved1 == 0);
+    if (RACHIS_SMOKE_BACKEND != RACHIS_BACKEND_VULKAN)
+    {
+        CHECK(capabilities.swapchain_view_formats == 1);
+    }
+
+    CHECK(capabilities.max_storage_buffer_binding_size >= (std::uint64_t{1} << 27));
+    CHECK(capabilities.max_uniform_buffer_binding_size >= 16384);
+    CHECK(capabilities.min_storage_buffer_offset_alignment >= 1);
+    CHECK(capabilities.min_storage_buffer_offset_alignment <= 256);
+    CHECK((capabilities.min_storage_buffer_offset_alignment & (capabilities.min_storage_buffer_offset_alignment - 1)) ==
+          0);
+    if (RACHIS_SMOKE_BACKEND == RACHIS_BACKEND_D3D12)
+    {
+        CHECK(capabilities.max_storage_buffer_binding_size == (std::uint64_t{1} << 29));
+    }
+    if (RACHIS_SMOKE_BACKEND != RACHIS_BACKEND_VULKAN)
+    {
+        CHECK(capabilities.max_uniform_buffer_binding_size == 65536);
+        CHECK(capabilities.min_storage_buffer_offset_alignment == 16);
+    }
 }
 
 TEST_CASE("C ABI rejects descriptor version and layout mismatch", "[size:small]")
@@ -2154,6 +2259,157 @@ TEST_CASE("C ABI clears a render target and reads it back through explicit barri
     requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
     requireOk(rachis_texture_view_destroy(device.get(), view, &error), error);
     CHECK(rachis_texture_view_destroy(device.get(), view, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+
+TEST_CASE("C ABI texture view formats validate the list and render through a declared UNORM view",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][view-formats]")
+{
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_texture_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.dimension = RACHIS_TEXTURE_2D;
+    desc.format = RACHIS_FORMAT_BGRA8_UNORM_SRGB;
+    desc.usage = RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_COPY_SOURCE;
+    desc.width = textureSize;
+    desc.height = textureSize;
+    desc.depth_or_array_layers = 1;
+    desc.mip_levels = 1;
+    desc.sample_count = 1;
+    desc.label = "C ABI view-format texture";
+
+    const auto rejects = [&](const std::uint32_t* formats, std::uint32_t count, std::uint32_t reserved) {
+        auto invalid = desc;
+        invalid.view_formats = formats;
+        invalid.view_format_count = count;
+        invalid.reserved0 = reserved;
+        rachis_handle texture = 0;
+        CHECK(rachis_texture_create(device.get(), &invalid, &texture, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+        CHECK(texture == 0);
+    };
+    const std::array<std::uint32_t, 1> unorm{RACHIS_FORMAT_BGRA8_UNORM};
+    const std::array<std::uint32_t, 1> unknownFormat{RACHIS_FORMAT_UNKNOWN};
+    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_R32_UINT + 1};
+    const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_RGBA8_UNORM};
+    {
+        INFO("a count without a pointer");
+        rejects(nullptr, 1, 0);
+    }
+    {
+        INFO("an unknown or out-of-range format value");
+        rejects(unknownFormat.data(), 1, 0);
+        rejects(outOfRange.data(), 1, 0);
+    }
+    {
+        INFO("a format that is not compatible with the texture format");
+        rejects(incompatible.data(), 1, 0);
+    }
+    {
+        INFO("a nonzero reserved0");
+        rejects(unorm.data(), 1, 1);
+    }
+    {
+        INFO("a count longer than the number of C format values");
+        const std::array<std::uint32_t, 16> tooMany{};
+        rejects(tooMany.data(), static_cast<std::uint32_t>(tooMany.size()), 0);
+    }
+
+    rachis_handle undeclared = 0;
+    requireOk(rachis_texture_create(device.get(), &desc, &undeclared, &error), error);
+    auto unormViewDesc = renderTargetViewDesc(undeclared);
+    unormViewDesc.format = RACHIS_FORMAT_BGRA8_UNORM;
+    rachis_handle view = 0;
+    CHECK(rachis_texture_view_create(device.get(), &unormViewDesc, &view, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    requireOk(rachis_texture_destroy(device.get(), undeclared, &error), error);
+
+    desc.view_formats = unorm.data();
+    desc.view_format_count = 0;
+    rachis_handle empty = 0;
+    requireOk(rachis_texture_create(device.get(), &desc, &empty, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), empty, &error), error);
+
+    desc.view_format_count = static_cast<std::uint32_t>(unorm.size());
+    rachis_handle texture = 0;
+    requireOk(rachis_texture_create(device.get(), &desc, &texture, &error), error);
+    unormViewDesc.texture = texture;
+    rachis_handle unormView = 0;
+    requireOk(rachis_texture_view_create(device.get(), &unormViewDesc, &unormView, &error), error);
+    const auto srgbViewDesc = renderTargetViewDesc(texture);
+    rachis_handle srgbView = 0;
+    requireOk(rachis_texture_view_create(device.get(), &srgbViewDesc, &srgbView, &error), error);
+
+    const auto region = wholeTextureRegion(textureSize, textureSize);
+    rachis_texture_transfer_layout layout{};
+    layout.struct_size = sizeof(layout);
+    requireOk(rachis_texture_query_transfer_layout(device.get(), texture, &region, &layout, &error), error);
+    const auto readback = createBuffer(
+        device.get(), layout.required_buffer_size, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
+
+    const auto clearThrough = [&](rachis_handle clearView, bool written, std::uint8_t expected) {
+        rachis_handle pool = 0;
+        const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+        const auto toRenderTarget = textureBarrier(texture,
+                                                   written ? RACHIS_STAGE_COPY : RACHIS_STAGE_NONE,
+                                                   written ? RACHIS_ACCESS_COPY_SOURCE : RACHIS_ACCESS_NONE,
+                                                   written ? RACHIS_LAYOUT_COPY_SOURCE : RACHIS_LAYOUT_UNDEFINED,
+                                                   RACHIS_STAGE_RENDER_TARGET,
+                                                   RACHIS_ACCESS_RENDER_TARGET,
+                                                   RACHIS_LAYOUT_RENDER_TARGET);
+        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toRenderTarget, 1, error), error);
+        rachis_color_attachment attachment{};
+        attachment.view = clearView;
+        attachment.load_op = RACHIS_LOAD_OP_CLEAR;
+        attachment.store_op = RACHIS_STORE_OP_STORE;
+        attachment.clear_color[0] = 0.2F;
+        attachment.clear_color[1] = 0.2F;
+        attachment.clear_color[2] = 0.2F;
+        attachment.clear_color[3] = 1.0F;
+        rachis_rendering_desc rendering{};
+        rendering.struct_size = sizeof(rendering);
+        rendering.abi_version = RACHIS_ABI_VERSION;
+        rendering.color_attachments = &attachment;
+        rendering.color_attachment_count = 1;
+        requireOk(rachis_command_begin_rendering(device.get(), command, &rendering, &error), error);
+        requireOk(rachis_command_end_rendering(device.get(), command, &error), error);
+        const auto toCopy = textureBarrier(texture,
+                                           RACHIS_STAGE_RENDER_TARGET,
+                                           RACHIS_ACCESS_RENDER_TARGET,
+                                           RACHIS_LAYOUT_RENDER_TARGET,
+                                           RACHIS_STAGE_COPY,
+                                           RACHIS_ACCESS_COPY_SOURCE,
+                                           RACHIS_LAYOUT_COPY_SOURCE);
+        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopy, 1, error), error);
+        auto copyRegion = region;
+        copyRegion.bytes_per_row = layout.bytes_per_row;
+        requireOk(copyBufferTexture(device.get(), command, readback, texture, copyRegion, false, error), error);
+        submitAndWait(device.get(), command, error);
+        requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(layout.required_buffer_size));
+        requireOk(rachis_buffer_read(device.get(), readback, 0, pixels.data(), pixels.size(), &error), error);
+        for (std::uint32_t y = 0; y < textureSize; ++y)
+        {
+            for (std::uint32_t x = 0; x < textureSize; ++x)
+            {
+                const auto* pixel = pixels.data() + static_cast<std::size_t>(y) * layout.bytes_per_row +
+                                    static_cast<std::size_t>(x) * 4;
+                INFO("pixel " << x << "," << y);
+                CHECK(nearByte(pixel[0], expected));
+                CHECK(nearByte(pixel[1], expected));
+                CHECK(nearByte(pixel[2], expected));
+                CHECK(pixel[3] == 255);
+            }
+        }
+    };
+    clearThrough(unormView, false, 51);
+    clearThrough(srgbView, true, 124);
+
+    requireOk(rachis_texture_view_destroy(device.get(), unormView, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), srgbView, &error), error);
     requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
     requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
     requireNoValidationErrors(device.get(), error);

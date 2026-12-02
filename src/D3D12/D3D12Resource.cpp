@@ -3163,11 +3163,12 @@ namespace rachis::d3d12
                                            (nativeFlags & D3D12_RESOURCE_FLAG_DENY_SHADER_RESOURCE) == 0);
 
         auto expectedNativeFormat = nativeResourceFormat(desc, *info);
-        if (swapchainLease != nullptr && desc.format == Format::bgra8UnormSrgb)
+        if (swapchainLease != nullptr && (desc.format == Format::bgra8Unorm || desc.format == Format::bgra8UnormSrgb))
         {
             expectedNativeFormat = DXGI_FORMAT_B8G8R8A8_UNORM;
         }
-        else if (swapchainLease != nullptr && desc.format == Format::rgba8UnormSrgb)
+        else if (swapchainLease != nullptr &&
+                 (desc.format == Format::rgba8Unorm || desc.format == Format::rgba8UnormSrgb))
         {
             expectedNativeFormat = DXGI_FORMAT_R8G8B8A8_UNORM;
         }
