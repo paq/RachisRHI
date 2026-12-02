@@ -2,6 +2,7 @@
 
 #include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanBackendConfiguration.h"
+#include "Internal/VulkanBindings.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanLinuxProfile.h"
 
@@ -1780,6 +1781,7 @@ namespace rachis::vulkan
                                     const std::vector<VkExtensionProperties>& extensions) noexcept
         {
             report.khrSwapchain = hasExtension(extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            report.khrSwapchainMutableFormat = hasExtension(extensions, "VK_KHR_swapchain_mutable_format");
             report.khrPortabilitySubset = hasExtension(extensions, "VK_KHR_portability_subset");
             report.khrSwapchainMaintenance1 = hasExtension(extensions, "VK_KHR_swapchain_maintenance1");
             report.extSwapchainMaintenance1 = hasExtension(extensions, "VK_EXT_swapchain_maintenance1");
@@ -2271,6 +2273,9 @@ namespace rachis::vulkan
         {
             std::vector<const char*> names;
             appendIf(names, record.report.khrSwapchain, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+            appendIf(names,
+                     record.report.khrSwapchain && record.report.khrSwapchainMutableFormat,
+                     "VK_KHR_swapchain_mutable_format");
             appendIf(names, record.report.khrPortabilitySubset, "VK_KHR_portability_subset");
             if (selection.swapchainMaintenanceExtension != nullptr)
             {
@@ -2841,8 +2846,11 @@ namespace rachis::vulkan
                 limits.maxComputeWorkGroupCount[2],
             };
             capabilities.limits.maxBufferSize = limits.maxStorageBufferRange;
-            capabilities.limits.maxUniformBufferSize = limits.maxUniformBufferRange;
-            capabilities.limits.minUniformBufferOffsetAlignment = limits.minUniformBufferOffsetAlignment;
+            const auto bufferLimits = vulkanBufferBindingLimits(limits);
+            capabilities.limits.maxUniformBufferSize = bufferLimits.maxUniformBufferRange;
+            capabilities.limits.minUniformBufferOffsetAlignment = bufferLimits.minUniformBufferOffsetAlignment;
+            capabilities.limits.maxStorageBufferBindingSize = bufferLimits.maxStorageBufferRange;
+            capabilities.limits.minStorageBufferOffsetAlignment = bufferLimits.minStorageBufferOffsetAlignment;
             capabilities.limits.maxSamplerAnisotropy = static_cast<std::uint32_t>(limits.maxSamplerAnisotropy);
             capabilities.limits.maxSamplerLodBias = limits.maxSamplerLodBias;
             capabilities.limits.maxColorAttachments = std::min(limits.maxColorAttachments, maxColorAttachments);
@@ -3041,6 +3049,7 @@ namespace rachis::vulkan
                 capabilities.layeredRenderingModes = LayeredRenderingMode::vertexStage;
             }
             capabilities.multiviewRendering = record.multiview && record.maxMultiviewViewCount > 0;
+            capabilities.swapchainViewFormats = record.report.khrSwapchain && record.report.khrSwapchainMutableFormat;
             capabilities.maxMultiviewViewCount = capabilities.multiviewRendering ? record.maxMultiviewViewCount : 0;
             capabilities.multiViewport = record.multiViewport && capabilities.limits.maxViewports > 1;
             capabilities.depthBoundsTest = record.depthBounds;

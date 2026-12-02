@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 5U
+#define RACHIS_ABI_VERSION 6U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -453,6 +453,11 @@ extern "C"
         uint32_t max_vertex_attribute_offset;
         uint32_t max_vertex_instance_step_rate;
         uint32_t reserved0;
+        uint64_t max_storage_buffer_binding_size;
+        uint64_t max_uniform_buffer_binding_size;
+        uint64_t min_storage_buffer_offset_alignment;
+        uint32_t swapchain_view_formats;
+        uint32_t reserved1;
     } rachis_device_capabilities;
 
     typedef struct rachis_buffer_desc
@@ -491,6 +496,9 @@ extern "C"
         uint32_t mip_levels;
         uint32_t sample_count;
         const char* label;
+        const uint32_t* view_formats;
+        uint32_t view_format_count;
+        uint32_t reserved0;
     } rachis_texture_desc;
 
     typedef struct rachis_texture_view_desc
@@ -564,6 +572,9 @@ extern "C"
         uint32_t usage;
         uint32_t present_mode;
         const char* label;
+        const uint32_t* view_formats;
+        uint32_t view_format_count;
+        uint32_t reserved0;
     } rachis_swapchain_desc;
 
     typedef struct rachis_swapchain_image
@@ -584,6 +595,7 @@ extern "C"
         uint32_t required_final_access;
         uint32_t contents_defined;
         uint64_t generation;
+        rachis_handle view_format_render_target_view;
     } rachis_swapchain_image;
 
     typedef struct rachis_diagnostic_counts

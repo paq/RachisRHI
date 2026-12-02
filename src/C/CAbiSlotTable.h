@@ -215,12 +215,14 @@ namespace rachis::cabi::detail
         std::uint64_t native = 0;
     };
 
+    inline constexpr std::size_t borrowedImageHandleCount = 3;
+
     class CAbiBorrowedImageHandles final
     {
     public:
-        constexpr void publish(rachis_handle texture, rachis_handle view) noexcept
+        constexpr void publish(rachis_handle texture, rachis_handle view, rachis_handle formatView = 0) noexcept
         {
-            handles_ = {texture, view};
+            handles_ = {texture, view, formatView};
         }
 
         template<typename TokenTable>
@@ -237,9 +239,9 @@ namespace rachis::cabi::detail
         }
 
         template<typename TokenTable>
-        [[nodiscard]] std::array<CAbiSuspendedHandle, 2> suspend(TokenTable& tokens) noexcept
+        [[nodiscard]] std::array<CAbiSuspendedHandle, borrowedImageHandleCount> suspend(TokenTable& tokens) noexcept
         {
-            std::array<CAbiSuspendedHandle, 2> suspended{};
+            std::array<CAbiSuspendedHandle, borrowedImageHandleCount> suspended{};
             for (std::size_t i = 0; i < handles_.size(); ++i)
             {
                 const auto handle = handles_[i];
@@ -257,7 +259,8 @@ namespace rachis::cabi::detail
         }
 
         template<typename TokenTable>
-        static void restoreSuspended(TokenTable& tokens, const std::array<CAbiSuspendedHandle, 2>& suspended) noexcept
+        static void restoreSuspended(
+            TokenTable& tokens, const std::array<CAbiSuspendedHandle, borrowedImageHandleCount>& suspended) noexcept
         {
             for (const auto& entry : suspended)
             {
@@ -273,7 +276,8 @@ namespace rachis::cabi::detail
         }
 
         template<typename TokenTable>
-        void eraseSuspended(TokenTable& tokens, const std::array<CAbiSuspendedHandle, 2>& suspended) noexcept
+        void eraseSuspended(TokenTable& tokens,
+                            const std::array<CAbiSuspendedHandle, borrowedImageHandleCount>& suspended) noexcept
         {
             for (const auto& entry : suspended)
             {
@@ -291,13 +295,13 @@ namespace rachis::cabi::detail
             }
         }
 
-        [[nodiscard]] constexpr std::array<rachis_handle, 2> handles() const noexcept
+        [[nodiscard]] constexpr std::array<rachis_handle, borrowedImageHandleCount> handles() const noexcept
         {
             return handles_;
         }
 
     private:
-        std::array<rachis_handle, 2> handles_{};
+        std::array<rachis_handle, borrowedImageHandleCount> handles_{};
     };
 
 } // namespace rachis::cabi::detail

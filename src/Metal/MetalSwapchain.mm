@@ -1,5 +1,7 @@
 #include "Metal/MetalInternal.h"
 
+#include "Internal/SwapchainViewFormats.h"
+
 @interface RachisMetalWindowObserver : NSObject
 - (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility;
 - (void)windowStateChanged:(NSNotification*)notification;
@@ -267,7 +269,8 @@ namespace rachis::metal
         void applyMetalSwapchainLayer(CAMetalLayer* layer, const SwapchainDesc& desc) noexcept
         {
             layer.pixelFormat = metalPixelFormat(desc.format);
-            layer.framebufferOnly = hasAny(desc.usage, TextureUsage::copySource) ? NO : YES;
+            layer.framebufferOnly =
+                hasAny(desc.usage, TextureUsage::copySource) || !desc.viewFormats.empty() ? NO : YES;
             layer.opaque = YES;
             layer.drawableSize = CGSizeMake(static_cast<CGFloat>(desc.width), static_cast<CGFloat>(desc.height));
             layer.allowsNextDrawableTimeout = YES;
@@ -370,21 +373,27 @@ namespace rachis::metal
                                                   .count());
         }
 
+        void dropSwapchainView(MetalDeviceNative& native, TextureViewHandle& handle) noexcept
+        {
+            if (!handle.isValid())
+            {
+                return;
+            }
+            if (auto* view = native.views.find(handle); view != nullptr)
+            {
+                if (auto* texture = native.textures.find(view->texture); texture != nullptr && texture->liveViews > 0)
+                {
+                    texture->liveViews -= 1;
+                }
+                static_cast<void>(native.views.erase(handle));
+            }
+            handle = {};
+        }
+
         void dropAcquiredSwapchainLease(MetalDeviceNative& native, MetalSwapchainRecord& record) noexcept
         {
-            if (record.view.isValid())
-            {
-                if (auto* view = native.views.find(record.view); view != nullptr)
-                {
-                    if (auto* texture = native.textures.find(view->texture);
-                        texture != nullptr && texture->liveViews > 0)
-                    {
-                        texture->liveViews -= 1;
-                    }
-                    static_cast<void>(native.views.erase(record.view));
-                }
-                record.view = {};
-            }
+            dropSwapchainView(native, record.formatView);
+            dropSwapchainView(native, record.view);
             if (record.texture.isValid())
             {
                 static_cast<void>(native.textures.erase(record.texture));
@@ -537,6 +546,7 @@ namespace rachis::metal
                 .format = record.desc.format,
                 .usage = record.desc.usage,
             };
+            textureRecord.viewFormats = record.viewFormats;
             textureRecord.swapchainImage = true;
             textureRecord.drawable = drawable;
             textureRecord.swapchain = swapchain;
@@ -566,9 +576,44 @@ namespace rachis::metal
                 return std::unexpected(std::move(viewHandle.error()));
             }
             native.textures.find(*textureHandle)->liveViews = 1;
+            TextureViewHandle formatViewHandle{};
+            if (!record.viewFormats.empty())
+            {
+                const auto viewFormat = record.viewFormats.front();
+                id<MTLTexture> const formatTexture =
+                    [texture newTextureViewWithPixelFormat:metalPixelFormat(viewFormat)];
+                Result<TextureViewHandle> formatView = std::unexpected(metalSelectionError(
+                    ErrorCode::nativeFailure, "newTextureViewWithPixelFormat failed for a swapchain drawable."));
+                if (formatTexture != nil)
+                {
+                    MetalTextureViewRecord formatRecord{};
+                    formatRecord.owner = std::make_shared<MetalTextureOwner>();
+                    formatRecord.owner->texture = formatTexture;
+                    formatRecord.parent = native.textures.find(*textureHandle)->owner;
+                    formatRecord.view = formatTexture;
+                    formatRecord.texture = *textureHandle;
+                    formatRecord.swapchainView = true;
+                    formatRecord.desc = TextureViewDesc{
+                        .texture = *textureHandle,
+                        .usage = TextureViewUsage::renderTarget,
+                        .dimension = TextureViewDimension::texture2D,
+                        .format = viewFormat,
+                    };
+                    formatView = native.views.emplace(std::move(formatRecord));
+                }
+                if (!formatView)
+                {
+                    static_cast<void>(native.views.erase(*viewHandle));
+                    static_cast<void>(native.textures.erase(*textureHandle));
+                    return std::unexpected(std::move(formatView.error()));
+                }
+                formatViewHandle = *formatView;
+                native.textures.find(*textureHandle)->liveViews += 1;
+            }
             record.drawable = drawable;
             record.texture = *textureHandle;
             record.view = *viewHandle;
+            record.formatView = formatViewHandle;
             record.acquired = true;
             record.lastAcquireId = acquireId;
             record.currentAcquireId.store(acquireId, std::memory_order_release);
@@ -577,6 +622,7 @@ namespace rachis::metal
             return AcquiredSwapchainImage{
                 .texture = *textureHandle,
                 .renderTargetView = *viewHandle,
+                .viewFormatRenderTargetView = formatViewHandle,
                 .initialLayout = TextureLayout::present,
                 .requiredFinalLayout = TextureLayout::present,
                 .contentsDefined = false,
@@ -655,6 +701,11 @@ namespace rachis::metal
                 ErrorCode::unsupported,
                 "The swapchain format, color space, present mode, or usage is not supported by this surface."));
         }
+        if (auto viewFormats = rachis::detail::validateSwapchainViewFormats(desc, capabilities_.swapchainViewFormats);
+            !viewFormats)
+        {
+            return std::unexpected(std::move(viewFormats.error()));
+        }
 
         @autoreleasepool
         {
@@ -669,6 +720,7 @@ namespace rachis::metal
             record->desc = desc;
             record->label = std::string(desc.label);
             record->desc.label = record->label;
+            rachis::detail::retainSwapchainViewFormats(record->desc, record->viewFormats);
             auto handle = native_->swapchains.emplace(std::move(record));
             if (!handle)
             {

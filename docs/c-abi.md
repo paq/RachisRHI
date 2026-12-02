@@ -87,14 +87,15 @@ Supported C ABI surface:
 - Buffer, texture-view, and sampler bindings
 - Vertex, pixel, and compute shader modules; graphics and compute pipelines; graphics and compute push constants; viewport, scissor, draw, and dispatch
 - Vertex buffer layouts, vertex and index buffer binding, and indexed draws
-- Device capabilities for mapping and vertex input
+- Device capabilities for mapping, vertex input, buffer binding limits, and swapchain view formats
+- Texture and swapchain view formats
 - Timestamp queries, valid bits, and CPU-clock calibration
 - Adapter identification and runtime memory budget
 - Surfaces, swapchains, presentation status, and bounded timeline waits/queries
 
 ### C++-only features and stage rules
 
-- **Not exposed in C ABI:** Shared resources and cross-device ownership transfers (C ABI barriers always use `OwnershipTransfer::none`), variable-count binding arrays, device limits other than the vertex-input limits, indirect draws, stencil state, and optional pipeline stages (geometry, tessellation, mesh, task, ray tracing).
+- **Not exposed in C ABI:** Shared resources and cross-device ownership transfers (C ABI barriers always use `OwnershipTransfer::none`), variable-count binding arrays, device limits other than the vertex-input and buffer binding limits, indirect draws, stencil state, and optional pipeline stages (geometry, tessellation, mesh, task, ray tracing).
 - **Stage masks (`visibility` and push constants):** Combine `RACHIS_SHADER_VERTEX`, `RACHIS_SHADER_PIXEL`, and `RACHIS_SHADER_COMPUTE` (or `RACHIS_SHADER_ALL` for all three). `0` or unknown bits return `RACHIS_STATUS_INVALID_ARGUMENT`.
 - **Push constants:**
   - `rachis_command_set_graphics_push_constants` requires graphics stage bits only (including `RACHIS_SHADER_COMPUTE` fails with `RACHIS_STATUS_INVALID_ARGUMENT`) and a bound graphics pipeline inside a render pass.
@@ -115,6 +116,10 @@ Supported C ABI surface:
 | `max_vertex_buffers`, `max_vertex_attributes` | Vertex buffer slots and vertex attributes one pipeline may use (at most `RACHIS_MAX_VERTEX_BUFFERS` and `RACHIS_MAX_VERTEX_ATTRIBUTES`) |
 | `max_vertex_buffer_stride`, `max_vertex_attribute_offset` | Largest `stride` and attribute `offset` in a vertex buffer layout |
 | `max_vertex_instance_step_rate` | Largest `instance_step_rate` (`1` on Vulkan) |
+| `max_storage_buffer_binding_size` | Largest `size`, in bytes, of a storage buffer binding |
+| `max_uniform_buffer_binding_size` | Largest `size`, in bytes, of a uniform buffer binding |
+| `min_storage_buffer_offset_alignment` | Minimum storage buffer binding `offset` alignment, in bytes |
+| `swapchain_view_formats` | Nonzero when `rachis_swapchain_desc::view_formats` is supported (Direct3D 12, Metal, and Vulkan with `VK_KHR_swapchain_mutable_format`) |
 
 ## Mapped buffers
 
@@ -188,6 +193,7 @@ Each `rachis_mapped_range` is an `offset` from the start of the buffer (not of t
 - **Win32 composition surfaces:** `RACHIS_SURFACE_WIN32_COMPOSITION` uses `CreateSwapChainForComposition` with DirectComposition (D3D12 only) and supports only `RACHIS_PRESENT_MODE_FIFO_BIT` (`RACHIS_PRESENT_IMMEDIATE` returns `RACHIS_STATUS_UNSUPPORTED`).
 - **Metal layers:** Creating a surface leaves `CAMetalLayer` untouched (if `layer.device` is set, it must match the device's GPU). Creating a swapchain sets `device`, `pixelFormat`, `drawableSize`, `colorspace`, `opaque`, `allowsNextDrawableTimeout`, `displaySyncEnabled` (`NO` for `RACHIS_PRESENT_IMMEDIATE`), `maximumDrawableCount` (2 for `RACHIS_PRESENT_IMMEDIATE`, 3 for `RACHIS_PRESENT_FIFO`), `framebufferOnly` (unless copy-source usage is requested), and `name` (if the surface has a label). With an `NSView`, hidden views or non-visible windows cause `rachis_swapchain_acquire` to return `RACHIS_STATUS_NOT_READY` and `rachis_swapchain_present` to report `RACHIS_PRESENT_STATUS_OCCLUDED` (without an `NSView`, only zero drawable size counts as hidden). View visibility is read on the main thread, so off-main-thread callers observe updates after the main run loop runs.
 - **Capabilities bitmasks vs ordinals:** `rachis_surface_query_capabilities` populates the first `format_count` slots of `formats` (zeroing the rest) and returns two bitmasks: `present_modes` (`RACHIS_PRESENT_MODE_FIFO_BIT` / `RACHIS_PRESENT_MODE_IMMEDIATE_BIT`) and `usages` (`RACHIS_TEXTURE_*`). In `rachis_swapchain_desc`, `present_mode` takes an **ordinal** (`RACHIS_PRESENT_FIFO` or `RACHIS_PRESENT_IMMEDIATE`), not a bit flag—test support with `present_modes & RACHIS_PRESENT_MODE_IMMEDIATE_BIT`, never `& RACHIS_PRESENT_IMMEDIATE`.
+- **View formats:** `rachis_texture_desc` and `rachis_swapchain_desc` take `view_formats` / `view_format_count` (`reserved0` must be `0`). Swapchains accept only the sRGB/UNORM counterpart of `format` when `swapchain_view_formats` is nonzero (otherwise `RACHIS_STATUS_UNSUPPORTED`) and populate `rachis_swapchain_image::view_format_render_target_view`.
 - **D3D12 sRGB sampling:** On D3D12 devices lacking fully typed format casting, `rachis_swapchain_create` returns `RACHIS_STATUS_UNSUPPORTED` for `RACHIS_FORMAT_RGBA8_UNORM_SRGB` or `RACHIS_FORMAT_BGRA8_UNORM_SRGB` combined with `RACHIS_TEXTURE_SAMPLED` (see [Surfaces](using.md#surfaces)).
 
 ## Handles and lifetime
