@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.6.0
+
+- C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):
+  - Buffer binding limits: `DeviceLimits::maxStorageBufferBindingSize`, `DeviceLimits::minStorageBufferOffsetAlignment`, and `rachis_device_capabilities` (`max_storage_buffer_binding_size`, `max_uniform_buffer_binding_size`, `min_storage_buffer_offset_alignment`). Direct3D 12 enforces the `2^27`-element storage view limit; Vulkan shares reported and enforced limits with spec-minimum fallbacks for `0`.
+  - Texture and swapchain view formats: `rachis_texture_desc` and `rachis_swapchain_desc` (`view_formats`, `view_format_count`), `SwapchainDesc::viewFormats`, borrowed `AcquiredSwapchainImage::viewFormatRenderTargetView` / `rachis_swapchain_image::view_format_render_target_view`, and `DeviceCapabilities::swapchainViewFormats` / `rachis_device_capabilities::swapchain_view_formats` (Direct3D 12, Metal, and Vulkan with `VK_KHR_swapchain_mutable_format`).
+- `rachis_swapchain_query_present_timings` writes directly into the caller's buffer without per-call heap allocations.
+- Metal: treat miniaturized and occluded (`NSWindow.occlusionState`) windows as hidden, bound untimed `acquireNextImage` waits while `CAMetalLayer` withholds drawables, and cache view visibility and display refresh intervals instead of posting to the main queue on every acquire or present-timing query.
+- Vulkan: refresh `lastAcquireNs` when reacquiring a cancelled swapchain image.
+- Fix a timed-lock teardown race in `TimedMutex` / `CAbiDeviceMutex` so waiters settle before the deadline wake is destroyed.
+
 ## 0.5.1
 
 - Metal: match the `acquireNextImage` in-flight present wait threshold and `SwapchainInfo::framesInFlightBound` to the layer's drawable count (2 in `PresentMode::immediate`, 3 otherwise) so immediate acquires wait on the oldest present instead of blocking inside `nextDrawable`.
