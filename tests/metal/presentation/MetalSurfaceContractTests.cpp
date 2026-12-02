@@ -426,7 +426,6 @@ TEST_CASE("Metal present-timing queries and acquires read cached view visibility
     REQUIRE(swapchain);
     rxMetalTestDrainMainQueue();
 
-    // The main run loop keeps turning while the worker runs, so a per-call refresh would post once per call.
     constexpr int iterations = 500;
     const auto postsBefore = rachis::metal::test::viewVisibilityMainQueuePosts().load();
     std::atomic<bool> finished{false};
@@ -460,7 +459,6 @@ TEST_CASE("Metal present-timing queries and acquires read cached view visibility
 
     CHECK(timingsRead == iterations);
     CHECK(acquired == iterations);
-    // Only the staleness backstop may post: at most one refresh per 250 ms of steady-state frames.
     const auto backstopRefreshes = static_cast<std::uint64_t>(elapsed / std::chrono::milliseconds(250)) + 1;
     INFO("main-queue posts: " << posts << " over " << iterations << " frames in "
                               << std::chrono::duration_cast<std::chrono::milliseconds>(elapsed).count() << " ms");

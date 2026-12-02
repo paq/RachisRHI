@@ -15,9 +15,6 @@ namespace rachis::metal
 
         constexpr NSUInteger nsWindowOcclusionStateVisible = 1U << 1U;
 
-        // Window and screen notifications plus KVO on the view's hidden flag keep the cached visibility
-        // current. Changes nothing reports (a view moved to another window, a hidden ancestor) are picked up
-        // by at most one main-queue refresh per backstop interval, so per-frame queries post nothing.
         constexpr auto metalVisibilityBackstop = std::chrono::milliseconds(250);
 
         [[nodiscard]] std::uint64_t metalNowNs() noexcept
@@ -1712,7 +1709,6 @@ namespace
 {
     std::weak_ptr<rachis::metal::MetalViewVisibility> _visibility;
     id _view;
-    // Main thread only.
     BOOL _observingView;
     BOOL _stopped;
 }
