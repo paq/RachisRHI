@@ -4,6 +4,10 @@
 #include "Internal/BackendDevice.h"
 #include "Internal/MetalDiagnostics.h"
 
+#ifdef RACHIS_TESTING
+#include "Metal/MetalTestHooks.h"
+#endif
+
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -68,6 +72,8 @@ namespace rachis::metal
         [[nodiscard]] Status notifySurfaceHostCloseForTesting(SurfaceHandle surface);
         [[nodiscard]] void* nativeMetalDeviceHandle() const noexcept;
         [[nodiscard]] std::uint64_t samplerGpuResourceIdForTesting(SamplerHandle sampler) const noexcept;
+        [[nodiscard]] std::optional<MetalTextureNativeState> textureNativeStateForTesting(
+            TextureHandle texture) const noexcept;
 #endif
         [[nodiscard]] Status copyBuffersImmediate(BufferHandle source,
                                                   BufferHandle destination,

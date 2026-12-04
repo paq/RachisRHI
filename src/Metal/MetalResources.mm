@@ -258,7 +258,8 @@ namespace rachis::metal
             descriptor.storageMode = MTLStorageModePrivate;
             descriptor.cpuCacheMode = MTLCPUCacheModeDefaultCache;
             descriptor.hazardTrackingMode = MTLHazardTrackingModeTracked;
-            descriptor.usage = metalTextureUsage(desc.usage, !desc.viewFormats.empty());
+            descriptor.usage = metalTextureUsage(
+                desc.usage, rachis::metalViewFormatsNeedPixelFormatView(desc.format, desc.viewFormats));
             if (type == MTLTextureTypeCubeArray)
             {
                 descriptor.arrayLength = desc.depthOrArrayLayers / 6;
@@ -2226,6 +2227,25 @@ namespace rachis::metal
         }
         const auto* record = native_->samplers.find(sampler);
         return record != nullptr && record->sampler != nil ? record->sampler.gpuResourceID._impl : 0;
+    }
+
+    std::optional<MetalTextureNativeState> MetalDevice::textureNativeStateForTesting(
+        TextureHandle texture) const noexcept
+    {
+        std::scoped_lock const lock(mutex_);
+        if (native_ == nullptr)
+        {
+            return std::nullopt;
+        }
+        const auto* record = native_->textures.find(texture);
+        if (record == nullptr || record->texture == nil)
+        {
+            return std::nullopt;
+        }
+        return MetalTextureNativeState{
+            .pixelFormatView = (record->texture.usage & MTLTextureUsagePixelFormatView) != 0,
+            .allowGpuOptimizedContents = record->texture.allowGPUOptimizedContents == YES,
+        };
     }
 #endif
 

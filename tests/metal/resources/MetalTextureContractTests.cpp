@@ -9,6 +9,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <initializer_list>
 #include <limits>
 #include <span>
 #include <string>
@@ -116,6 +117,43 @@ TEST_CASE("Metal read-write texture tiers accept only the formats Apple defines 
     {
         CAPTURE(static_cast<int>(format));
         CHECK_FALSE(rachis::metalReadWriteFormat(format, rachis::MetalReadWriteTextureTier::tier2));
+    }
+}
+
+TEST_CASE("Metal requests PixelFormatView only for view formats that change more than the sRGB encoding",
+          "[size:small][rhi][metal][texture][format][view-formats]")
+{
+    using rachis::Format;
+    const auto needsFlag = [](Format format, std::initializer_list<Format> viewFormats) {
+        return rachis::metalViewFormatsNeedPixelFormatView(format, std::span(viewFormats.begin(), viewFormats.size()));
+    };
+    CHECK_FALSE(needsFlag(Format::rgba8UnormSrgb, {}));
+    CHECK_FALSE(needsFlag(Format::rgba8UnormSrgb, {Format::rgba8Unorm}));
+    CHECK_FALSE(needsFlag(Format::rgba8Unorm, {Format::rgba8UnormSrgb}));
+    CHECK_FALSE(needsFlag(Format::bgra8UnormSrgb, {Format::bgra8Unorm}));
+    CHECK_FALSE(needsFlag(Format::bgra8Unorm, {Format::bgra8UnormSrgb}));
+    CHECK_FALSE(needsFlag(Format::bc7RgbaUnormSrgb, {Format::bc7RgbaUnorm}));
+
+    CHECK(needsFlag(Format::rgba8UnormSrgb, {Format::bgra8Unorm}));
+    CHECK(needsFlag(Format::rgba8Unorm, {Format::bgra8UnormSrgb}));
+    CHECK(needsFlag(Format::rgba8UnormSrgb, {Format::rgba8Unorm, Format::rgba8Uint}));
+    CHECK(needsFlag(Format::r32Float, {Format::r32Uint}));
+    CHECK(needsFlag(Format::bc1RgbaUnormSrgb, {Format::bc3RgbaUnorm}));
+
+    // Every alternate view format the portable rules accept is an sRGB counterpart, so none needs the flag.
+    for (std::size_t texture = 0; texture < formatCount; ++texture)
+    {
+        for (std::size_t view = 0; view < formatCount; ++view)
+        {
+            const auto textureFormat = static_cast<Format>(texture);
+            const auto viewFormat = static_cast<Format>(view);
+            if (textureFormat == viewFormat || !rachis::isTextureViewFormatCompatible(textureFormat, viewFormat))
+            {
+                continue;
+            }
+            CAPTURE(texture, view);
+            CHECK_FALSE(needsFlag(textureFormat, {viewFormat}));
+        }
     }
 }
 
