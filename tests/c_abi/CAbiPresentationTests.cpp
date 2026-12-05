@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
+#include <string_view>
 #include <vector>
 
 namespace
@@ -227,6 +228,7 @@ TEST_CASE("C ABI presents cleared and copied swapchain images",
     CHECK(rachis_texture_destroy(device.get(), image.texture, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_texture_view_destroy(device.get(), image.render_target_view, &error) ==
           RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(std::string_view(error.message).find("borrowed") != std::string_view::npos);
 
     rachis_handle command = 0;
     requireOk(rachis_command_acquire(device.get(), pool, &command, &error), error);

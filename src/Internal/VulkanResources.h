@@ -279,8 +279,9 @@ namespace rachis::vulkan
         [[nodiscard]] bool hasOtherTextureViews(TextureHandle texture,
                                                 TextureViewHandle view,
                                                 TextureViewHandle formatView = {}) const noexcept;
-        [[nodiscard]] Result<TextureViewHandle> createTextureView(const TextureViewDesc& desc);
-        [[nodiscard]] Status destroyTextureView(TextureViewHandle view);
+        [[nodiscard]] Result<TextureViewHandle> createTextureView(const TextureViewDesc& desc,
+                                                                  bool swapchainBorrowed = false);
+        [[nodiscard]] Status destroyTextureView(TextureViewHandle view, bool swapchainBorrowed = false);
         [[nodiscard]] Result<SamplerHandle> createSampler(const SamplerDesc& desc);
         [[nodiscard]] Status destroySampler(SamplerHandle sampler);
 
@@ -525,6 +526,7 @@ namespace rachis::vulkan
             ResolvedTextureView resolved{};
             std::string label;
             bool alive = true;
+            bool swapchainBorrowed = false;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             std::shared_ptr<VulkanNativeKeepAlive> textureKeepAlive;
         };

@@ -985,10 +985,12 @@ namespace rachis::vulkan
                 releaseImages(record);
                 return std::unexpected(std::move(texture.error()));
             }
-            auto view = resources_->createTextureView({
-                .texture = *texture,
-                .usage = TextureViewUsage::renderTarget,
-            });
+            auto view = resources_->createTextureView(
+                {
+                    .texture = *texture,
+                    .usage = TextureViewUsage::renderTarget,
+                },
+                true);
             if (!view)
             {
                 static_cast<void>(resources_->forgetSwapchainImage(*texture));
@@ -998,14 +1000,16 @@ namespace rachis::vulkan
             TextureViewHandle formatView{};
             if (!record.desc.viewFormats.empty())
             {
-                auto created = resources_->createTextureView({
-                    .texture = *texture,
-                    .usage = TextureViewUsage::renderTarget,
-                    .format = record.desc.viewFormats.front(),
-                });
+                auto created = resources_->createTextureView(
+                    {
+                        .texture = *texture,
+                        .usage = TextureViewUsage::renderTarget,
+                        .format = record.desc.viewFormats.front(),
+                    },
+                    true);
                 if (!created)
                 {
-                    static_cast<void>(resources_->destroyTextureView(*view));
+                    static_cast<void>(resources_->destroyTextureView(*view, true));
                     static_cast<void>(resources_->forgetSwapchainImage(*texture));
                     releaseImages(record);
                     return std::unexpected(std::move(created.error()));
@@ -1034,11 +1038,11 @@ namespace rachis::vulkan
         {
             if (image.formatView.isValid())
             {
-                static_cast<void>(resources_->destroyTextureView(image.formatView));
+                static_cast<void>(resources_->destroyTextureView(image.formatView, true));
             }
             if (image.view.isValid())
             {
-                static_cast<void>(resources_->destroyTextureView(image.view));
+                static_cast<void>(resources_->destroyTextureView(image.view, true));
             }
             if (image.texture.isValid())
             {

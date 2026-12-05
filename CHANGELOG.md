@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Vulkan: `destroyTextureView` rejects the borrowed `renderTargetView` and `viewFormatRenderTargetView` of an acquired swapchain image with `ErrorCode::invalidState` instead of destroying them and leaving the swapchain with a stale handle, matching Direct3D 12 and Metal. `rachis_texture_view_destroy` names borrowed swapchain views in its `RACHIS_STATUS_INVALID_ARGUMENT` error instead of reporting a generic handle mismatch.
+
 ## 0.6.0
 
 - C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):
