@@ -5,6 +5,7 @@
 #include "ViewFormatBlendVertex.h"
 
 #if defined(__APPLE__) && defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+#include "Metal/MetalTestHooks.h"
 #include "MetalSurfaceTestHost.h"
 #elif defined(_WIN32)
 #include <Windows.h>
@@ -27,6 +28,7 @@
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -410,39 +412,51 @@ TEST_CASE("Portable sRGB textures blend encoded values through a declared UNORM 
         return;
     }
     auto& device = *maybeDevice;
+    const auto [srgbFormat, unormFormat, otherUnormFormat] =
+        GENERATE(std::tuple{rachis::Format::bgra8UnormSrgb, rachis::Format::bgra8Unorm, rachis::Format::rgba8Unorm},
+                 std::tuple{rachis::Format::rgba8UnormSrgb, rachis::Format::rgba8Unorm, rachis::Format::bgra8Unorm});
+    CAPTURE(srgbFormat);
 
-    const std::array undeclared{rachis::Format::rgba8Unorm};
+    const std::array undeclared{otherUnormFormat};
     auto incompatible = device.createTexture({
         .width = targetWidth,
         .height = targetHeight,
-        .format = rachis::Format::bgra8UnormSrgb,
+        .format = srgbFormat,
         .usage = rachis::TextureUsage::renderTarget,
         .viewFormats = undeclared,
     });
     REQUIRE_FALSE(incompatible.has_value());
     CHECK(incompatible.error().code == rachis::ErrorCode::invalidArgument);
 
-    const std::array viewFormats{rachis::Format::bgra8Unorm};
+    const std::array viewFormats{unormFormat};
     auto texture = device.createTexture({
         .width = targetWidth,
         .height = targetHeight,
-        .format = rachis::Format::bgra8UnormSrgb,
+        .format = srgbFormat,
         .usage = rachis::TextureUsage::renderTarget | rachis::TextureUsage::copySource,
         .viewFormats = viewFormats,
         .label = "View-format blend target",
     });
     REQUIRE(texture.has_value());
+#if defined(__APPLE__) && defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+    if (spec.backend == rachis::Backend::metal)
+    {
+        const auto native = rachis::metal::boundTextureNativeState(*texture);
+        REQUIRE(native.has_value());
+        CHECK_FALSE(native->pixelFormatView);
+        CHECK(native->allowGpuOptimizedContents);
+    }
+#endif
     auto srgbView = device.createTextureView({.texture = *texture, .usage = rachis::TextureViewUsage::renderTarget});
     REQUIRE(srgbView.has_value());
     auto unormView = device.createTextureView({
         .texture = *texture,
         .usage = rachis::TextureViewUsage::renderTarget,
-        .format = rachis::Format::bgra8Unorm,
+        .format = unormFormat,
     });
     REQUIRE(unormView.has_value());
 
-    const auto pipelines =
-        createBlendPipelines(device, spec.backend, rachis::Format::bgra8Unorm, rachis::Format::bgra8UnormSrgb);
+    const auto pipelines = createBlendPipelines(device, spec.backend, unormFormat, srgbFormat);
     const auto readback = createReadback(device, *texture, targetWidth, targetHeight);
 
     const auto blendThrough = [&](rachis::TextureViewHandle view, rachis::PipelineHandle pipeline, bool written) {

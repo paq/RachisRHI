@@ -1781,6 +1781,13 @@ std::uint64_t rachis::metal::boundSamplerGpuResourceId(rachis::SamplerHandle sam
     return device != nullptr ? device->samplerGpuResourceIdForTesting(sampler) : 0;
 }
 
+std::optional<rachis::metal::MetalTextureNativeState> rachis::metal::boundTextureNativeState(
+    rachis::TextureHandle texture) noexcept
+{
+    const auto* device = boundMetalTestDevice();
+    return device != nullptr ? device->textureNativeStateForTesting(texture) : std::nullopt;
+}
+
 void rachis::metal::resetRecordingTelemetry() noexcept
 {
     auto& state = metalTestingState();

@@ -354,6 +354,13 @@ namespace rachis::metal
     [[nodiscard]] Status notifySurfaceHostClose(SurfaceHandle surface);
     [[nodiscard]] void* boundNativeMetalDeviceHandle() noexcept;
     [[nodiscard]] std::uint64_t boundSamplerGpuResourceId(SamplerHandle sampler) noexcept;
+
+    struct MetalTextureNativeState final
+    {
+        bool pixelFormatView = false;
+        bool allowGpuOptimizedContents = false;
+    };
+    [[nodiscard]] std::optional<MetalTextureNativeState> boundTextureNativeState(TextureHandle texture) noexcept;
     [[nodiscard]] Status loadCookedMetallib(std::span<const std::byte> bytecode, std::string_view entryPoint = {});
     [[nodiscard]] Result<std::array<std::uint32_t, 8>> readLayoutFixtureSentinels(std::span<const std::byte> bytecode);
 #endif
