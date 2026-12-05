@@ -363,43 +363,72 @@ void rxMetalTestPumpMainRunLoop(double seconds)
     static_cast<void>(CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, true));
 }
 
+namespace
+{
+
+    [[nodiscard]] void* createMetalTestWindow(
+        void* layer, double x, double y, double width, double height, void** view, bool orderFront)
+    {
+        __block void* retainedWindow = nullptr;
+        __block void* retainedView = nullptr;
+        runOnMain(^{
+          @autoreleasepool
+          {
+              CAMetalLayer* const metalLayer = (__bridge CAMetalLayer*)layer;
+              NSWindow* const window = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, y, width, height)
+                                                                   styleMask:NSWindowStyleMaskBorderless
+                                                                     backing:NSBackingStoreBuffered
+                                                                       defer:NO];
+              window.releasedWhenClosed = NO;
+              window.opaque = YES;
+              NSView* const content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
+              content.wantsLayer = YES;
+              content.layer = metalLayer;
+              window.contentView = content;
+              if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited)
+              {
+                  [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+              }
+              [NSApp activate];
+              if (orderFront)
+              {
+                  [window orderFrontRegardless];
+              }
+              retainedWindow = (__bridge_retained void*)window;
+              retainedView = (__bridge_retained void*)content;
+          }
+        });
+        if (view != nullptr)
+        {
+            *view = retainedView;
+        }
+        else
+        {
+            rxMetalTestRelease(retainedView);
+        }
+        return retainedWindow;
+    }
+
+} // namespace
+
 void* rxMetalTestCreateWindow(void* layer, double x, double y, double width, double height, void** view)
 {
-    __block void* retainedWindow = nullptr;
-    __block void* retainedView = nullptr;
+    return createMetalTestWindow(layer, x, y, width, height, view, true);
+}
+
+void* rxMetalTestCreateUnorderedWindow(void* layer, double x, double y, double width, double height, void** view)
+{
+    return createMetalTestWindow(layer, x, y, width, height, view, false);
+}
+
+void rxMetalTestOrderWindowFront(void* window)
+{
     runOnMain(^{
       @autoreleasepool
       {
-          CAMetalLayer* const metalLayer = (__bridge CAMetalLayer*)layer;
-          NSWindow* const window = [[NSWindow alloc] initWithContentRect:NSMakeRect(x, y, width, height)
-                                                               styleMask:NSWindowStyleMaskBorderless
-                                                                 backing:NSBackingStoreBuffered
-                                                                   defer:NO];
-          window.releasedWhenClosed = NO;
-          window.opaque = YES;
-          NSView* const content = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, width, height)];
-          content.wantsLayer = YES;
-          content.layer = metalLayer;
-          window.contentView = content;
-          if (NSApp.activationPolicy == NSApplicationActivationPolicyProhibited)
-          {
-              [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
-          }
-          [NSApp activate];
-          [window orderFrontRegardless];
-          retainedWindow = (__bridge_retained void*)window;
-          retainedView = (__bridge_retained void*)content;
+          [(__bridge NSWindow*)window orderFrontRegardless];
       }
     });
-    if (view != nullptr)
-    {
-        *view = retainedView;
-    }
-    else
-    {
-        rxMetalTestRelease(retainedView);
-    }
-    return retainedWindow;
 }
 
 void* rxMetalTestCreateCoverWindow(double x, double y, double width, double height)
@@ -476,6 +505,68 @@ void rxMetalTestPostWindowOcclusionChange()
                                                               object:nil];
       }
     });
+}
+
+namespace
+{
+
+    void postWindowNotification(NSNotificationName name)
+    {
+        runOnMain(^{
+          @autoreleasepool
+          {
+              [[NSNotificationCenter defaultCenter] postNotificationName:name object:nil];
+          }
+        });
+    }
+
+} // namespace
+
+void rxMetalTestPostWindowMiniaturize()
+{
+    postWindowNotification(NSWindowDidMiniaturizeNotification);
+}
+
+void rxMetalTestPostWindowDeminiaturize()
+{
+    postWindowNotification(NSWindowDidDeminiaturizeNotification);
+}
+
+bool rxMetalTestSetWindowMiniaturized(void* window, bool miniaturized, double seconds)
+{
+    if (!NSThread.isMainThread)
+    {
+        return false;
+    }
+    NSWindow* const nsWindow = (__bridge NSWindow*)window;
+    NSNotificationName const name =
+        miniaturized ? NSWindowDidMiniaturizeNotification : NSWindowDidDeminiaturizeNotification;
+    __block bool notified = false;
+    id const token = [[NSNotificationCenter defaultCenter] addObserverForName:name
+                                                                       object:nsWindow
+                                                                        queue:nil
+                                                                   usingBlock:^(NSNotification*) {
+                                                                     notified = true;
+                                                                   }];
+    nsWindow.styleMask = nsWindow.styleMask | NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable;
+    if (miniaturized)
+    {
+        [nsWindow miniaturize:nil];
+    }
+    else
+    {
+        [nsWindow deminiaturize:nil];
+    }
+    NSDate* const deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (!notified && deadline.timeIntervalSinceNow > 0)
+    {
+        @autoreleasepool
+        {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+        }
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:token];
+    return notified && nsWindow.miniaturized == miniaturized;
 }
 
 bool rxMetalTestWindowNotificationNamesMatch()
