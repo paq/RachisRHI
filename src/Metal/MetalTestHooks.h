@@ -402,6 +402,12 @@ namespace rachis::metal::test
         return s_value;
     }
 
+    [[nodiscard]] inline std::atomic_bool& injectedWindowMiniaturized() noexcept
+    {
+        static std::atomic_bool s_value = false;
+        return s_value;
+    }
+
     [[nodiscard]] inline std::atomic_uint64_t& viewVisibilityMainQueuePosts() noexcept
     {
         static std::atomic_uint64_t s_value = 0;

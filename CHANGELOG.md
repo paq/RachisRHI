@@ -5,6 +5,7 @@
 ### Fixed
 
 - Metal: window visibility (not yet ordered front, miniaturized, or occluded) no longer blocks `acquireNextImage` / `rachis_swapchain_acquire` before a surface's first successful present, so a window that opens covered or is shown only after its first frame no longer deadlocks. A hidden view still blocks, and window state applies from the first present on.
+- Metal: the first `acquireNextImage` / `present` after a window is restored from the Dock no longer returns `notReady` / `occluded` from stale cached visibility. A deminiaturize notification clears the window's occlusion until its next occlusion notification (at most 500 ms), since `NSWindow.occlusionState` can still lack `Visible` when the restore is reported. A hidden cache is re-read before refusing: synchronously on the main thread, and from other threads by queueing a main-thread refresh so the next frame sees the live state (the render thread never waits on the main thread).
 
 ## 0.6.0
 

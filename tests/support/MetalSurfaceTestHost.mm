@@ -507,6 +507,68 @@ void rxMetalTestPostWindowOcclusionChange()
     });
 }
 
+namespace
+{
+
+    void postWindowNotification(NSNotificationName name)
+    {
+        runOnMain(^{
+          @autoreleasepool
+          {
+              [[NSNotificationCenter defaultCenter] postNotificationName:name object:nil];
+          }
+        });
+    }
+
+} // namespace
+
+void rxMetalTestPostWindowMiniaturize()
+{
+    postWindowNotification(NSWindowDidMiniaturizeNotification);
+}
+
+void rxMetalTestPostWindowDeminiaturize()
+{
+    postWindowNotification(NSWindowDidDeminiaturizeNotification);
+}
+
+bool rxMetalTestSetWindowMiniaturized(void* window, bool miniaturized, double seconds)
+{
+    if (!NSThread.isMainThread)
+    {
+        return false;
+    }
+    NSWindow* const nsWindow = (__bridge NSWindow*)window;
+    NSNotificationName const name =
+        miniaturized ? NSWindowDidMiniaturizeNotification : NSWindowDidDeminiaturizeNotification;
+    __block bool notified = false;
+    id const token = [[NSNotificationCenter defaultCenter] addObserverForName:name
+                                                                       object:nsWindow
+                                                                        queue:nil
+                                                                   usingBlock:^(NSNotification*) {
+                                                                     notified = true;
+                                                                   }];
+    nsWindow.styleMask = nsWindow.styleMask | NSWindowStyleMaskTitled | NSWindowStyleMaskMiniaturizable;
+    if (miniaturized)
+    {
+        [nsWindow miniaturize:nil];
+    }
+    else
+    {
+        [nsWindow deminiaturize:nil];
+    }
+    NSDate* const deadline = [NSDate dateWithTimeIntervalSinceNow:seconds];
+    while (!notified && deadline.timeIntervalSinceNow > 0)
+    {
+        @autoreleasepool
+        {
+            CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.005, true);
+        }
+    }
+    [[NSNotificationCenter defaultCenter] removeObserver:token];
+    return notified && nsWindow.miniaturized == miniaturized;
+}
+
 bool rxMetalTestWindowNotificationNamesMatch()
 {
     return
