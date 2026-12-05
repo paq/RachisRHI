@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Metal: window visibility (not yet ordered front, miniaturized, or occluded) no longer blocks `acquireNextImage` / `rachis_swapchain_acquire` before a surface's first successful present, so a window that opens covered or is shown only after its first frame no longer deadlocks. A hidden view still blocks, and window state applies from the first present on.
+
 ## 0.6.0
 
 - C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):

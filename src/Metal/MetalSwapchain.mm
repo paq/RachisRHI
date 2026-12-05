@@ -69,19 +69,6 @@ namespace rachis::metal
             return occlusion != nil && ([occlusion unsignedIntegerValue] & nsWindowOcclusionStateVisible) == 0;
         }
 
-        [[nodiscard]] bool metalReadViewHidden(id view, id window) noexcept
-        {
-            if (view == nil)
-            {
-                return false;
-            }
-            if ([[view valueForKey:@"hidden"] boolValue])
-            {
-                return true;
-            }
-            return metalWindowOccluded(window);
-        }
-
         [[nodiscard]] std::uint64_t metalIntervalNs(NSTimeInterval seconds) noexcept
         {
             return seconds > 0.0 && seconds < 10.0 ? static_cast<std::uint64_t>(std::llround(seconds * 1.0e9)) : 0;
@@ -144,11 +131,13 @@ namespace rachis::metal
             {
                 id const view = visibility.view;
                 id const window = view != nil ? [view valueForKey:@"window"] : nil;
-                const bool hidden = metalReadViewHidden(view, window);
-                visibility.hidden.store(hidden, std::memory_order_release);
-                readMetalViewScreen(window, hidden, visibility);
+                const bool viewHidden = view != nil && [[view valueForKey:@"hidden"] boolValue];
+                const bool windowHidden = view != nil && metalWindowOccluded(window);
+                visibility.viewHidden.store(viewHidden, std::memory_order_release);
+                visibility.windowHidden.store(windowHidden, std::memory_order_release);
+                readMetalViewScreen(window, viewHidden || windowHidden, visibility);
                 visibility.refreshedNs.store(metalNowNs(), std::memory_order_release);
-                if (hidden)
+                if (visibility.hidden())
                 {
                     wakeMetalDrawableWaiter(visibility);
                 }
@@ -281,7 +270,7 @@ namespace rachis::metal
                 return false;
             }
             pollMetalViewVisibility(surface.viewVisibility);
-            return surface.viewVisibility->hidden.load(std::memory_order_acquire);
+            return surface.viewVisibility->hidden();
         }
 
         [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> metalLayerBackingPixels(CAMetalLayer* layer) noexcept
@@ -1076,7 +1065,7 @@ namespace rachis::metal
 
             [[nodiscard]] bool hidden() const noexcept
             {
-                return visibility_ != nullptr && visibility_->hidden.load(std::memory_order_acquire);
+                return visibility_ != nullptr && visibility_->hidden();
             }
 
         private:
@@ -1622,9 +1611,15 @@ namespace rachis::metal
 #endif
             {
                 const auto status = submitMetalDrawablePresent(*native_, record, timeline, renderComplete);
-                if (auto* surface = native_->surfaces.find(record.surface); record.drawableFetch == nullptr &&
-                                                                            surface != nullptr && *surface != nullptr &&
-                                                                            (*surface)->layer != nil)
+                auto* surface = native_->surfaces.find(record.surface);
+                const auto visibility =
+                    surface != nullptr && *surface != nullptr ? (*surface)->viewVisibility : nullptr;
+                if (visibility != nullptr)
+                {
+                    visibility->presented.store(true, std::memory_order_release);
+                }
+                if (surface != nullptr && *surface != nullptr && record.drawableFetch == nullptr &&
+                    (*surface)->layer != nil && (visibility == nullptr || !visibility->hidden()))
                 {
                     record.drawableFetch = startMetalDrawableFetch((*surface)->layer);
                 }
