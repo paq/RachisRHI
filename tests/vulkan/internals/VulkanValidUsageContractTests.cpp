@@ -2226,6 +2226,66 @@ TEST_CASE("Vulkan adopted swapchain images keep the swapchain's declared view fo
     gMock = nullptr;
 }
 
+TEST_CASE("Vulkan rejects destroying borrowed swapchain image views through the application path",
+          "[size:small][rhi][vulkan][view-formats][graphics-mock]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    const auto table = makeMockDeviceTable();
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    instanceTable.vkGetPhysicalDeviceFormatProperties = &mockGetPhysicalDeviceFormatProperties;
+    instanceTable.vkGetPhysicalDeviceImageFormatProperties = &mockGetPhysicalDeviceImageFormatProperties;
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(
+        fakeHandle<VkDevice>(0x21), &table, &instanceTable, fakeHandle<VkPhysicalDevice>(0x11), families);
+
+    const std::array viewFormats{rachis::Format::bgra8Unorm};
+    auto image = resources.adoptSwapchainImage(fakeHandle<VkImage>(0x8101),
+                                               {
+                                                   .width = 8,
+                                                   .height = 8,
+                                                   .format = rachis::Format::bgra8UnormSrgb,
+                                                   .usage = rachis::TextureUsage::renderTarget,
+                                                   .viewFormats = viewFormats,
+                                               });
+    REQUIRE(image.has_value());
+    const auto viewOf = [&](rachis::Format format, bool swapchainBorrowed) {
+        return resources.createTextureView(
+            {
+                .texture = *image,
+                .usage = rachis::TextureViewUsage::renderTarget,
+                .format = format,
+            },
+            swapchainBorrowed);
+    };
+    const auto renderTarget = viewOf(rachis::Format::bgra8UnormSrgb, true);
+    REQUIRE(renderTarget.has_value());
+    const auto formatView = viewOf(rachis::Format::bgra8Unorm, true);
+    REQUIRE(formatView.has_value());
+    const auto application = viewOf(rachis::Format::bgra8Unorm, false);
+    REQUIRE(application.has_value());
+
+    for (const auto borrowed : {*renderTarget, *formatView})
+    {
+        const auto destroyed = resources.destroyTextureView(borrowed);
+        REQUIRE_FALSE(destroyed.has_value());
+        CHECK(destroyed.error().code == rachis::ErrorCode::invalidState);
+        CHECK(resources.resolveRenderAttachment(borrowed).has_value());
+    }
+    CHECK(resources.hasOtherTextureViews(*image, *renderTarget, *formatView));
+    const auto wrongOwner = resources.destroyTextureView(*application, true);
+    REQUIRE_FALSE(wrongOwner.has_value());
+    CHECK(wrongOwner.error().code == rachis::ErrorCode::invalidState);
+
+    CHECK(resources.destroyTextureView(*application).has_value());
+    CHECK_FALSE(resources.hasOtherTextureViews(*image, *renderTarget, *formatView));
+    CHECK(resources.destroyTextureView(*formatView, true).has_value());
+    CHECK(resources.destroyTextureView(*renderTarget, true).has_value());
+    CHECK(resources.forgetSwapchainImage(*image).has_value());
+    gMock = nullptr;
+}
+
 TEST_CASE("Vulkan graphics encoder and pipeline manager guard depthBiasClamp, push constants, and VRS splits",
           "[size:small][rhi][vulkan][vuid][graphics-mock]")
 {

@@ -1770,6 +1770,13 @@ extern "C"
             }
             if (token == nullptr)
             {
+                if (const auto* borrowed = device->tokens.find(view);
+                    borrowed != nullptr && borrowed->kind == TokenKind::borrowedView)
+                {
+                    return fail(error,
+                                RACHIS_STATUS_INVALID_ARGUMENT,
+                                "swapchain image views are borrowed and cannot be destroyed directly");
+                }
                 return invalidHandle(error);
             }
             if (token->kind == TokenKind::textureView)
