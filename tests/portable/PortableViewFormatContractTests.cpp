@@ -441,7 +441,6 @@ TEST_CASE("Portable sRGB textures blend encoded values through a declared UNORM 
 #if defined(__APPLE__) && defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
     if (spec.backend == rachis::Backend::metal)
     {
-        // An sRGB-only view format must not cost the texture its lossless compression eligibility.
         const auto native = rachis::metal::boundTextureNativeState(*texture);
         REQUIRE(native.has_value());
         CHECK_FALSE(native->pixelFormatView);

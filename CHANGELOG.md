@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-### Changed
-
-- Metal: textures whose `viewFormats` only add the sRGB or UNORM counterpart of their format (`rgba8Unorm` / `rgba8UnormSrgb`, `bgra8Unorm` / `bgra8UnormSrgb`, BC1/2/3/7 and their sRGB forms) no longer get `MTLTextureUsagePixelFormatView`, so they stay eligible for lossless compression. Metal reinterprets between linear and sRGB without that usage. Swapchains with `viewFormats` still disable `CAMetalLayer.framebufferOnly`, because Metal does not allow texture views of framebuffer-only drawables.
-
 ## 0.6.0
 
 - C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):

@@ -140,7 +140,6 @@ TEST_CASE("Metal requests PixelFormatView only for view formats that change more
     CHECK(needsFlag(Format::r32Float, {Format::r32Uint}));
     CHECK(needsFlag(Format::bc1RgbaUnormSrgb, {Format::bc3RgbaUnorm}));
 
-    // Every alternate view format the portable rules accept is an sRGB counterpart, so none needs the flag.
     for (std::size_t texture = 0; texture < formatCount; ++texture)
     {
         for (std::size_t view = 0; view < formatCount; ++view)

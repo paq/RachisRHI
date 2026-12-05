@@ -91,10 +91,6 @@ namespace rachis
         }
     }
 
-    // MTLTextureUsagePixelFormatView makes a texture ineligible for lossless compression on Apple GPUs.
-    // Metal documents that the option is not needed when a texture view only converts between linear
-    // space and sRGB, so request it only for views that reinterpret anything else. Every host this
-    // backend accepts (Apple silicon, MTLGPUFamilyMetal4, macOS 26 or newer) follows that rule.
     [[nodiscard]] constexpr bool metalViewFormatsNeedPixelFormatView(Format format,
                                                                      std::span<const Format> viewFormats) noexcept
     {
