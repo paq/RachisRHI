@@ -498,8 +498,6 @@ namespace
         }
     };
 
-    // Simulates NSWindow.miniaturized. Minimize and restore post their notifications; the setters below leave
-    // the occlusion state alone, so a test can deliver a restore before occlusionState catches up with it.
     struct InjectedMiniaturize final
     {
         InjectedMiniaturize() noexcept = default;
@@ -523,7 +521,6 @@ namespace
             rxMetalTestPostWindowMiniaturize();
         }
 
-        // Clears miniaturized without telling the surface, as when the app reacts to a restore first.
         static void restoreSilently()
         {
             rachis::metal::test::injectedWindowMiniaturized().store(false, std::memory_order_release);
@@ -632,8 +629,6 @@ TEST_CASE("Metal acquire on a worker sees window occlusion from the notification
     });
     REQUIRE(swapchain);
     const InjectedOcclusion occlusion;
-    // Window state gates acquire only after the first present. The canceled acquire takes the drawable that
-    // present requested, so each section starts without a pending drawable request.
     const auto first = presentFrameOnWorker(device, *swapchain);
     REQUIRE(first.presented);
     REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
@@ -767,7 +762,6 @@ TEST_CASE("Metal acquire right after a window is restored does not see stale cac
         CHECK_FALSE(restored.acquireError.has_value());
         CHECK(restored.presented);
 
-        // The window's next occlusion notification is authoritative again.
         rxMetalTestPostWindowOcclusionChange();
         const auto covered = acquireAndCancel(device, *swapchain);
         REQUIRE(covered.error.has_value());
@@ -1113,8 +1107,6 @@ namespace
         rxMetalTestRelease(host.layer);
     }
 
-    // Acquires and presents the first frame of a window the app has not shown yet, then checks that the
-    // gate applies from the second acquire on, and that ordering the window front recovers it.
     void presentFirstFrameBeforeShowing(const FirstPresentWindow& host, void* cover, const char* label)
     {
         auto created = rachis::createDevice(metalDesc());
@@ -1276,7 +1268,6 @@ TEST_CASE("Metal acquires the first frame after each restore in a minimize and r
             {
                 break;
             }
-            // No retry and no run-loop turn between the restore notification and the frame.
             const auto restored = presentFrameOnWorker(device, *swapchain);
             INFO("cycle " << cycle);
             CHECK_FALSE(restored.acquireError.has_value());

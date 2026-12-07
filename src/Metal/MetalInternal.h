@@ -979,15 +979,11 @@ namespace rachis::metal
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
         std::atomic<std::uint64_t> refreshedNs{0};
         std::atomic<bool> refreshQueued{false};
-        // Main thread only. Set by a deminiaturize notification and cleared by the window's next occlusion
-        // notification: occlusionState can still lack Visible when the restore is reported.
         bool awaitingRestoredOcclusion = false;
         std::uint64_t restoredNs = 0;
         std::mutex waiterMutex;
         std::weak_ptr<MetalDrawableFetch> waiter;
 
-        // Window state (ordered out, miniaturized, occluded) blocks acquire only after the surface's first present:
-        // an app that orders its window front after its first frame would otherwise never present.
         [[nodiscard]] bool hidden() const noexcept
         {
             return viewHidden.load(std::memory_order_acquire) ||

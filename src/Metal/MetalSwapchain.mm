@@ -19,15 +19,20 @@ namespace rachis::metal
 
         constexpr auto metalVisibilityBackstop = std::chrono::milliseconds(250);
 
-        // How long a hidden cache may go unrefreshed before an acquire or present asks the main thread to re-read it.
         constexpr auto metalHiddenRefreshInterval = std::chrono::milliseconds(4);
 
-        // How long a deminiaturized window ignores an occlusionState that has not caught up with the restore.
         constexpr auto metalRestoredOcclusionGrace = std::chrono::milliseconds(500);
 
         [[nodiscard]] constexpr std::uint64_t metalDurationNs(std::chrono::nanoseconds duration) noexcept
         {
             return static_cast<std::uint64_t>(duration.count());
+        }
+
+        [[nodiscard]] constexpr bool metalElapsedAtLeast(std::uint64_t nowNs,
+                                                         std::uint64_t sinceNs,
+                                                         std::chrono::nanoseconds duration) noexcept
+        {
+            return nowNs >= sinceNs && nowNs - sinceNs >= metalDurationNs(duration);
         }
 
         [[nodiscard]] std::uint64_t metalNowNs() noexcept
@@ -158,11 +163,15 @@ namespace rachis::metal
                 const auto nowNs = metalNowNs();
                 if (event == MetalWindowEvent::deminiaturized)
                 {
-                    visibility.awaitingRestoredOcclusion = true;
+                    visibility.awaitingRestoredOcclusion = state.occluded && !state.miniaturized && !state.orderedOut;
                     visibility.restoredNs = nowNs;
                 }
                 else if (event == MetalWindowEvent::occlusionChanged || state.miniaturized || state.orderedOut ||
-                         nowNs - visibility.restoredNs >= metalDurationNs(metalRestoredOcclusionGrace))
+                         !state.occluded)
+                {
+                    visibility.awaitingRestoredOcclusion = false;
+                }
+                else if (metalElapsedAtLeast(nowNs, visibility.restoredNs, metalRestoredOcclusionGrace))
                 {
                     visibility.awaitingRestoredOcclusion = false;
                 }
@@ -237,8 +246,7 @@ namespace rachis::metal
                 return;
             }
             const auto refreshedNs = visibility->refreshedNs.load(std::memory_order_acquire);
-            const auto nowNs = metalNowNs();
-            if (refreshedNs != 0 && nowNs - refreshedNs < metalDurationNs(metalVisibilityBackstop))
+            if (refreshedNs != 0 && !metalElapsedAtLeast(metalNowNs(), refreshedNs, metalVisibilityBackstop))
             {
                 return;
             }
@@ -337,17 +345,17 @@ namespace rachis::metal
             {
                 return false;
             }
-            // The cache can trail a restore: the app may act on a deminiaturize or occlusion change before the
-            // surface's observer runs. Re-read before refusing, synchronously on the main thread and otherwise by
-            // asking the main thread to refresh so the next frame sees the live state. Never block on main here.
             if ([NSThread isMainThread])
             {
                 readMetalViewVisibility(*visibility);
             }
-            else if (metalNowNs() - visibility->refreshedNs.load(std::memory_order_acquire) >=
-                     metalDurationNs(metalHiddenRefreshInterval))
+            else
             {
-                refreshMetalViewVisibility(visibility);
+                const auto refreshedNs = visibility->refreshedNs.load(std::memory_order_acquire);
+                if (refreshedNs == 0 || metalElapsedAtLeast(metalNowNs(), refreshedNs, metalHiddenRefreshInterval))
+                {
+                    refreshMetalViewVisibility(visibility);
+                }
             }
             return visibility->hidden();
         }
