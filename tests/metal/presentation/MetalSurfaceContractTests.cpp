@@ -474,6 +474,74 @@ TEST_CASE("Metal present-timing queries and acquires read cached view visibility
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
+TEST_CASE("Metal destroySurface leaves no queued main-queue work that touches the host view",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateProbeView(layer);
+    rxMetalTestDrainMainQueue();
+    const auto createOffMain = [&] {
+        std::optional<rachis::SurfaceHandle> surface;
+        std::thread worker([&] {
+            auto made = device.createSurface({
+                .kind = rachis::SurfaceKind::caMetalLayer,
+                .windowHandle = layer,
+                .displayHandle = view,
+                .label = "teardown surface",
+            });
+            if (made)
+            {
+                surface = *made;
+            }
+        });
+        worker.join();
+        return surface;
+    };
+
+    SECTION("destroyed on a worker before the main thread runs the posted refresh")
+    {
+        std::optional<rachis::SurfaceHandle> surface;
+        bool destroyed = false;
+        std::thread worker([&] {
+            auto made = device.createSurface({
+                .kind = rachis::SurfaceKind::caMetalLayer,
+                .windowHandle = layer,
+                .displayHandle = view,
+                .label = "teardown surface",
+            });
+            if (made)
+            {
+                surface = *made;
+                destroyed = device.destroySurface(*made).has_value();
+            }
+        });
+        worker.join();
+        REQUIRE(surface.has_value());
+        CHECK(destroyed);
+    }
+
+    SECTION("destroyed on the main thread before it runs the posted refresh")
+    {
+        const auto surface = createOffMain();
+        REQUIRE(surface.has_value());
+        CHECK(device.destroySurface(*surface).has_value());
+    }
+
+    const auto accessesAtDestroy = rxMetalTestProbeViewAccesses();
+    rxMetalTestDrainMainQueue();
+    CHECK(rxMetalTestProbeViewAccesses() == accessesAtDestroy);
+    CHECK(rxMetalTestProbeViewOffMainAccesses() == 0);
+
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    rxMetalTestDrainMainQueue();
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
 namespace
 {
 

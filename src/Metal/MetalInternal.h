@@ -969,7 +969,10 @@ namespace rachis::metal
         MetalViewVisibility(MetalViewVisibility&&) = delete;
         MetalViewVisibility& operator=(MetalViewVisibility&&) = delete;
 
+        std::mutex viewMutex;
         __strong id view = nil;
+        bool detached = false;
+        bool observingHidden = false;
         __strong id windowObserver = nil;
         std::atomic<bool> viewHidden{false};
         std::atomic<bool> windowHidden{false};

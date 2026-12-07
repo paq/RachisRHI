@@ -3,11 +3,17 @@
 #include "Internal/SwapchainViewFormats.h"
 
 @interface RachisMetalWindowObserver : NSObject
-- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility view:(id)view;
-- (void)start;
-- (void)stop;
+- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility;
 - (void)windowStateChanged:(NSNotification*)notification;
 @end
+
+namespace
+{
+
+    char metalViewHiddenKey = 0;
+    void* const metalViewHiddenContext = &metalViewHiddenKey;
+
+} // namespace
 
 namespace rachis::metal
 {
@@ -136,28 +142,85 @@ namespace rachis::metal
                 return;
             }
             RachisMetalWindowObserver* const observer =
-                [[RachisMetalWindowObserver alloc] initWithVisibility:visibility view:visibility->view];
+                [[RachisMetalWindowObserver alloc] initWithVisibility:visibility];
             visibility->windowObserver = observer;
-            [observer start];
+            NSNotificationCenter* const center = [NSNotificationCenter defaultCenter];
+            for (NSString* name in @[
+                     @"NSWindowDidChangeOcclusionStateNotification",
+                     @"NSWindowDidMiniaturizeNotification",
+                     @"NSWindowDidDeminiaturizeNotification",
+                     @"NSWindowDidChangeScreenNotification",
+                     @"NSWindowWillCloseNotification",
+                     @"NSApplicationDidChangeScreenParametersNotification",
+                 ])
+            {
+                [center addObserver:observer selector:@selector(windowStateChanged:) name:name object:nil];
+            }
+            const std::weak_ptr<MetalViewVisibility> weak = visibility;
+            runMetalOnMain(^{
+              const auto live = weak.lock();
+              if (live == nullptr)
+              {
+                  return;
+              }
+              std::scoped_lock const viewLock(live->viewMutex);
+              if (live->detached || live->view == nil)
+              {
+                  return;
+              }
+              [live->view addObserver:observer forKeyPath:@"hidden" options:0 context:metalViewHiddenContext];
+              live->observingHidden = true;
+            });
         }
 
-        void stopObservingMetalWindowState(MetalViewVisibility* visibility) noexcept
+        void detachMetalViewVisibility(MetalViewVisibility& visibility) noexcept
         {
-            if (visibility == nullptr || visibility->windowObserver == nil)
+            id view = nil;
+            bool observingHidden = false;
+            {
+                std::scoped_lock const viewLock(visibility.viewMutex);
+                visibility.detached = true;
+                view = visibility.view;
+                visibility.view = nil;
+                observingHidden = visibility.observingHidden;
+                visibility.observingHidden = false;
+            }
+            id const observer = visibility.windowObserver;
+            visibility.windowObserver = nil;
+            if (observer == nil)
             {
                 return;
             }
-            [(RachisMetalWindowObserver*)visibility->windowObserver stop];
-            visibility->windowObserver = nil;
+            [[NSNotificationCenter defaultCenter] removeObserver:observer];
+            if (observingHidden && view != nil)
+            {
+                [view removeObserver:observer forKeyPath:@"hidden" context:metalViewHiddenContext];
+            }
         }
 
-        void readMetalViewVisibility(MetalViewVisibility& visibility,
-                                     MetalWindowEvent event = MetalWindowEvent::refresh) noexcept
+        void readMetalViewVisibility(MetalViewVisibility& visibility, NSNotification* notification = nil) noexcept
         {
             @autoreleasepool
             {
+                std::unique_lock viewLock(visibility.viewMutex);
+                if (visibility.detached)
+                {
+                    return;
+                }
                 id const view = visibility.view;
                 id const window = view != nil ? [view valueForKey:@"window"] : nil;
+                auto event = MetalWindowEvent::refresh;
+                if (notification != nil && notification.object == window)
+                {
+                    if ([notification.name isEqualToString:@"NSWindowDidDeminiaturizeNotification"])
+                    {
+                        event = MetalWindowEvent::deminiaturized;
+                    }
+                    else if ([notification.name isEqualToString:@"NSWindowDidChangeOcclusionStateNotification"])
+                    {
+                        event = MetalWindowEvent::occlusionChanged;
+                    }
+                }
                 const bool viewHidden = view != nil && [[view valueForKey:@"hidden"] boolValue];
                 const auto state = view != nil ? readMetalWindowState(window) : MetalWindowState{};
                 const auto nowNs = metalNowNs();
@@ -181,6 +244,7 @@ namespace rachis::metal
                 visibility.windowHidden.store(windowHidden, std::memory_order_release);
                 readMetalViewScreen(window, viewHidden || windowHidden, visibility);
                 visibility.refreshedNs.store(nowNs, std::memory_order_release);
+                viewLock.unlock();
                 if (visibility.hidden())
                 {
                     wakeMetalDrawableWaiter(visibility);
@@ -222,21 +286,7 @@ namespace rachis::metal
                 refreshMetalViewVisibility(visibility);
                 return;
             }
-            auto event = MetalWindowEvent::refresh;
-            id const view = visibility->view;
-            id const window = view != nil ? [view valueForKey:@"window"] : nil;
-            if (notification.object == window)
-            {
-                if ([notification.name isEqualToString:@"NSWindowDidDeminiaturizeNotification"])
-                {
-                    event = MetalWindowEvent::deminiaturized;
-                }
-                else if ([notification.name isEqualToString:@"NSWindowDidChangeOcclusionStateNotification"])
-                {
-                    event = MetalWindowEvent::occlusionChanged;
-                }
-            }
-            readMetalViewVisibility(*visibility, event);
+            readMetalViewVisibility(*visibility, notification);
         }
 
         void pollMetalViewVisibility(const std::shared_ptr<MetalViewVisibility>& visibility) noexcept
@@ -472,7 +522,10 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidState,
                                                        "A Metal surface with a live swapchain cannot be destroyed."));
         }
-        stopObservingMetalWindowState((*found)->viewVisibility.get());
+        if ((*found)->viewVisibility != nullptr)
+        {
+            detachMetalViewVisibility(*(*found)->viewVisibility);
+        }
         if (!native_->surfaces.erase(surface))
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -618,7 +671,10 @@ namespace rachis::metal
                     }
                 }
             });
-            stopObservingMetalWindowState((*found)->viewVisibility.get());
+            if ((*found)->viewVisibility != nullptr)
+            {
+                detachMetalViewVisibility(*(*found)->viewVisibility);
+            }
             if (!native_->surfaces.erase(surface))
             {
                 return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -1826,73 +1882,24 @@ namespace rachis::metal
 
     MetalViewVisibility::~MetalViewVisibility()
     {
-        [(RachisMetalWindowObserver*)windowObserver stop];
+        detachMetalViewVisibility(*this);
     }
 
 } // namespace rachis::metal
 
-namespace
-{
-
-    char metalViewHiddenKey = 0;
-    void* const metalViewHiddenContext = &metalViewHiddenKey;
-
-} // namespace
-
 @implementation RachisMetalWindowObserver
 {
     std::weak_ptr<rachis::metal::MetalViewVisibility> _visibility;
-    id _view;
-    BOOL _observingView;
-    BOOL _stopped;
 }
 
-- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility view:(id)view
+- (instancetype)initWithVisibility:(std::weak_ptr<rachis::metal::MetalViewVisibility>)visibility
 {
     self = [super init];
     if (self != nil)
     {
         _visibility = std::move(visibility);
-        _view = view;
     }
     return self;
-}
-
-- (void)start
-{
-    NSNotificationCenter* const center = [NSNotificationCenter defaultCenter];
-    for (NSString* name in @[
-             @"NSWindowDidChangeOcclusionStateNotification",
-             @"NSWindowDidMiniaturizeNotification",
-             @"NSWindowDidDeminiaturizeNotification",
-             @"NSWindowDidChangeScreenNotification",
-             @"NSWindowWillCloseNotification",
-             @"NSApplicationDidChangeScreenParametersNotification",
-         ])
-    {
-        [center addObserver:self selector:@selector(windowStateChanged:) name:name object:nil];
-    }
-    rachis::metal::runMetalOnMain(^{
-      if (self->_stopped || self->_view == nil)
-      {
-          return;
-      }
-      [self->_view addObserver:self forKeyPath:@"hidden" options:0 context:metalViewHiddenContext];
-      self->_observingView = YES;
-    });
-}
-
-- (void)stop
-{
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
-    rachis::metal::runMetalOnMain(^{
-      self->_stopped = YES;
-      if (self->_observingView)
-      {
-          [self->_view removeObserver:self forKeyPath:@"hidden" context:metalViewHiddenContext];
-          self->_observingView = NO;
-      }
-    });
 }
 
 - (void)observeValueForKeyPath:(NSString*)keyPath
@@ -1911,11 +1918,6 @@ namespace
 - (void)windowStateChanged:(NSNotification*)notification
 {
     rachis::metal::handleMetalWindowNotification(_visibility.lock(), notification);
-}
-
-- (void)dealloc
-{
-    [[NSNotificationCenter defaultCenter] removeObserver:self];
 }
 
 @end

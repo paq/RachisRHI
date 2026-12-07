@@ -15,9 +15,11 @@ namespace
 {
 
     std::atomic<std::uint32_t> g_probeOffMainAccesses{0};
+    std::atomic<std::uint32_t> g_probeAccesses{0};
 
     void countProbeAccess()
     {
+        g_probeAccesses.fetch_add(1, std::memory_order_relaxed);
         if (!NSThread.isMainThread)
         {
             g_probeOffMainAccesses.fetch_add(1, std::memory_order_relaxed);
@@ -186,6 +188,7 @@ RxMetalTestLayerState rxMetalTestQueryLayerState(void* layer)
 void* rxMetalTestCreateProbeView(void* layer)
 {
     g_probeOffMainAccesses.store(0, std::memory_order_relaxed);
+    g_probeAccesses.store(0, std::memory_order_relaxed);
     __block void* retained = nullptr;
     runOnMain(^{
       @autoreleasepool
@@ -204,6 +207,11 @@ void* rxMetalTestCreateProbeView(void* layer)
 std::uint32_t rxMetalTestProbeViewOffMainAccesses()
 {
     return g_probeOffMainAccesses.load(std::memory_order_relaxed);
+}
+
+std::uint32_t rxMetalTestProbeViewAccesses()
+{
+    return g_probeAccesses.load(std::memory_order_relaxed);
 }
 
 void rxMetalTestDrainMainQueue()
