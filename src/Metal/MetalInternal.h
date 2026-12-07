@@ -4,6 +4,7 @@
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 #import <dispatch/dispatch.h>
 
 #include "Common/AcquireDeadline.h"
@@ -1014,6 +1015,7 @@ namespace rachis::metal
         std::mutex mutex;
         std::condition_variable arrived;
         bool done = false;
+        bool orphaned = false;
         std::uint64_t startedNs = 0;
         __strong id<CAMetalDrawable> drawable = nil;
     };

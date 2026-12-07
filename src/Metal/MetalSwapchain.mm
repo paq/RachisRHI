@@ -66,6 +66,32 @@ namespace rachis::metal
             postMetalMainQueue(block);
         }
 
+        void discardMetalDrawableFetch(std::shared_ptr<MetalDrawableFetch>& fetch) noexcept
+        {
+            if (fetch == nullptr)
+            {
+                return;
+            }
+            @autoreleasepool
+            {
+                id<CAMetalDrawable> drawable = nil;
+                {
+                    std::scoped_lock const fetchLock(fetch->mutex);
+                    fetch->orphaned = true;
+                    drawable = fetch->drawable;
+                    fetch->drawable = nil;
+                }
+#ifdef RACHIS_TESTING
+                if (drawable != nil)
+                {
+                    test::discardedOrphanDrawables().fetch_add(1, std::memory_order_relaxed);
+                }
+#endif
+                drawable = nil;
+            }
+            fetch = nullptr;
+        }
+
         enum class MetalWindowEvent : std::uint8_t
         {
             refresh,
@@ -437,6 +463,26 @@ namespace rachis::metal
             return mode == PresentMode::immediate ? 2 : 3;
         }
 
+        class MetalLayerTransaction final
+        {
+        public:
+            MetalLayerTransaction() noexcept
+            {
+                [CATransaction begin];
+                [CATransaction setDisableActions:YES];
+            }
+
+            ~MetalLayerTransaction()
+            {
+                [CATransaction commit];
+            }
+
+            MetalLayerTransaction(const MetalLayerTransaction&) = delete;
+            MetalLayerTransaction& operator=(const MetalLayerTransaction&) = delete;
+            MetalLayerTransaction(MetalLayerTransaction&&) = delete;
+            MetalLayerTransaction& operator=(MetalLayerTransaction&&) = delete;
+        };
+
         void applyMetalPresentMode(CAMetalLayer* layer, PresentMode mode) noexcept
         {
             layer.displaySyncEnabled = mode == PresentMode::immediate ? NO : YES;
@@ -672,7 +718,7 @@ namespace rachis::metal
             native_->swapchains.forEach([&](SwapchainHandle, std::shared_ptr<MetalSwapchainRecord>& record) {
                 if (record != nullptr && record->surface == surface)
                 {
-                    record->drawableFetch = nullptr;
+                    discardMetalDrawableFetch(record->drawableFetch);
                     if (record->acquired)
                     {
                         dropAcquiredSwapchainLease(*native_, *record);
@@ -902,6 +948,7 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(handle.error()));
             }
+            const MetalLayerTransaction transaction;
             layer.device = native_->device;
             applyMetalSwapchainLayer(layer, desc);
             if (!surface.label.empty())
@@ -936,7 +983,7 @@ namespace rachis::metal
         {
             dropAcquiredSwapchainLease(*native_, record);
         }
-        record.drawableFetch = nullptr;
+        discardMetalDrawableFetch(record.drawableFetch);
         if (record.inFlightPresents != 0 && native_->queueGate != nullptr &&
             !native_->nativeLost.load(std::memory_order_acquire))
         {
@@ -1015,7 +1062,7 @@ namespace rachis::metal
         auto feedback = std::make_shared<MetalPresentationFeedback>();
         record.desc.width = width;
         record.desc.height = height;
-        record.drawableFetch = nullptr;
+        discardMetalDrawableFetch(record.drawableFetch);
         record.leaseDroppedByHostClose = false;
         ++record.generation;
         record.submittedPresentationSequence = 0;
@@ -1023,6 +1070,7 @@ namespace rachis::metal
         if (auto* surface = native_->surfaces.find(record.surface);
             surface != nullptr && *surface != nullptr && (*surface)->layer != nil)
         {
+            const MetalLayerTransaction transaction;
             (*surface)->layer.drawableSize = CGSizeMake(static_cast<CGFloat>(width), static_cast<CGFloat>(height));
             applyMetalPresentMode((*surface)->layer, record.desc.presentMode);
         }
@@ -1056,13 +1104,13 @@ namespace rachis::metal
             auto* surface = native->surfaces.find(record.surface);
             if (surface == nullptr || *surface == nullptr || (*surface)->layer == nil)
             {
-                record.drawableFetch = nullptr;
+                discardMetalDrawableFetch(record.drawableFetch);
                 return std::unexpected(metalSelectionError(
                     ErrorCode::notReady, "The Metal surface is detached or destroyed and is no longer presentable."));
             }
             if (record.desc.width == 0 || record.desc.height == 0)
             {
-                record.drawableFetch = nullptr;
+                discardMetalDrawableFetch(record.drawableFetch);
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidState, "A minimized or zero-extent Metal swapchain cannot acquire a drawable."));
             }
@@ -1075,7 +1123,7 @@ namespace rachis::metal
             const auto live = metalLayerBackingPixels((*surface)->layer);
             if (live.first != record.desc.width || live.second != record.desc.height)
             {
-                record.drawableFetch = nullptr;
+                discardMetalDrawableFetch(record.drawableFetch);
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidState, "The swapchain surface is out of date."));
             }
@@ -1130,11 +1178,31 @@ namespace rachis::metal
             fetch->startedNs = metalNowNs();
             const std::shared_ptr<MetalDrawableFetch> pending = fetch;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
-              id<CAMetalDrawable> const drawable = nextMetalDrawable(layer);
+              @autoreleasepool
               {
-                  std::scoped_lock const fetchLock(pending->mutex);
-                  pending->drawable = drawable;
-                  pending->done = true;
+                  id<CAMetalDrawable> drawable = nextMetalDrawable(layer);
+                  bool discarded = false;
+                  {
+                      std::scoped_lock const fetchLock(pending->mutex);
+                      if (pending->orphaned)
+                      {
+                          discarded = drawable != nil;
+                      }
+                      else
+                      {
+                          pending->drawable = drawable;
+                      }
+                      pending->done = true;
+                  }
+#ifdef RACHIS_TESTING
+                  if (discarded)
+                  {
+                      test::discardedOrphanDrawables().fetch_add(1, std::memory_order_relaxed);
+                  }
+#else
+                  static_cast<void>(discarded);
+#endif
+                  drawable = nil;
               }
               pending->arrived.notify_all();
             });
@@ -1548,14 +1616,14 @@ namespace rachis::metal
                 fetch->drawable = nil;
             }
             record->drawableFetch = nullptr;
-            if (drawable != nil && metalDrawableFits(drawable, *record))
+            @autoreleasepool
             {
-                @autoreleasepool
+                if (drawable != nil && metalDrawableFits(drawable, *record))
                 {
                     return publishAcquiredDrawable(*native_, *record, swapchain, drawable);
                 }
+                drawable = nil;
             }
-            drawable = nil;
             if ((!reusedFetch && !deadline.timed()) || deadline.expired())
             {
                 return std::unexpected(

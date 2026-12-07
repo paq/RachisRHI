@@ -846,6 +846,77 @@ TEST_CASE("Metal unbounded acquire returns notReady when a blocked main thread c
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
+TEST_CASE("Metal releases a drawable that arrives after its request was abandoned",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .label = "abandoned fetch surface",
+    });
+    REQUIRE(surface);
+    const rachis::SwapchainDesc swapchainDesc{
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "abandoned fetch drawable",
+    };
+    auto swapchain = device.createSwapchain(swapchainDesc);
+    REQUIRE(swapchain);
+    REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
+    REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
+
+    const auto discardedBefore = rachis::metal::test::discardedOrphanDrawables().load();
+    {
+        const DrawableGateRelease release;
+        const auto timedOut = acquireAndCancel(device, *swapchain, std::chrono::milliseconds(20));
+        REQUIRE(timedOut.error.has_value());
+        CHECK(*timedOut.error == rachis::ErrorCode::timeout);
+        REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+
+        SECTION("by a resize")
+        {
+            rxMetalTestSetDrawableSize(layer, 32, 24);
+            REQUIRE(device.resizeSwapchain(*swapchain, 32, 24).has_value());
+        }
+
+        SECTION("by destroying the swapchain")
+        {
+            REQUIRE(device.destroySwapchain(*swapchain).has_value());
+            swapchain = device.createSwapchain(swapchainDesc);
+            REQUIRE(swapchain);
+        }
+
+        release.gate->release();
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    CHECK(rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore + 1);
+
+    const auto next = presentFrameOnWorker(device, *swapchain);
+    CHECK(next.acquired);
+    CHECK(next.presented);
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
 TEST_CASE("Metal acquire right after a window is restored does not see stale cached visibility",
           "[size:large][rhi][metal][surface][gpu][regression]")
 {
