@@ -587,7 +587,6 @@ namespace
             REQUIRE(acquired.has_value());
             CHECK(acquired->format == rachis::Format::bgra8UnormSrgb);
             REQUIRE(acquired->viewFormatRenderTargetView.isValid());
-            // The swapchain owns both views; the frame below renders through them after the rejected destroys.
             for (const auto borrowed : {acquired->renderTargetView, acquired->viewFormatRenderTargetView})
             {
                 const auto destroyed = device.destroyTextureView(borrowed);
