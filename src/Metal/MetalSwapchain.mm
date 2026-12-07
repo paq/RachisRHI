@@ -267,11 +267,20 @@ namespace rachis::metal
             {
                 return;
             }
+            visibility->refreshPostedNs.store(metalNowNs(), std::memory_order_release);
             const std::shared_ptr<MetalViewVisibility> pending = visibility;
             postMetalMainQueue(^{
               readMetalViewVisibility(*pending);
+              pending->refreshPostedNs.store(0, std::memory_order_release);
               pending->refreshQueued.store(false, std::memory_order_release);
             });
+        }
+
+        [[nodiscard]] bool metalVisibilityRefreshStalled(const MetalViewVisibility& visibility) noexcept
+        {
+            const auto postedNs = visibility.refreshPostedNs.load(std::memory_order_acquire);
+            return postedNs != 0 && visibility.refreshQueued.load(std::memory_order_acquire) &&
+                   metalElapsedAtLeast(metalNowNs(), postedNs, metalVisibilityBackstop);
         }
 
         void handleMetalWindowNotification(const std::shared_ptr<MetalViewVisibility>& visibility,
@@ -1211,6 +1220,11 @@ namespace rachis::metal
                 return visibility_ != nullptr && visibility_->hidden();
             }
 
+            [[nodiscard]] const std::shared_ptr<MetalViewVisibility>& visibility() const noexcept
+            {
+                return visibility_;
+            }
+
         private:
             std::shared_ptr<MetalViewVisibility> visibility_;
         };
@@ -1220,7 +1234,35 @@ namespace rachis::metal
             arrived,
             hidden,
             timedOut,
+            visibilityUnconfirmed,
         };
+
+        [[nodiscard]] MetalDrawableWaitOutcome waitForMetalDrawableUnbounded(
+            const std::shared_ptr<MetalDrawableFetch>& fetch, const MetalDrawableWaiter& waiter)
+        {
+            const auto& visibility = waiter.visibility();
+            std::unique_lock fetchLock(fetch->mutex);
+            if (visibility == nullptr)
+            {
+                fetch->arrived.wait(fetchLock, [&] { return fetch->done; });
+                return MetalDrawableWaitOutcome::arrived;
+            }
+            for (;;)
+            {
+                if (fetch->arrived.wait_for(
+                        fetchLock, metalVisibilityBackstop, [&] { return fetch->done || waiter.hidden(); }))
+                {
+                    return fetch->done ? MetalDrawableWaitOutcome::arrived : MetalDrawableWaitOutcome::hidden;
+                }
+                fetchLock.unlock();
+                if (metalVisibilityRefreshStalled(*visibility))
+                {
+                    return MetalDrawableWaitOutcome::visibilityUnconfirmed;
+                }
+                refreshMetalViewVisibility(visibility);
+                fetchLock.lock();
+            }
+        }
 
         [[nodiscard]] MetalDrawableWaitOutcome waitForMetalDrawableFetch(
             const std::shared_ptr<MetalDrawableFetch>& fetch,
@@ -1245,9 +1287,7 @@ namespace rachis::metal
             }
             if (deadline.remaining() == std::chrono::nanoseconds::max())
             {
-                std::unique_lock fetchLock(fetch->mutex);
-                fetch->arrived.wait(fetchLock, [&] { return fetch->done || waiter.hidden(); });
-                return fetch->done ? MetalDrawableWaitOutcome::arrived : MetalDrawableWaitOutcome::hidden;
+                return waitForMetalDrawableUnbounded(fetch, waiter);
             }
             const auto left = deadline.remaining();
             if (left == std::chrono::nanoseconds::zero())
@@ -1482,6 +1522,14 @@ namespace rachis::metal
                 if (waitOutcome == MetalDrawableWaitOutcome::hidden && !deadline.expired())
                 {
                     continue;
+                }
+                if (waitOutcome == MetalDrawableWaitOutcome::visibilityUnconfirmed)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::notReady,
+                        "CAMetalLayer has not returned a drawable and the main thread has not refreshed the NSView "
+                        "visibility, so the surface may be hidden; acquire returned instead of waiting further while "
+                        "the drawable request continues."));
                 }
                 if (!deadline.timed())
                 {

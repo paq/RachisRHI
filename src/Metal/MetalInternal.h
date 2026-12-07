@@ -982,6 +982,7 @@ namespace rachis::metal
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
         std::atomic<std::uint64_t> refreshedNs{0};
         std::atomic<bool> refreshQueued{false};
+        std::atomic<std::uint64_t> refreshPostedNs{0};
         bool awaitingRestoredOcclusion = false;
         std::uint64_t restoredNs = 0;
         std::mutex waiterMutex;

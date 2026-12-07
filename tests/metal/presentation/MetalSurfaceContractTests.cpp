@@ -785,6 +785,67 @@ TEST_CASE("Metal acquire on a worker sees window occlusion from the notification
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
+TEST_CASE("Metal unbounded acquire returns notReady when a blocked main thread cannot refresh view visibility",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "blocked main surface",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "blocked main drawable",
+    });
+    REQUIRE(swapchain);
+    const InjectedOcclusion occlusion;
+    REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
+    REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
+    rxMetalTestDrainMainQueue();
+
+    TimedAcquire stalled;
+    {
+        const DrawableGateRelease release;
+        rachis::metal::test::injectedWindowOccluded().store(true, std::memory_order_release);
+        auto pending = std::async(
+            std::launch::async, [&] { return acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max()); });
+        const bool returned = pending.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+        CHECK(returned);
+        release.gate->release();
+        stalled = pending.get();
+    }
+    REQUIRE(stalled.error.has_value());
+    CHECK(*stalled.error == rachis::ErrorCode::notReady);
+    CHECK(stalled.elapsed < std::chrono::seconds(2));
+
+    InjectedOcclusion::set(false);
+    rxMetalTestDrainMainQueue();
+    const auto shown = presentFrameOnWorker(device, *swapchain);
+    CHECK(shown.acquired);
+    CHECK(shown.presented);
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
 TEST_CASE("Metal acquire right after a window is restored does not see stale cached visibility",
           "[size:large][rhi][metal][surface][gpu][regression]")
 {
