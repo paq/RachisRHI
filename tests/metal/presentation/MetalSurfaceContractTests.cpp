@@ -846,6 +846,68 @@ TEST_CASE("Metal unbounded acquire returns notReady when a blocked main thread c
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
+TEST_CASE("Metal unbounded acquire on the main thread reads visibility itself instead of a queued refresh",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "main unbounded surface",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "main unbounded drawable",
+    });
+    REQUIRE(swapchain);
+    REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
+    REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
+    rxMetalTestDrainMainQueue();
+
+    const auto postsBefore = rachis::metal::test::viewVisibilityMainQueuePosts().load();
+    std::this_thread::sleep_for(std::chrono::milliseconds(300));
+    std::thread poster([&] {
+        std::array<rachis::PresentTiming, 4> records{};
+        static_cast<void>(device.querySwapchainPresentTimings(*swapchain, 0, records));
+    });
+    poster.join();
+    REQUIRE(rachis::metal::test::viewVisibilityMainQueuePosts().load() > postsBefore);
+
+    TimedAcquire waited;
+    {
+        const DrawableGateRelease release;
+        std::thread releaser([&] {
+            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            release.gate->release();
+        });
+        waited = acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max());
+        releaser.join();
+    }
+    CHECK_FALSE(waited.error.has_value());
+    CHECK(waited.elapsed >= std::chrono::milliseconds(700));
+
+    rxMetalTestDrainMainQueue();
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
 TEST_CASE("Metal releases a drawable that arrives after its request was abandoned",
           "[size:large][rhi][metal][surface][gpu][regression]")
 {

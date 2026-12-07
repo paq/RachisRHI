@@ -1323,7 +1323,7 @@ namespace rachis::metal
                     return fetch->done ? MetalDrawableWaitOutcome::arrived : MetalDrawableWaitOutcome::hidden;
                 }
                 fetchLock.unlock();
-                if (metalVisibilityRefreshStalled(*visibility))
+                if (![NSThread isMainThread] && metalVisibilityRefreshStalled(*visibility))
                 {
                     return MetalDrawableWaitOutcome::visibilityUnconfirmed;
                 }
