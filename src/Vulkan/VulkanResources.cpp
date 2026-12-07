@@ -5160,7 +5160,8 @@ namespace rachis::vulkan
 
     } // namespace
 
-    Result<TextureViewHandle> VulkanResourceAllocator::createTextureView(const TextureViewDesc& desc)
+    Result<TextureViewHandle> VulkanResourceAllocator::createTextureView(const TextureViewDesc& desc,
+                                                                         bool swapchainBorrowed)
     {
         const std::scoped_lock lock(mutex_);
         auto* texture = textures_.find(desc.texture);
@@ -5183,6 +5184,7 @@ namespace rachis::vulkan
         record.desc = desc;
         record.resolved = *resolved;
         record.label = std::string(desc.label);
+        record.swapchainBorrowed = swapchainBorrowed;
         const VkImageViewUsageCreateInfo usageInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
             .pNext = {},
@@ -5225,7 +5227,7 @@ namespace rachis::vulkan
         return handle;
     }
 
-    Status VulkanResourceAllocator::destroyTextureView(TextureViewHandle view)
+    Status VulkanResourceAllocator::destroyTextureView(TextureViewHandle view, bool swapchainBorrowed)
     {
         const std::scoped_lock lock(mutex_);
         auto* record = views_.find(view);
@@ -5235,6 +5237,15 @@ namespace rachis::vulkan
                 ErrorCode::invalidArgument,
                 0,
                 "destroyTextureView received a stale or foreign view handle.",
+            });
+        }
+        if (record->swapchainBorrowed != swapchainBorrowed)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                swapchainBorrowed ? "The texture view is owned by the application."
+                                  : "Swapchain image views are borrowed and cannot be destroyed directly.",
             });
         }
         if (auto* texture = textures_.find(record->texture); texture != nullptr && texture->liveViews > 0)

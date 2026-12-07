@@ -2951,8 +2951,11 @@ TEST_CASE("C ABI swapchains render through the borrowed view-format render-targe
         REQUIRE(image.view_format_render_target_view != 0);
         CHECK(image.view_format_render_target_view != image.render_target_view);
         CHECK(image.format == RACHIS_FORMAT_BGRA8_UNORM_SRGB);
-        CHECK(rachis_texture_view_destroy(device.get(), image.view_format_render_target_view, &error) ==
-              RACHIS_STATUS_INVALID_ARGUMENT);
+        for (const auto borrowed : {image.render_target_view, image.view_format_render_target_view})
+        {
+            CHECK(rachis_texture_view_destroy(device.get(), borrowed, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+            CHECK(std::string_view(error.message).find("borrowed") != std::string_view::npos);
+        }
 
         rachis_buffer_texture_region region{};
         region.aspect = RACHIS_ASPECT_COLOR;

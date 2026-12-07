@@ -587,6 +587,12 @@ namespace
             REQUIRE(acquired.has_value());
             CHECK(acquired->format == rachis::Format::bgra8UnormSrgb);
             REQUIRE(acquired->viewFormatRenderTargetView.isValid());
+            for (const auto borrowed : {acquired->renderTargetView, acquired->viewFormatRenderTargetView})
+            {
+                const auto destroyed = device.destroyTextureView(borrowed);
+                REQUIRE_FALSE(destroyed.has_value());
+                CHECK(destroyed.error().code == rachis::ErrorCode::invalidState);
+            }
             auto unormView = device.createTextureView({
                 .texture = acquired->texture,
                 .usage = rachis::TextureViewUsage::renderTarget,
