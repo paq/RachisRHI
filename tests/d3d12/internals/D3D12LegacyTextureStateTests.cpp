@@ -174,3 +174,40 @@ TEST_CASE("D3D12 legacy texture state indices grow geometrically as a command bu
     }
     CHECK(allocations <= 10U);
 }
+
+TEST_CASE("D3D12 enhanced-barrier texture trackers skip legacy resource-state vectors while enforcing layouts",
+          "[size:small][rhi][d3d12][barrier]")
+{
+    int nativeStorage = 0;
+    auto* const resource = reinterpret_cast<ID3D12Resource*>(&nativeStorage);
+    auto tracker = std::make_shared<LegacyTextureStateTracker>(resource, 4U, false);
+    CHECK_FALSE(tracker->tracksLegacyResourceStates());
+
+    LegacyTextureStateRecording recording;
+    const auto useIndex = recording.use(tracker);
+    CHECK_FALSE(recording.tracksLegacyResourceStates());
+    CHECK(recording[useIndex].uses.empty());
+    CHECK(recording[useIndex].assumed.empty());
+    CHECK(recording[useIndex].current.empty());
+    REQUIRE(recording[useIndex].layoutSet.size() == 4U);
+
+    recording[useIndex].recordLayout(0U, TextureLayout::common, TextureLayout::shaderResource);
+    const std::array validRecordings{&std::as_const(recording)};
+    CHECK(checkTextureLayoutEntries(validRecordings).has_value());
+
+    LegacyTextureStateSubmission submission;
+    submission.stageLayouts(recording);
+    submission.commit();
+    {
+        const std::scoped_lock lock(tracker->mutex());
+        CHECK(tracker->layoutLocked(0U) == TextureLayout::shaderResource);
+    }
+
+    LegacyTextureStateRecording mismatched;
+    const auto mismatchedIndex = mismatched.use(tracker);
+    mismatched[mismatchedIndex].recordLayout(0U, TextureLayout::common, TextureLayout::copySource);
+    const std::array mismatchedRecordings{&std::as_const(mismatched)};
+    const auto check = checkTextureLayoutEntries(mismatchedRecordings);
+    REQUIRE_FALSE(check.has_value());
+    CHECK(check.error().code == ErrorCode::invalidState);
+}

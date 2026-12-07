@@ -1,4 +1,5 @@
 #include "D3D12/D3D12TestHooks.h"
+#include "HeapAllocationCounter.h"
 #include "Rachis/Device.h"
 #include "RhiTestSupport.h"
 
@@ -550,4 +551,213 @@ TEST_CASE("indirect draws validate ranges, execute padded multi-draw counts, and
     REQUIRE(device.destroyPipelineLayout(*layout).has_value());
     REQUIRE(device.destroyShaderModule(*pixelShader).has_value());
     REQUIRE(device.destroyShaderModule(*vertexShader).has_value());
+}
+
+TEST_CASE("D3D12 hot-path graphics recording deduplicates descriptor heaps, stream-output clears, and vertex retentions",
+          "[size:medium][rhi][rendering][command-pool][warp]")
+{
+    if (!rachis::test::ThreadHeapAllocationCounter::available())
+    {
+        SKIP("Heap allocations are counted through the MSVC debug heap.");
+    }
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::standard,
+        .requireValidation = false,
+        .diagnosticCallback = &printDiagnostic,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+
+    const auto vertexBytecode = loadShader(RACHIS_TEST_GRAPHICS_INPUT_VERTEX_SHADER_PATH);
+    const auto pixelBytecode = loadShader(RACHIS_TEST_GRAPHICS_PIXEL_SHADER_PATH);
+    REQUIRE_FALSE(vertexBytecode.empty());
+    REQUIRE_FALSE(pixelBytecode.empty());
+
+    auto vertexShader = device.createShaderModule(rachis::ShaderModuleDesc{
+        .stage = rachis::ShaderStage::vertex,
+        .bytecode = vertexBytecode,
+        .entryPoint = "inputVertex",
+        .shaderInterface = rachis::test::graphicsInputVertexShaderInterface(),
+    });
+    auto pixelShader = device.createShaderModule(rachis::ShaderModuleDesc{
+        .stage = rachis::ShaderStage::pixel,
+        .bytecode = pixelBytecode,
+        .entryPoint = "pixelMain",
+        .shaderInterface = rachis::test::graphicsPixelShaderInterface(),
+    });
+    REQUIRE(vertexShader.has_value());
+    REQUIRE(pixelShader.has_value());
+
+    const std::array pushConstantRanges{
+        rachis::PushConstantRange{rachis::ShaderStage::pixel, 0, 4 * sizeof(float)},
+    };
+    auto layout = device.createPipelineLayout(rachis::PipelineLayoutDesc{.pushConstantRanges = pushConstantRanges});
+    REQUIRE(layout.has_value());
+    const std::array colorTargets{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
+    const std::array vertexAttributes{
+        rachis::VertexAttribute{.format = rachis::VertexFormat::float32x2, .shaderLocation = 0},
+    };
+    const std::array vertexLayouts{
+        rachis::VertexBufferLayout{.stride = 2 * sizeof(float), .attributes = vertexAttributes},
+    };
+    auto pipelineA = device.createGraphicsPipeline(rachis::GraphicsPipelineDesc{
+        .layout = *layout,
+        .vertexShader = *vertexShader,
+        .pixelShader = *pixelShader,
+        .vertexBuffers = vertexLayouts,
+        .cullMode = rachis::CullMode::none,
+        .colorTargets = colorTargets,
+    });
+    auto pipelineB = device.createGraphicsPipeline(rachis::GraphicsPipelineDesc{
+        .layout = *layout,
+        .vertexShader = *vertexShader,
+        .pixelShader = *pixelShader,
+        .vertexBuffers = vertexLayouts,
+        .cullMode = rachis::CullMode::back,
+        .colorTargets = colorTargets,
+    });
+    REQUIRE(pipelineA.has_value());
+    REQUIRE(pipelineB.has_value());
+
+    const std::array<float, 6> vertices{-0.5F, -0.5F, 0.5F, -0.5F, 0.0F, 0.5F};
+    const std::array<std::uint16_t, 3> indices{0, 1, 2};
+    auto vertexBuffer = device.createBuffer(rachis::BufferDesc{
+        .size = sizeof(vertices),
+        .usage = rachis::BufferUsage::vertex,
+        .memoryType = rachis::MemoryType::upload,
+    });
+    auto indexBuffer = device.createBuffer(rachis::BufferDesc{
+        .size = sizeof(indices),
+        .usage = rachis::BufferUsage::index,
+        .memoryType = rachis::MemoryType::upload,
+    });
+    REQUIRE(vertexBuffer.has_value());
+    REQUIRE(indexBuffer.has_value());
+    REQUIRE(device.writeBuffer(*vertexBuffer, 0, std::as_bytes(std::span(vertices))).has_value());
+    REQUIRE(device.writeBuffer(*indexBuffer, 0, std::as_bytes(std::span(indices))).has_value());
+
+    auto target = device.createTexture(rachis::TextureDesc{
+        .width = targetWidth,
+        .height = targetHeight,
+        .format = rachis::Format::rgba8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+    });
+    REQUIRE(target.has_value());
+    auto targetView = device.createTextureView(rachis::TextureViewDesc{
+        .texture = *target,
+        .usage = rachis::TextureViewUsage::renderTarget,
+        .dimension = rachis::TextureViewDimension::texture2D,
+        .format = rachis::Format::rgba8Unorm,
+    });
+    REQUIRE(targetView.has_value());
+
+    auto pool = device.createCommandPool(rachis::CommandPoolDesc{
+        .queueType = rachis::QueueType::graphics,
+        .maxCommandBuffers = 1,
+        .flags = rachis::CommandPoolFlag::allowIndividualReset,
+    });
+    REQUIRE(pool.has_value());
+    auto command = device.acquireCommandBuffer(*pool);
+    REQUIRE(command.has_value());
+
+    REQUIRE(device
+                .textureBarrier(*command,
+                                {
+                                    .texture = *target,
+                                    .stagesBefore = rachis::PipelineStage::none,
+                                    .stagesAfter = rachis::PipelineStage::renderTarget,
+                                    .accessBefore = rachis::Access::none,
+                                    .accessAfter = rachis::Access::renderTarget,
+                                    .layoutBefore = rachis::TextureLayout::undefined,
+                                    .layoutAfter = rachis::TextureLayout::renderTarget,
+                                })
+                .has_value());
+    const std::array attachments{
+        rachis::ColorAttachment{
+            .view = *targetView,
+            .loadOperation = rachis::LoadOperation::clear,
+            .clearValue = {},
+        },
+    };
+    REQUIRE(device.beginRendering(*command, rachis::RenderingDesc{.colorAttachments = attachments}).has_value());
+    REQUIRE(device.setViewport(*command, rachis::Viewport{.width = 64.0F, .height = 64.0F}).has_value());
+    REQUIRE(device.setScissor(*command, rachis::ScissorRect{.width = targetWidth, .height = targetHeight}).has_value());
+
+    const std::array<float, 4> red{1.0F, 0.0F, 0.0F, 1.0F};
+    const std::array vertexBindings{rachis::VertexBufferBinding{.buffer = *vertexBuffer, .offset = 0}};
+    const auto heapBindsBefore = rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed);
+    const auto soClearsBefore = rachis::d3d12::test::streamOutputClearCount().load(std::memory_order_relaxed);
+
+    REQUIRE(device.bindGraphicsPipeline(*command, *pipelineA).has_value());
+    REQUIRE(device.bindGraphicsPipeline(*command, *pipelineB).has_value());
+    REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, std::as_bytes(std::span(red)))
+                .has_value());
+    REQUIRE(device.bindVertexBuffers(*command, 0, vertexBindings).has_value());
+    REQUIRE(device.bindIndexBuffer(*command, *indexBuffer, rachis::IndexFormat::uint16, 0).has_value());
+    REQUIRE(device.drawIndexed(*command, 3).has_value());
+
+    const auto afterWarmup = rachis::d3d12::test::commandDependencySnapshot(*command);
+    REQUIRE(afterWarmup.has_value());
+
+    constexpr std::size_t iterations = 32;
+    rachis::test::ThreadHeapAllocationCounter counter;
+    const auto loopAllocations = counter.count([&] {
+        for (std::size_t index = 0; index < iterations; ++index)
+        {
+            const auto active = (index % 2U) == 0U ? *pipelineA : *pipelineB;
+            static_cast<void>(device.bindGraphicsPipeline(*command, active));
+            static_cast<void>(device.bindVertexBuffers(*command, 0, vertexBindings));
+            static_cast<void>(device.bindIndexBuffer(*command, *indexBuffer, rachis::IndexFormat::uint16, 0));
+            static_cast<void>(device.drawIndexed(*command, 3));
+        }
+    });
+
+    const auto afterLoop = rachis::d3d12::test::commandDependencySnapshot(*command);
+    REQUIRE(afterLoop.has_value());
+    CHECK(afterLoop->resourceOwners == afterWarmup->resourceOwners);
+    CHECK(afterLoop->residencyLeases == afterWarmup->residencyLeases);
+    CHECK(loopAllocations == 0);
+    CHECK(rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed) - heapBindsBefore == 1U);
+    CHECK(rachis::d3d12::test::streamOutputClearCount().load(std::memory_order_relaxed) - soClearsBefore == 0U);
+
+    REQUIRE(device.endRendering(*command).has_value());
+    REQUIRE(device.resetCommandBuffer(*command).has_value());
+
+    const auto heapBindsAfterReset = rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed);
+    REQUIRE(device
+                .textureBarrier(*command,
+                                {
+                                    .texture = *target,
+                                    .stagesBefore = rachis::PipelineStage::none,
+                                    .stagesAfter = rachis::PipelineStage::renderTarget,
+                                    .accessBefore = rachis::Access::none,
+                                    .accessAfter = rachis::Access::renderTarget,
+                                    .layoutBefore = rachis::TextureLayout::undefined,
+                                    .layoutAfter = rachis::TextureLayout::renderTarget,
+                                })
+                .has_value());
+    REQUIRE(device.beginRendering(*command, rachis::RenderingDesc{.colorAttachments = attachments}).has_value());
+    REQUIRE(device.bindGraphicsPipeline(*command, *pipelineA).has_value());
+    CHECK(rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed) - heapBindsAfterReset == 1U);
+    REQUIRE(device.endRendering(*command).has_value());
+
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted.has_value());
+    REQUIRE(device.wait(*submitted).has_value());
+
+    REQUIRE(device.destroyCommandPool(*pool).has_value());
+    REQUIRE(device.destroyTextureView(*targetView).has_value());
+    REQUIRE(device.destroyTexture(*target).has_value());
+    REQUIRE(device.destroyBuffer(*indexBuffer).has_value());
+    REQUIRE(device.destroyBuffer(*vertexBuffer).has_value());
+    REQUIRE(device.destroyPipeline(*pipelineB).has_value());
+    REQUIRE(device.destroyPipeline(*pipelineA).has_value());
+    REQUIRE(device.destroyPipelineLayout(*layout).has_value());
+    REQUIRE(device.destroyShaderModule(*pixelShader).has_value());
+    REQUIRE(device.destroyShaderModule(*vertexShader).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
 }

@@ -125,6 +125,12 @@ namespace rachis::d3d12
             std::span<const std::shared_ptr<SwapchainImageLeaseState>> leases,
             std::span<const TimelinePoint> sparseMappingDependencies = {}) const;
         [[nodiscard]] Result<std::uint64_t> recordingId(detail::BackendCommandBuffer& commandBuffer) const;
+        [[nodiscard]] bool retainsUserResources(const detail::BackendCommandBuffer& commandBuffer) const noexcept;
+        void bindDescriptorHeaps(detail::BackendCommandBuffer& commandBuffer,
+                                 ID3D12DescriptorHeap* resourceHeap,
+                                 ID3D12DescriptorHeap* samplerHeap) const noexcept;
+        void noteStreamOutputTargetsBound(detail::BackendCommandBuffer& commandBuffer) const noexcept;
+        [[nodiscard]] bool clearStreamOutputTargetsIfBound(detail::BackendCommandBuffer& commandBuffer) const noexcept;
         [[nodiscard]] Result<std::shared_ptr<void>> recordingDescriptorArena(
             detail::BackendCommandBuffer& commandBuffer) const;
         [[nodiscard]] Status setRecordingDescriptorArena(detail::BackendCommandBuffer& commandBuffer,

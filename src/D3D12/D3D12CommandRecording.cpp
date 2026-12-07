@@ -76,14 +76,17 @@ namespace rachis::d3d12
             }
         }
 
-        void transferRetainedOwners(BindingSetBatchInternalOwner& internal,
-                                    std::size_t index,
-                                    NativeBindingSet& nativeSet)
+        void transferRetainedOwners(BindingSetBatchInternalOwner& internal, NativeBindingSet& nativeSet)
         {
-            internal.poolRetentions[index] = std::move(nativeSet.bindingPoolRetention);
-            internal.resourceDescriptors[index] = std::move(nativeSet.resourceDescriptorOwner);
-            internal.samplerDescriptors[index] = std::move(nativeSet.samplerDescriptorOwner);
-            ++internal.setCount;
+            internal.poolRetentions.push_back(std::move(nativeSet.bindingPoolRetention));
+            if (nativeSet.resourceDescriptorOwner != nullptr)
+            {
+                internal.resourceDescriptors.push_back(std::move(nativeSet.resourceDescriptorOwner));
+            }
+            if (nativeSet.samplerDescriptorOwner != nullptr)
+            {
+                internal.samplerDescriptors.push_back(std::move(nativeSet.samplerDescriptorOwner));
+            }
             for (auto& sparseOwner : nativeSet.sparseMappingOwners)
             {
                 internal.sparseMappingOwners.push_back(std::move(sparseOwner));
@@ -120,7 +123,7 @@ namespace rachis::d3d12
     namespace pipeline_detail
     {
 
-        Result<std::shared_ptr<BindingSetBatchOwner>> prepareBindingSetBatch(
+        Result<PreparedBindingSetBatch> prepareBindingSetBatch(
             QueueManager& queues,
             detail::BackendCommandBuffer& commandBuffer,
             BindingManager& bindings,
@@ -144,7 +147,17 @@ namespace rachis::d3d12
             try
             {
                 auto owner = std::make_shared<BindingSetBatchOwner>();
-                auto internal = std::make_shared<BindingSetBatchInternalOwner>();
+                std::shared_ptr<BindingSetBatchInternalOwner> internal;
+                if (queues.retainsUserResources(commandBuffer))
+                {
+                    owner->inlineInternalOwner.emplace();
+                    internal = std::shared_ptr<BindingSetBatchInternalOwner>(owner, &*owner->inlineInternalOwner);
+                }
+                else
+                {
+                    internal = std::make_shared<BindingSetBatchInternalOwner>();
+                }
+                owner->sets.reserve(bindingSets.size());
                 const bool singleSetFastPath = bindingSets.size() == 1;
                 std::size_t dynamicOffsetCursor = 0;
                 for (std::size_t index = 0; index < bindingSets.size(); ++index)
@@ -186,16 +199,18 @@ namespace rachis::d3d12
                         mergeBindingSetResidencies(*owner, *nativeSet);
                     }
                     appendUnique(owner->swapchainImageLeases, nativeSet->swapchainImageLeases);
-                    transferRetainedOwners(*internal, index, *nativeSet);
+                    transferRetainedOwners(*internal, *nativeSet);
                     appendUnique(owner->sparseMappingDependencies, nativeSet->sparseMappingDependencies);
-                    owner->sets[owner->setCount++] = std::move(*nativeSet);
+                    owner->sets.push_back(std::move(*nativeSet));
                 }
                 if (owner->usesMergedResidencies)
                 {
                     deduplicateSharedPointers(owner->mergedResidencies);
                 }
-                owner->internalOwner = std::move(internal);
-                return owner;
+                return PreparedBindingSetBatch{
+                    .owner = std::move(owner),
+                    .internalOwner = std::move(internal),
+                };
             }
             catch (const std::bad_alloc&)
             {
@@ -209,20 +224,20 @@ namespace rachis::d3d12
 
         Status retainBindingSetBatchDependencies(QueueManager& queues,
                                                  detail::BackendCommandBuffer& commandBuffer,
-                                                 const std::shared_ptr<BindingSetBatchOwner>& prepared)
+                                                 const PreparedBindingSetBatch& prepared)
         {
             const std::array dependencies{
-                QueueManager::ResourceRetention{.owner = prepared},
+                QueueManager::ResourceRetention{.owner = prepared.owner},
                 QueueManager::ResourceRetention{
-                    .owner = prepared->internalOwner,
-                    .residencySet = prepared->residencySpan(),
+                    .owner = prepared.internalOwner,
+                    .residencySet = prepared.owner->residencySpan(),
                     .internal = true,
                 },
             };
             return queues.retainCommandDependencies(commandBuffer,
                                                     dependencies,
-                                                    prepared->swapchainImageLeases.span(),
-                                                    prepared->sparseMappingDependencies.span());
+                                                    prepared.owner->swapchainImageLeases.span(),
+                                                    prepared.owner->sparseMappingDependencies.span());
         }
 
     } // namespace pipeline_detail
@@ -1220,8 +1235,7 @@ namespace rachis::d3d12
         }
 
         const auto heaps = bindings.nativeDescriptorHeaps();
-        ID3D12DescriptorHeap* const nativeHeaps[]{heaps.resources, heaps.samplers};
-        (*commandList)->SetDescriptorHeaps(static_cast<UINT>(std::size(nativeHeaps)), nativeHeaps);
+        queues.bindDescriptorHeaps(commandBuffer, heaps.resources, heaps.samplers);
         (*commandList)->SetComputeRootSignature(record->layout->rootSignature.Get());
         (*commandList)->SetPipelineState(record->pipelineState.Get());
 
@@ -1768,8 +1782,7 @@ namespace rachis::d3d12
             return retained;
         }
         const auto heaps = bindings.nativeDescriptorHeaps();
-        ID3D12DescriptorHeap* const nativeHeaps[]{heaps.resources, heaps.samplers};
-        (*commandList)->SetDescriptorHeaps(static_cast<UINT>(std::size(nativeHeaps)), nativeHeaps);
+        queues.bindDescriptorHeaps(commandBuffer, heaps.resources, heaps.samplers);
         (*commandList)->SetGraphicsRootSignature(record->layout->rootSignature.Get());
         (*commandList)->SetPipelineState(record->pipelineState.Get());
         if (commandList1 != nullptr)
@@ -1780,9 +1793,13 @@ namespace rachis::d3d12
         {
             (*commandList)->IASetPrimitiveTopology(record->topology);
         }
-        const std::array<D3D12_STREAM_OUTPUT_BUFFER_VIEW, maxStreamOutputBuffers> emptyStreamOutputViews{};
-        (*commandList)
-            ->SOSetTargets(0, static_cast<UINT>(emptyStreamOutputViews.size()), emptyStreamOutputViews.data());
+        if (queues.clearStreamOutputTargetsIfBound(commandBuffer))
+        {
+            const std::array<D3D12_STREAM_OUTPUT_BUFFER_VIEW, maxStreamOutputBuffers> emptyStreamOutputViews{};
+            (*commandList)
+                ->SOSetTargets(0, static_cast<UINT>(emptyStreamOutputViews.size()), emptyStreamOutputViews.data());
+            test::noteStreamOutputClear();
+        }
 
         state.pipelineOwner = std::move(record);
         auto* const activePipeline = static_cast<GraphicsPipelineRecord*>(state.pipelineOwner.get());
@@ -2322,40 +2339,55 @@ namespace rachis::d3d12
             return aligned;
         }
 
-        struct PreparedVertexBufferBindings final
+        SmallVector<D3D12_VERTEX_BUFFER_VIEW, 8> views;
+        SmallVector<QueueManager::ResourceRetention, 8> retentions;
+        try
         {
-            std::vector<BufferBindingSource> sources;
-            std::vector<std::shared_ptr<ResidencyRecord>> residencies;
-            std::vector<D3D12_VERTEX_BUFFER_VIEW> views;
-        };
-        auto prepared = std::make_shared<PreparedVertexBufferBindings>();
-        prepared->sources.reserve(bindings.size());
-        prepared->residencies.reserve(bindings.size());
-        prepared->views.reserve(bindings.size());
-        for (std::size_t index = 0; index < bindings.size(); ++index)
-        {
-            const auto& binding = bindings[index];
-            auto source = resources.bufferBindingSource(binding.buffer);
-            if (!source)
+            views.reserve(bindings.size());
+            retentions.reserve(bindings.size());
+            for (std::size_t index = 0; index < bindings.size(); ++index)
             {
-                return std::unexpected(std::move(source.error()));
-            }
-            if (!hasAny(source->desc.usage, BufferUsage::vertex) || binding.offset >= source->desc.size)
-            {
-                return std::unexpected(Error{
-                    ErrorCode::invalidArgument,
-                    0,
-                    "Vertex buffers require vertex usage and an in-bounds offset.",
+                const auto& binding = bindings[index];
+                auto source = resources.bufferBindingSource(binding.buffer);
+                if (!source)
+                {
+                    return std::unexpected(std::move(source.error()));
+                }
+                if (!hasAny(source->desc.usage, BufferUsage::vertex) || binding.offset >= source->desc.size)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "Vertex buffers require vertex usage and an in-bounds offset.",
+                    });
+                }
+                const auto remaining =
+                    (std::min)(source->desc.size - binding.offset, static_cast<std::uint64_t>(UINT_MAX));
+                views.push_back(D3D12_VERTEX_BUFFER_VIEW{
+                    source->resource->GetGPUVirtualAddress() + binding.offset,
+                    static_cast<UINT>(remaining),
+                    pipeline->vertexStrides[firstSlot + index],
                 });
+                const bool duplicateOwner = std::ranges::any_of(
+                    retentions.span(), [raw = source->owner.get()](const QueueManager::ResourceRetention& existing) {
+                        return existing.owner.get() == raw;
+                    });
+                if (!duplicateOwner)
+                {
+                    retentions.push_back(QueueManager::ResourceRetention{
+                        .owner = std::move(source->owner),
+                        .residency = std::move(source->residency),
+                    });
+                }
             }
-            const auto remaining = (std::min)(source->desc.size - binding.offset, static_cast<std::uint64_t>(UINT_MAX));
-            prepared->views.push_back(D3D12_VERTEX_BUFFER_VIEW{
-                source->resource->GetGPUVirtualAddress() + binding.offset,
-                static_cast<UINT>(remaining),
-                pipeline->vertexStrides[firstSlot + index],
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Failed to prepare D3D12 vertex-buffer bindings.",
             });
-            prepared->residencies.push_back(source->residency);
-            prepared->sources.push_back(std::move(*source));
         }
 
         auto commandList = queues.commandList(commandBuffer);
@@ -2363,13 +2395,12 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(commandList.error()));
         }
-        auto retained = queues.retainResource(commandBuffer, prepared, prepared->residencies);
+        auto retained = queues.retainCommandDependencies(commandBuffer, retentions.span(), {});
         if (!retained)
         {
             return retained;
         }
-        (*commandList)
-            ->IASetVertexBuffers(firstSlot, static_cast<UINT>(prepared->views.size()), prepared->views.data());
+        (*commandList)->IASetVertexBuffers(firstSlot, static_cast<UINT>(views.size()), views.data());
         for (std::size_t index = 0; index < bindings.size(); ++index)
         {
             state.boundVertexBuffers[firstSlot + index] = true;
@@ -2425,6 +2456,7 @@ namespace rachis::d3d12
             return retained;
         }
         (*commandList)->SOSetTargets(firstSlot, static_cast<UINT>(prepared->views.size()), prepared->views.data());
+        queues.noteStreamOutputTargetsBound(commandBuffer);
         for (std::size_t index = 0; index < bindings.size(); ++index)
         {
             state.boundStreamOutputBuffers[firstSlot + index] = true;

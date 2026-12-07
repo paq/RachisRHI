@@ -323,20 +323,18 @@ namespace rachis::d3d12
 
     struct BindingSetBatchInternalOwner final
     {
-        std::array<BindingPoolCommandRetention, maxBindingSets> poolRetentions{};
-        std::array<std::shared_ptr<GpuDescriptorLease>, maxBindingSets> resourceDescriptors{};
-        std::array<std::shared_ptr<GpuDescriptorLease>, maxBindingSets> samplerDescriptors{};
+        SmallVector<BindingPoolCommandRetention, 1> poolRetentions{};
+        SmallVector<std::shared_ptr<GpuDescriptorLease>, 1> resourceDescriptors{};
+        SmallVector<std::shared_ptr<GpuDescriptorLease>, 1> samplerDescriptors{};
         SmallVector<std::shared_ptr<void>, 4> sparseMappingOwners{};
         SmallVector<AccelerationStructureExecutionLease, 4> accelerationStructureLeases{};
         std::shared_ptr<DynamicDescriptorArena> dynamicDescriptorArena{};
-        std::size_t setCount = 0;
     };
 
     struct BindingSetBatchOwner final
     {
-        std::array<NativeBindingSet, maxBindingSets> sets{};
-        std::size_t setCount = 0;
-        std::shared_ptr<void> internalOwner;
+        SmallVector<NativeBindingSet, 1> sets{};
+        std::optional<BindingSetBatchInternalOwner> inlineInternalOwner{};
         SmallVector<std::shared_ptr<ResidencyRecord>, 16> mergedResidencies{};
         bool usesMergedResidencies = false;
         SmallVector<std::shared_ptr<SwapchainImageLeaseState>, 4> swapchainImageLeases{};
@@ -344,7 +342,7 @@ namespace rachis::d3d12
 
         [[nodiscard]] std::span<const NativeBindingSet> activeSets() const noexcept
         {
-            return std::span<const NativeBindingSet>{sets.data(), setCount};
+            return sets.span();
         }
 
         [[nodiscard]] std::span<const std::shared_ptr<ResidencyRecord>> residencySpan() const noexcept
@@ -353,7 +351,18 @@ namespace rachis::d3d12
             {
                 return mergedResidencies.span();
             }
-            return setCount != 0 ? sets[0].staticResidencies : std::span<const std::shared_ptr<ResidencyRecord>>{};
+            return !sets.empty() ? sets[0].staticResidencies : std::span<const std::shared_ptr<ResidencyRecord>>{};
+        }
+    };
+
+    struct PreparedBindingSetBatch final
+    {
+        std::shared_ptr<BindingSetBatchOwner> owner;
+        std::shared_ptr<void> internalOwner;
+
+        [[nodiscard]] const BindingSetBatchOwner* operator->() const noexcept
+        {
+            return owner.get();
         }
     };
 
@@ -431,7 +440,7 @@ namespace rachis::d3d12
         [[nodiscard]] Status validateShaderInterface(const ShaderModuleRecord& shader,
                                                      const PipelineLayoutRecord& layout);
 
-        [[nodiscard]] Result<std::shared_ptr<BindingSetBatchOwner>> prepareBindingSetBatch(
+        [[nodiscard]] Result<PreparedBindingSetBatch> prepareBindingSetBatch(
             QueueManager& queues,
             detail::BackendCommandBuffer& commandBuffer,
             BindingManager& bindings,
@@ -443,7 +452,7 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status retainBindingSetBatchDependencies(QueueManager& queues,
                                                                detail::BackendCommandBuffer& commandBuffer,
-                                                               const std::shared_ptr<BindingSetBatchOwner>& prepared);
+                                                               const PreparedBindingSetBatch& prepared);
 
         inline void applyComputeRootBindings(ID3D12GraphicsCommandList& commandList,
                                              const NativePipelineLayoutSlot& slot,

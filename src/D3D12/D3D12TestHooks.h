@@ -116,6 +116,28 @@ namespace rachis::d3d12::test
         postbuildQueryResetBarrierCount().fetch_add(1, std::memory_order_relaxed);
     }
 
+    [[nodiscard]] inline std::atomic_uint64_t& descriptorHeapBindCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteDescriptorHeapBind() noexcept
+    {
+        descriptorHeapBindCount().fetch_add(1, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& streamOutputClearCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteStreamOutputClear() noexcept
+    {
+        streamOutputClearCount().fetch_add(1, std::memory_order_relaxed);
+    }
+
     [[nodiscard]] inline std::atomic_bool& nextSwapchainWaitDeviceLoss() noexcept
     {
         static std::atomic_bool s_value = false;

@@ -102,9 +102,12 @@ namespace rachis::d3d12
             LegacyTextureStateRecording legacyTextureStates;
             ComPtr<ID3D12CommandAllocator> legacyStateAllocator;
             ComPtr<ID3D12GraphicsCommandList> legacyStateCommandList;
+            ID3D12DescriptorHeap* boundResourceHeap = nullptr;
+            ID3D12DescriptorHeap* boundSamplerHeap = nullptr;
             std::uint64_t recordingId = 0;
             D3D12CommandBuffer* lease = nullptr;
             bool allocatorClean = false;
+            bool streamOutputTargetsBound = false;
         };
 
         void clearPoolEntryRetentions(PoolEntry& entry) noexcept
@@ -118,6 +121,9 @@ namespace rachis::d3d12
             entry.descriptorArena.reset();
             entry.descriptorArenaRecordingId = 0;
             entry.legacyTextureStates.clear();
+            entry.boundResourceHeap = nullptr;
+            entry.boundSamplerHeap = nullptr;
+            entry.streamOutputTargetsBound = false;
             entry.recordingId = 0;
         }
 
@@ -149,6 +155,9 @@ namespace rachis::d3d12
             entry.descriptorArena.reset();
             entry.descriptorArenaRecordingId = 0;
             entry.legacyTextureStates.clear();
+            entry.boundResourceHeap = nullptr;
+            entry.boundSamplerHeap = nullptr;
+            entry.streamOutputTargetsBound = false;
             entry.recordingId = 0;
             return retentions;
         }
@@ -2028,15 +2037,23 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status checkSubmissionTextureLayouts(const SubmissionBatch& batch)
         {
+            if (std::ranges::all_of(batch.entries,
+                                    [](const PoolEntry* entry) { return entry->legacyTextureStates.empty(); }))
+            {
+                return {};
+            }
             try
             {
-                std::vector<const LegacyTextureStateRecording*> recordings;
+                SmallVector<const LegacyTextureStateRecording*, 8> recordings;
                 recordings.reserve(batch.entries.size());
                 for (const auto* entry : batch.entries)
                 {
-                    recordings.push_back(&entry->legacyTextureStates);
+                    if (!entry->legacyTextureStates.empty())
+                    {
+                        recordings.push_back(&entry->legacyTextureStates);
+                    }
                 }
-                return checkTextureLayoutEntries(recordings);
+                return checkTextureLayoutEntries(recordings.span());
             }
             catch (const std::bad_alloc&)
             {
@@ -2059,6 +2076,19 @@ namespace rachis::d3d12
             }
             try
             {
+                if (std::ranges::none_of(batch.entries, [](const PoolEntry* entry) {
+                        return entry->legacyTextureStates.tracksLegacyResourceStates();
+                    }))
+                {
+                    for (const auto* entry : batch.entries)
+                    {
+                        if (!entry->legacyTextureStates.empty())
+                        {
+                            batch.legacyTextureStates.stageLayouts(entry->legacyTextureStates);
+                        }
+                    }
+                    return {};
+                }
                 const auto queueStates = legacyQueueResourceStates(queueType);
                 std::vector<ID3D12CommandList*> lists;
                 lists.reserve(batch.entries.size() * 2);
@@ -2849,6 +2879,66 @@ namespace rachis::d3d12
         return native->entry()->recordingId;
     }
 
+    bool QueueManager::retainsUserResources(const detail::BackendCommandBuffer& commandBuffer) const noexcept
+    {
+        const auto* native = commandBuffer.kind() == detail::BackendCommandBufferKind::d3d12 &&
+                                     commandBuffer.deviceToken() == impl_->deviceToken
+                                 ? static_cast<const D3D12CommandBuffer*>(&commandBuffer)
+                                 : nullptr;
+        return native == nullptr || native->owner() == nullptr ||
+               !hasAny(native->owner()->flags, CommandPoolFlag::unretainedResources);
+    }
+
+    void QueueManager::bindDescriptorHeaps(detail::BackendCommandBuffer& commandBuffer,
+                                           ID3D12DescriptorHeap* resourceHeap,
+                                           ID3D12DescriptorHeap* samplerHeap) const noexcept
+    {
+        auto* const native = asD3D12Command(&commandBuffer, impl_->deviceToken);
+        if (native == nullptr || native->entry() == nullptr || native->entry()->commandList == nullptr)
+        {
+            return;
+        }
+        auto& entry = *native->entry();
+        if (entry.boundResourceHeap == resourceHeap && entry.boundSamplerHeap == samplerHeap)
+        {
+            return;
+        }
+        std::array<ID3D12DescriptorHeap*, 2> heaps{};
+        UINT count = 0;
+        if (resourceHeap != nullptr)
+        {
+            heaps[count++] = resourceHeap;
+        }
+        if (samplerHeap != nullptr)
+        {
+            heaps[count++] = samplerHeap;
+        }
+        entry.commandList->SetDescriptorHeaps(count, count != 0 ? heaps.data() : nullptr);
+        entry.boundResourceHeap = resourceHeap;
+        entry.boundSamplerHeap = samplerHeap;
+        test::noteDescriptorHeapBind();
+    }
+
+    void QueueManager::noteStreamOutputTargetsBound(detail::BackendCommandBuffer& commandBuffer) const noexcept
+    {
+        auto* const native = asD3D12Command(&commandBuffer, impl_->deviceToken);
+        if (native != nullptr && native->entry() != nullptr)
+        {
+            native->entry()->streamOutputTargetsBound = true;
+        }
+    }
+
+    bool QueueManager::clearStreamOutputTargetsIfBound(detail::BackendCommandBuffer& commandBuffer) const noexcept
+    {
+        auto* const native = asD3D12Command(&commandBuffer, impl_->deviceToken);
+        if (native == nullptr || native->entry() == nullptr || !native->entry()->streamOutputTargetsBound)
+        {
+            return false;
+        }
+        native->entry()->streamOutputTargetsBound = false;
+        return true;
+    }
+
     Result<std::shared_ptr<void>> QueueManager::recordingDescriptorArena(
         detail::BackendCommandBuffer& commandBuffer) const
     {
@@ -2971,7 +3061,18 @@ namespace rachis::d3d12
                     "Injected command resource retention failure.",
                 });
             }
-            if (retainOwner)
+            constexpr std::size_t recentDeduplicationWindow = 8;
+            const auto windowStart = entry.retainedResources.size() > recentDeduplicationWindow
+                                         ? entry.retainedResources.size() - recentDeduplicationWindow
+                                         : 0U;
+            const bool alreadyRetained =
+                retainOwner &&
+                std::any_of(entry.retainedResources.begin() + static_cast<std::ptrdiff_t>(windowStart),
+                            entry.retainedResources.end(),
+                            [raw = resource.get()](const std::shared_ptr<void>& existing) {
+                                return existing.get() == raw;
+                            });
+            if (retainOwner && !alreadyRetained)
             {
                 detail::reserveAdditional(entry.retainedResources, 1U);
             }
@@ -2981,7 +3082,7 @@ namespace rachis::d3d12
                 rollback();
                 return retainedResidencies;
             }
-            if (retainOwner)
+            if (retainOwner && !alreadyRetained)
             {
                 entry.retainedResources.push_back(std::move(resource));
             }

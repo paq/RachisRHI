@@ -1808,7 +1808,9 @@ namespace rachis::d3d12
             commandList.ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
         }
 
-        void drawFullScreenDepthResolve(ID3D12GraphicsCommandList& commandList,
+        void drawFullScreenDepthResolve(QueueManager& queues,
+                                        detail::BackendCommandBuffer& commandBuffer,
+                                        ID3D12GraphicsCommandList& commandList,
                                         const BindingManager& bindings,
                                         const DepthResolvePipeline& resolvePipeline,
                                         const PreparedTextureResolve& prepared,
@@ -1825,8 +1827,7 @@ namespace rachis::d3d12
             if (!draw.pipelineContinuation.hasPipeline())
             {
                 const auto nativeHeaps = bindings.nativeDescriptorHeaps();
-                ID3D12DescriptorHeap* const heaps[]{nativeHeaps.resources, nativeHeaps.samplers};
-                commandList.SetDescriptorHeaps(static_cast<UINT>(std::size(heaps)), heaps);
+                queues.bindDescriptorHeaps(commandBuffer, nativeHeaps.resources, nativeHeaps.samplers);
             }
             commandList.SetGraphicsRootSignature(resolvePipeline.rootSignature);
             commandList.SetPipelineState(resolvePipeline.pipelineState);
@@ -1858,7 +1859,9 @@ namespace rachis::d3d12
             commandList.DrawInstanced(3, 1, 0, 0);
         }
 
-        void recordDepthResolveBetweenBarriers(ID3D12GraphicsCommandList& commandList,
+        void recordDepthResolveBetweenBarriers(QueueManager& queues,
+                                               detail::BackendCommandBuffer& commandBuffer,
+                                               ID3D12GraphicsCommandList& commandList,
                                                const BindingManager& bindings,
                                                const DepthResolvePipeline& resolvePipeline,
                                                const PreparedTextureResolve& prepared,
@@ -1867,13 +1870,13 @@ namespace rachis::d3d12
             if (resolvePipeline.enhancedBarriers)
             {
                 beginDepthResolveDrawWithEnhancedBarriers(*draw.enhancedCommandList, prepared);
-                drawFullScreenDepthResolve(commandList, bindings, resolvePipeline, prepared, draw);
+                drawFullScreenDepthResolve(queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
                 endDepthResolveDrawWithEnhancedBarriers(*draw.enhancedCommandList, prepared);
             }
             else
             {
                 beginDepthResolveDrawWithLegacyBarriers(commandList, prepared);
-                drawFullScreenDepthResolve(commandList, bindings, resolvePipeline, prepared, draw);
+                drawFullScreenDepthResolve(queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
                 endDepthResolveDrawWithLegacyBarriers(commandList, prepared);
             }
             draw.pipelineContinuation.restore(commandList);
@@ -2212,7 +2215,7 @@ namespace rachis::d3d12
         {
             return retained;
         }
-        recordDepthResolveBetweenBarriers(**commandList, bindings, resolvePipeline, *prepared, *draw);
+        recordDepthResolveBetweenBarriers(queues, commandBuffer, **commandList, bindings, resolvePipeline, *prepared, *draw);
         return {};
     }
 

@@ -1953,8 +1953,8 @@ namespace rachis::d3d12
         commandBuffer.computeState() = {};
         commandBuffer.rayTracingState() = {};
         commandBuffer.graphicsState() = {};
-        ID3D12DescriptorHeap* const heaps[]{bindings.nativeDescriptorHeaps().resources};
-        (*commandList)->SetDescriptorHeaps(static_cast<UINT>(std::size(heaps)), heaps);
+        const auto heaps = bindings.nativeDescriptorHeaps();
+        queues.bindDescriptorHeaps(commandBuffer, heaps.resources, heaps.samplers);
         constexpr std::array<UINT, 4> ignoredClearValue{};
         (*commandList)
             ->ClearUnorderedAccessViewUint(descriptors->shaderVisible->gpuHandle(),

@@ -104,8 +104,11 @@ namespace rachis::d3d12
     class LegacyTextureStateTracker final
     {
     public:
-        LegacyTextureStateTracker(ID3D12Resource* resource, std::uint32_t subresourceCount) noexcept
-            : resource_(resource), subresourceCount_(subresourceCount)
+        LegacyTextureStateTracker(ID3D12Resource* resource,
+                                  std::uint32_t subresourceCount,
+                                  bool tracksLegacyResourceStates = true) noexcept
+            : resource_(resource), subresourceCount_(subresourceCount),
+              tracksLegacyResourceStates_(tracksLegacyResourceStates)
         {
         }
 
@@ -125,6 +128,11 @@ namespace rachis::d3d12
             return subresourceCount_;
         }
 
+        [[nodiscard]] bool tracksLegacyResourceStates() const noexcept
+        {
+            return tracksLegacyResourceStates_;
+        }
+
         [[nodiscard]] std::mutex& mutex() const noexcept
         {
             return mutex_;
@@ -137,7 +145,7 @@ namespace rachis::d3d12
 
         void reserveLocked()
         {
-            if (states_.size() != subresourceCount_)
+            if (tracksLegacyResourceStates_ && states_.size() != subresourceCount_)
             {
                 states_.resize(subresourceCount_, D3D12_RESOURCE_STATE_COMMON);
             }
@@ -195,6 +203,7 @@ namespace rachis::d3d12
         std::vector<TextureLayout> layouts_;
         TextureLayout initialLayout_ = TextureLayout::common;
         bool layoutUnknown_ = false;
+        bool tracksLegacyResourceStates_ = true;
     };
 
     class LegacyTextureStateIndex final
@@ -315,19 +324,32 @@ namespace rachis::d3d12
     public:
         [[nodiscard]] std::size_t use(const std::shared_ptr<LegacyTextureStateTracker>& tracker)
         {
+            if (tracker->tracksLegacyResourceStates())
+            {
+                hasLegacyResourceStates_ = true;
+            }
             return indices_.findOrAppend(uses_, tracker.get(), [&] {
                 const auto count = tracker->subresourceCount();
+                const bool trackStates = tracker->tracksLegacyResourceStates();
                 return LegacyTextureStateUse{
                     .tracker = tracker,
-                    .uses = std::vector<LegacySubresourceUse>(count, LegacySubresourceUse::untouched),
-                    .assumed = std::vector<D3D12_RESOURCE_STATES>(count, D3D12_RESOURCE_STATE_COMMON),
-                    .current = std::vector<D3D12_RESOURCE_STATES>(count, D3D12_RESOURCE_STATE_COMMON),
+                    .uses = trackStates ? std::vector<LegacySubresourceUse>(count, LegacySubresourceUse::untouched)
+                                        : std::vector<LegacySubresourceUse>{},
+                    .assumed = trackStates ? std::vector<D3D12_RESOURCE_STATES>(count, D3D12_RESOURCE_STATE_COMMON)
+                                           : std::vector<D3D12_RESOURCE_STATES>{},
+                    .current = trackStates ? std::vector<D3D12_RESOURCE_STATES>(count, D3D12_RESOURCE_STATE_COMMON)
+                                           : std::vector<D3D12_RESOURCE_STATES>{},
                     .layoutSet = std::vector<std::uint8_t>(count, 0),
                     .layoutEntryRequired = std::vector<std::uint8_t>(count, 0),
                     .layoutEntry = std::vector<TextureLayout>(count, TextureLayout::undefined),
                     .layoutCurrent = std::vector<TextureLayout>(count, TextureLayout::undefined),
                 };
             });
+        }
+
+        [[nodiscard]] bool tracksLegacyResourceStates() const noexcept
+        {
+            return hasLegacyResourceStates_;
         }
 
         [[nodiscard]] const LegacyTextureStateUse* find(const LegacyTextureStateTracker* tracker) const noexcept
@@ -389,6 +411,7 @@ namespace rachis::d3d12
             uses_.clear();
             indices_.clear();
             bufferStates_.clear();
+            hasLegacyResourceStates_ = false;
         }
 
     private:
@@ -401,6 +424,7 @@ namespace rachis::d3d12
         std::vector<LegacyTextureStateUse> uses_;
         LegacyTextureStateIndex indices_;
         std::vector<BufferStateEntry> bufferStates_;
+        bool hasLegacyResourceStates_ = false;
     };
 
     [[nodiscard]] constexpr std::string_view textureLayoutName(TextureLayout layout) noexcept
@@ -505,6 +529,24 @@ namespace rachis::d3d12
     class LegacyTextureStateSubmission final
     {
     public:
+        void stageLayouts(const LegacyTextureStateRecording& recording)
+        {
+            for (const auto& use : recording.uses())
+            {
+                auto& staged = stage(use.tracker);
+                const std::scoped_lock lock(use.tracker->mutex());
+                use.tracker->reserveLayoutsLocked();
+                for (std::uint32_t subresource = 0; subresource < use.tracker->subresourceCount(); ++subresource)
+                {
+                    if (use.layoutSet[subresource] != 0)
+                    {
+                        staged.layoutTouched[subresource] = 1;
+                        staged.layouts[subresource] = use.layoutCurrent[subresource];
+                    }
+                }
+            }
+        }
+
         void resolve(const LegacyTextureStateRecording& recording,
                      D3D12_RESOURCE_STATES queueStates,
                      std::vector<D3D12_RESOURCE_BARRIER>& barriers)
@@ -513,7 +555,11 @@ namespace rachis::d3d12
             {
                 auto& staged = stage(use.tracker);
                 const std::scoped_lock lock(use.tracker->mutex());
-                use.tracker->reserveLocked();
+                const bool trackStates = use.tracker->tracksLegacyResourceStates();
+                if (trackStates)
+                {
+                    use.tracker->reserveLocked();
+                }
                 use.tracker->reserveLayoutsLocked();
                 const auto first = barriers.size();
                 for (std::uint32_t subresource = 0; subresource < use.tracker->subresourceCount(); ++subresource)
@@ -522,6 +568,10 @@ namespace rachis::d3d12
                     {
                         staged.layoutTouched[subresource] = 1;
                         staged.layouts[subresource] = use.layoutCurrent[subresource];
+                    }
+                    if (!trackStates)
+                    {
+                        continue;
                     }
                     if (use.uses[subresource] == LegacySubresourceUse::discarded)
                     {
@@ -550,7 +600,10 @@ namespace rachis::d3d12
                         staged.states[subresource] = use.current[subresource];
                     }
                 }
-                collapseWholeResourceTransition(barriers, first, use.tracker->subresourceCount());
+                if (trackStates)
+                {
+                    collapseWholeResourceTransition(barriers, first, use.tracker->subresourceCount());
+                }
             }
         }
 
@@ -559,9 +612,10 @@ namespace rachis::d3d12
             for (const auto& staged : staged_)
             {
                 const std::scoped_lock lock(staged.tracker->mutex());
+                const bool trackStates = staged.tracker->tracksLegacyResourceStates();
                 for (std::uint32_t subresource = 0; subresource < staged.tracker->subresourceCount(); ++subresource)
                 {
-                    if (staged.touched[subresource] != 0)
+                    if (trackStates && staged.touched[subresource] != 0)
                     {
                         staged.tracker->setStateLocked(subresource, staged.states[subresource]);
                     }
@@ -587,10 +641,12 @@ namespace rachis::d3d12
         {
             const auto index = indices_.findOrAppend(staged_, tracker.get(), [&] {
                 const auto count = tracker->subresourceCount();
+                const bool trackStates = tracker->tracksLegacyResourceStates();
                 return StagedStates{
                     .tracker = tracker,
-                    .touched = std::vector<std::uint8_t>(count, 0),
-                    .states = std::vector<D3D12_RESOURCE_STATES>(count, D3D12_RESOURCE_STATE_COMMON),
+                    .touched = trackStates ? std::vector<std::uint8_t>(count, 0) : std::vector<std::uint8_t>{},
+                    .states = trackStates ? std::vector<D3D12_RESOURCE_STATES>(count, D3D12_RESOURCE_STATE_COMMON)
+                                          : std::vector<D3D12_RESOURCE_STATES>{},
                     .layoutTouched = std::vector<std::uint8_t>(count, 0),
                     .layouts = std::vector<TextureLayout>(count, TextureLayout::undefined),
                 };

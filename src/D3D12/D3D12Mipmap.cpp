@@ -712,7 +712,9 @@ namespace rachis::d3d12
         [[nodiscard]] Status createRootSignature(ID3D12Device& nativeDevice);
         [[nodiscard]] Status createPipelineStates(ID3D12Device& nativeDevice);
         [[nodiscard]] bool initialized() const;
-        void bindPipeline(ID3D12GraphicsCommandList& commandList,
+        void bindPipeline(QueueManager& queues,
+                          detail::BackendCommandBuffer& commandBuffer,
+                          ID3D12GraphicsCommandList& commandList,
                           const NativeDescriptorHeaps& heaps,
                           TextureDimension dimension,
                           bool encodeSrgb) const;
@@ -807,13 +809,14 @@ namespace rachis::d3d12
                std::ranges::none_of(pipelineStates, [](const auto& pipeline) { return pipeline == nullptr; });
     }
 
-    void MipmapGenerator::Impl::bindPipeline(ID3D12GraphicsCommandList& commandList,
+    void MipmapGenerator::Impl::bindPipeline(QueueManager& queues,
+                                             detail::BackendCommandBuffer& commandBuffer,
+                                             ID3D12GraphicsCommandList& commandList,
                                              const NativeDescriptorHeaps& heaps,
                                              TextureDimension dimension,
                                              bool encodeSrgb) const
     {
-        ID3D12DescriptorHeap* const nativeHeaps[]{heaps.resources, heaps.samplers};
-        commandList.SetDescriptorHeaps(static_cast<UINT>(std::size(nativeHeaps)), nativeHeaps);
+        queues.bindDescriptorHeaps(commandBuffer, heaps.resources, heaps.samplers);
         commandList.SetComputeRootSignature(rootSignature.Get());
         commandList.SetPipelineState(pipelineStates[dimensionIndex(dimension)].Get());
         commandList.SetComputeRoot32BitConstant(1, encodeSrgb ? 1U : 0U, 0);
@@ -879,7 +882,8 @@ namespace rachis::d3d12
 
         commandBuffer.computeState() = {};
         commandBuffer.rayTracingState() = {};
-        impl_->bindPipeline(**commandList, bindings.nativeDescriptorHeaps(), desc.dimension, plan->formats.encodeSrgb);
+        impl_->bindPipeline(
+            queues, commandBuffer, **commandList, bindings.nativeDescriptorHeaps(), desc.dimension, plan->formats.encodeSrgb);
 
         for (std::uint32_t mipOffset = 1; mipOffset < chain.mipLevelCount; ++mipOffset)
         {
