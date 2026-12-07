@@ -2940,3 +2940,124 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
     CHECK(diagnostics.errors == 0);
     CHECK(diagnostics.corruptions == 0);
 }
+
+TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across sequential transitions",
+          "[size:medium][rhi][d3d12][barrier][legacy][warp]")
+{
+    const ForceLegacyBarriers forceLegacy(true);
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .backend = rachis::Backend::d3d12,
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::standard,
+        .enableDred = true,
+        .diagnosticCallback = &printDiagnostic,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+    CHECK_FALSE(rachis::test::requireCapabilities(device).enhancedBarriers);
+
+    auto upload = device.createBuffer({
+        .size = bufferSize,
+        .usage = rachis::BufferUsage::copySource,
+        .memoryType = rachis::MemoryType::upload,
+    });
+    auto buffer = device.createBuffer({
+        .size = bufferSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::indirect | rachis::BufferUsage::copySource |
+                 rachis::BufferUsage::copyDestination,
+    });
+    auto readback = device.createBuffer({
+        .size = bufferSize,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+    });
+    REQUIRE(upload.has_value());
+    REQUIRE(buffer.has_value());
+    REQUIRE(readback.has_value());
+
+    {
+        auto mapped = device.mapBuffer(*upload);
+        REQUIRE(mapped.has_value());
+        for (std::uint32_t index = 0; index < bufferSize; ++index)
+        {
+            mapped->data[index] = bufferValue(1, index);
+        }
+        REQUIRE(device.unmapBuffer(*upload).has_value());
+    }
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+    REQUIRE(command.has_value());
+    // 1. Transition COMMON -> COPY_DEST and copy initial data.
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *buffer,
+                                   .stagesBefore = rachis::PipelineStage::all,
+                                   .stagesAfter = rachis::PipelineStage::copy,
+                                   .accessBefore = rachis::Access::common,
+                                   .accessAfter = rachis::Access::copyDestination,
+                               })
+                .has_value());
+    REQUIRE(device.copyBuffer(*command, {.source = *upload, .destination = *buffer, .size = bufferSize}).has_value());
+    // 2. Second barrier in the same command list passes accessBefore = Access::common; tracked state (COPY_DEST)
+    // must be used instead of COMMON so D3D12 does not report BEFORE_AFTER_MISMATCH.
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *buffer,
+                                   .stagesBefore = rachis::PipelineStage::all,
+                                   .stagesAfter = rachis::PipelineStage::computeShader,
+                                   .accessBefore = rachis::Access::common,
+                                   .accessAfter = rachis::Access::unorderedAccess,
+                               })
+                .has_value());
+    // 3. Repeated UAV access with accessBefore = Access::none emits a UAV barrier rather than COMMON -> UAV.
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *buffer,
+                                   .stagesBefore = rachis::PipelineStage::none,
+                                   .stagesAfter = rachis::PipelineStage::computeShader,
+                                   .accessBefore = rachis::Access::none,
+                                   .accessAfter = rachis::Access::unorderedAccess,
+                               })
+                .has_value());
+    // 4. Transition into INDIRECT_ARGUMENT (which legacy D3D12 widens to INDIRECT_ARGUMENT | COPY_SOURCE),
+    // then transition out declaring only copySource -> common.
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *buffer,
+                                   .stagesBefore = rachis::PipelineStage::computeShader,
+                                   .stagesAfter = rachis::PipelineStage::indirect,
+                                   .accessBefore = rachis::Access::unorderedAccess,
+                                   .accessAfter = rachis::Access::indirectArgument,
+                               })
+                .has_value());
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *buffer,
+                                   .stagesBefore = rachis::PipelineStage::copy,
+                                   .stagesAfter = rachis::PipelineStage::all,
+                                   .accessBefore = rachis::Access::copySource,
+                                   .accessAfter = rachis::Access::common,
+                               })
+                .has_value());
+    // 5. After returning to COMMON, implicit promotion to COPY_SOURCE works and copies out cleanly.
+    REQUIRE(device.copyBuffer(*command, {.source = *buffer, .destination = *readback, .size = bufferSize}).has_value());
+
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted.has_value());
+    REQUIRE(device.wait(*submitted).has_value());
+    verifyBuffer(device, *readback, 1);
+
+    REQUIRE(device.destroyBuffer(*readback).has_value());
+    REQUIRE(device.destroyBuffer(*buffer).has_value());
+    REQUIRE(device.destroyBuffer(*upload).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.warnings == 0);
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}

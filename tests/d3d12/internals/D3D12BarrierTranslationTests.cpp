@@ -636,3 +636,54 @@ TEST_CASE("D3D12 enhanced barriers translate vertexInput according to index vs v
         }
     }
 }
+
+TEST_CASE("D3D12 legacy buffer barrier planner uses tracked non-common intra-command-list state",
+          "[size:small][rhi][d3d12][barrier]")
+{
+    const auto first =
+        planLegacyBufferBarrier(MemoryType::deviceLocal, std::nullopt, Access::common, Access::copyDestination, QueueType::graphics);
+    REQUIRE(first.kind == LegacyBufferBarrierKind::transition);
+    CHECK(first.stateBefore == LegacyResourceState::common);
+    CHECK(first.stateAfter == LegacyResourceState::copyDest);
+
+    const auto secondFromCommon = planLegacyBufferBarrier(
+        MemoryType::deviceLocal, first.stateAfter, Access::common, Access::unorderedAccess, QueueType::graphics);
+    REQUIRE(secondFromCommon.kind == LegacyBufferBarrierKind::transition);
+    CHECK(secondFromCommon.stateBefore == LegacyResourceState::copyDest);
+    CHECK(secondFromCommon.stateAfter == LegacyResourceState::unorderedAccess);
+
+    const auto repeatedUavFromNone = planLegacyBufferBarrier(MemoryType::deviceLocal,
+                                                             secondFromCommon.stateAfter,
+                                                             Access::none,
+                                                             Access::unorderedAccess,
+                                                             QueueType::graphics);
+    REQUIRE(repeatedUavFromNone.kind == LegacyBufferBarrierKind::uav);
+    CHECK(repeatedUavFromNone.stateBefore == LegacyResourceState::unorderedAccess);
+    CHECK(repeatedUavFromNone.stateAfter == LegacyResourceState::unorderedAccess);
+
+    const auto toIndirect = planLegacyBufferBarrier(MemoryType::deviceLocal,
+                                                    repeatedUavFromNone.stateAfter,
+                                                    Access::unorderedAccess,
+                                                    Access::indirectArgument,
+                                                    QueueType::graphics);
+    REQUIRE(toIndirect.kind == LegacyBufferBarrierKind::transition);
+    CHECK(toIndirect.stateAfter == (LegacyResourceState::indirectArgument | LegacyResourceState::copySource));
+
+    // Subsequent transition declaring only copySource uses the exact tracked INDIRECT_ARGUMENT | COPY_SOURCE state.
+    const auto fromIndirectCopyRead = planLegacyBufferBarrier(
+        MemoryType::deviceLocal, toIndirect.stateAfter, Access::copySource, Access::common, QueueType::graphics);
+    REQUIRE(fromIndirectCopyRead.kind == LegacyBufferBarrierKind::transition);
+    CHECK(fromIndirectCopyRead.stateBefore ==
+          (LegacyResourceState::indirectArgument | LegacyResourceState::copySource));
+    CHECK(fromIndirectCopyRead.stateAfter == LegacyResourceState::common);
+
+    // Once transitioned back to COMMON, implicit promotion before the next explicit barrier works again.
+    const auto afterImplicitPromotion = planLegacyBufferBarrier(MemoryType::deviceLocal,
+                                                                fromIndirectCopyRead.stateAfter,
+                                                                Access::copyDestination,
+                                                                Access::copySource,
+                                                                QueueType::graphics);
+    REQUIRE(afterImplicitPromotion.kind == LegacyBufferBarrierKind::transition);
+    CHECK(afterImplicitPromotion.stateBefore == LegacyResourceState::copyDest);
+    CHECK(afterImplicitPromotion.stateAfter == LegacyResourceState::copySource);
+}

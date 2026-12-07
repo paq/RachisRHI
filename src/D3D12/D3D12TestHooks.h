@@ -31,8 +31,10 @@ namespace rachis::d3d12::test
     {
         bool debugLayerEnabled = false;
         bool gpuValidationEnabled = false;
+        bool dredForcedOn = false;
         std::uint64_t devicesWithoutDebugLayer = 0;
         std::uint64_t devicesWithoutGpuValidation = 0;
+        std::uint64_t activeDredDevices = 0;
     };
 
     [[nodiscard]] DebugLayerProcessSnapshot debugLayerProcessSnapshot() noexcept;
@@ -44,6 +46,12 @@ namespace rachis::d3d12::test
     [[nodiscard]] inline std::atomic<NativeDeviceCreationObserver>& nativeDeviceCreationObserver() noexcept
     {
         static std::atomic<NativeDeviceCreationObserver> s_value = nullptr;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& nativeFullDeviceCreationCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
         return s_value;
     }
 

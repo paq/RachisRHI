@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <type_traits>
 
 namespace rachis::d3d12
@@ -621,16 +622,21 @@ namespace rachis::d3d12
         LegacyResourceState stateAfter = LegacyResourceState::common;
     };
 
-    [[nodiscard]] constexpr LegacyBufferBarrierPlan planLegacyBufferBarrier(MemoryType memoryType,
-                                                                            Access accessBefore,
-                                                                            Access accessAfter,
-                                                                            QueueType queueType) noexcept
+    [[nodiscard]] constexpr LegacyBufferBarrierPlan planLegacyBufferBarrier(
+        MemoryType memoryType,
+        std::optional<LegacyResourceState> trackedState,
+        Access accessBefore,
+        Access accessAfter,
+        QueueType queueType) noexcept
     {
         if (memoryType != MemoryType::deviceLocal)
         {
             return {};
         }
-        const auto before = translateLegacyBufferState(accessBefore, queueType);
+        const auto explicitBefore = translateLegacyBufferState(accessBefore, queueType);
+        const auto before = (trackedState.has_value() && *trackedState != LegacyResourceState::common)
+                                ? *trackedState
+                                : explicitBefore;
         const auto after = translateLegacyBufferState(accessAfter, queueType);
         if (before == after && hasAny(accessAfter, Access::unorderedAccess))
         {
@@ -648,7 +654,19 @@ namespace rachis::d3d12
                 .stateAfter = after,
             };
         }
-        return {};
+        return LegacyBufferBarrierPlan{
+            .kind = LegacyBufferBarrierKind::none,
+            .stateBefore = before,
+            .stateAfter = after,
+        };
+    }
+
+    [[nodiscard]] constexpr LegacyBufferBarrierPlan planLegacyBufferBarrier(MemoryType memoryType,
+                                                                            Access accessBefore,
+                                                                            Access accessAfter,
+                                                                            QueueType queueType) noexcept
+    {
+        return planLegacyBufferBarrier(memoryType, std::nullopt, accessBefore, accessAfter, queueType);
     }
 
     enum class EnhancedBarrierSync : std::uint32_t

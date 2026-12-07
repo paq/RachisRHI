@@ -351,15 +351,56 @@ namespace rachis::d3d12
             return uses_.empty();
         }
 
+        [[nodiscard]] std::optional<LegacyResourceState> findBufferState(const ID3D12Resource* resource) const noexcept
+        {
+            const auto position =
+                std::ranges::lower_bound(bufferStates_, resource, std::ranges::less{}, &BufferStateEntry::resource);
+            if (position != bufferStates_.end() && position->resource == resource)
+            {
+                return position->state;
+            }
+            return std::nullopt;
+        }
+
+        [[nodiscard]] std::size_t bufferStateCount() const noexcept
+        {
+            return bufferStates_.size();
+        }
+
+        void reserveBufferStates(std::size_t count)
+        {
+            bufferStates_.reserve(count);
+        }
+
+        void setBufferState(const ID3D12Resource* resource, LegacyResourceState state) noexcept
+        {
+            const auto position =
+                std::ranges::lower_bound(bufferStates_, resource, std::ranges::less{}, &BufferStateEntry::resource);
+            if (position != bufferStates_.end() && position->resource == resource)
+            {
+                position->state = state;
+                return;
+            }
+            bufferStates_.insert(position, BufferStateEntry{.resource = resource, .state = state});
+        }
+
         void clear() noexcept
         {
             uses_.clear();
             indices_.clear();
+            bufferStates_.clear();
         }
 
     private:
+        struct BufferStateEntry final
+        {
+            const ID3D12Resource* resource = nullptr;
+            LegacyResourceState state = LegacyResourceState::common;
+        };
+
         std::vector<LegacyTextureStateUse> uses_;
         LegacyTextureStateIndex indices_;
+        std::vector<BufferStateEntry> bufferStates_;
     };
 
     [[nodiscard]] constexpr std::string_view textureLayoutName(TextureLayout layout) noexcept

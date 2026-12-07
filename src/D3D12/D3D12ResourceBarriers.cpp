@@ -1202,11 +1202,14 @@ namespace rachis::d3d12
             };
         }
 
-        void appendLegacyBufferBarrier(LegacyBarrierList& barriers,
-                                       const PreparedBufferBarrier& prepared,
-                                       QueueType queueType)
+        [[nodiscard]] LegacyBufferBarrierPlan appendLegacyBufferBarrier(
+            LegacyBarrierList& barriers,
+            const PreparedBufferBarrier& prepared,
+            std::optional<LegacyResourceState> trackedState,
+            QueueType queueType)
         {
             const auto plan = planLegacyBufferBarrier(prepared.resource->desc.memoryType,
+                                                      trackedState,
                                                       prepared.barrier.accessBefore,
                                                       prepared.barrier.accessAfter,
                                                       queueType);
@@ -1220,6 +1223,7 @@ namespace rachis::d3d12
                                                            toNativeResourceStates(plan.stateBefore),
                                                            toNativeResourceStates(plan.stateAfter)));
             }
+            return plan;
         }
 
         inline constexpr std::size_t untrackedLegacyTexture = std::numeric_limits<std::size_t>::max();
@@ -1328,6 +1332,7 @@ namespace rachis::d3d12
         {
             LegacyBarrierList barriers;
             SmallVector<LegacyAttachmentInitialization, 1> attachmentInitializations;
+            SmallVector<LegacyResourceState, 2> bufferStates;
             SmallVector<LegacyStateChange, 2> textureChanges;
         };
 
@@ -1386,14 +1391,18 @@ namespace rachis::d3d12
             LegacyBarrierBatch native;
             native.barriers.reserve(prepared.global.size() + prepared.buffers.size() + prepared.textures.size() +
                                     prepared.samplerFeedbackMaps.size());
+            native.bufferStates.reserve(prepared.buffers.size());
             native.textureChanges.reserve(prepared.textures.size());
+            recording.reserveBufferStates(recording.bufferStateCount() + prepared.buffers.size());
             for (std::size_t index = 0; index < prepared.global.size(); ++index)
             {
                 native.barriers.push_back(unorderedAccessBarrier(nullptr));
             }
             for (const auto& item : prepared.buffers)
             {
-                appendLegacyBufferBarrier(native.barriers, item, queueType);
+                const auto trackedState = recording.findBufferState(item.resource->resource.Get());
+                const auto plan = appendLegacyBufferBarrier(native.barriers, item, trackedState, queueType);
+                native.bufferStates.push_back(plan.stateAfter);
             }
             for (std::size_t index = 0; index < prepared.textures.size(); ++index)
             {
@@ -1437,6 +1446,20 @@ namespace rachis::d3d12
             if (!barriers.empty())
             {
                 commandList.ResourceBarrier(static_cast<std::uint32_t>(barriers.size()), barriers.data());
+            }
+        }
+
+        void trackLegacyBufferChanges(LegacyTextureStateRecording& recording,
+                                      const PreparedResourceBarrierBatch& prepared,
+                                      std::span<const LegacyResourceState> states) noexcept
+        {
+            for (std::size_t index = 0; index < states.size(); ++index)
+            {
+                const auto& buffer = *prepared.buffers[index].resource;
+                if (buffer.desc.memoryType == MemoryType::deviceLocal)
+                {
+                    recording.setBufferState(buffer.resource.Get(), states[index]);
+                }
             }
         }
 
@@ -1507,6 +1530,7 @@ namespace rachis::d3d12
                 discardTextureRange(commandList, *item.resource->resource.Get(), *item.resource, item.range);
                 recordLegacyBarriers(commandList, initialization.after);
             }
+            trackLegacyBufferChanges(**recording, prepared, native.bufferStates);
             trackLegacyTextureChanges(**recording, prepared, native.textureChanges);
             test::noteResourceCommandRecorded();
             return {};

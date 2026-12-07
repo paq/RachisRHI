@@ -99,6 +99,13 @@ namespace rachis::d3d12
         return enableDred ? DredEnablementPolicy::forcedOn : DredEnablementPolicy::systemControlled;
     }
 
+    [[nodiscard]] constexpr DredEnablementPolicy selectProcessDredEnablementPolicy(
+        bool enableDred, std::uint64_t activeDredDevices) noexcept
+    {
+        return (enableDred || activeDredDevices != 0) ? DredEnablementPolicy::forcedOn
+                                                      : DredEnablementPolicy::systemControlled;
+    }
+
     template<typename T>
     class BoundedFifoQueue final
     {
