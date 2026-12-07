@@ -3066,12 +3066,11 @@ namespace rachis::d3d12
                                          ? entry.retainedResources.size() - recentDeduplicationWindow
                                          : 0U;
             const bool alreadyRetained =
-                retainOwner &&
-                std::any_of(entry.retainedResources.begin() + static_cast<std::ptrdiff_t>(windowStart),
-                            entry.retainedResources.end(),
-                            [raw = resource.get()](const std::shared_ptr<void>& existing) {
-                                return existing.get() == raw;
-                            });
+                retainOwner && std::any_of(entry.retainedResources.begin() + static_cast<std::ptrdiff_t>(windowStart),
+                                           entry.retainedResources.end(),
+                                           [raw = resource.get()](const std::shared_ptr<void>& existing) {
+                                               return existing.get() == raw;
+                                           });
             if (retainOwner && !alreadyRetained)
             {
                 detail::reserveAdditional(entry.retainedResources, 1U);
@@ -3591,8 +3590,7 @@ namespace rachis::d3d12
         }
 
         const bool canMapOnComputeQueue =
-            queueType == QueueType::compute &&
-            std::ranges::none_of(mappings, &SparseTileUpdate::requiresGraphicsQueue);
+            queueType == QueueType::compute && std::ranges::none_of(mappings, &SparseTileUpdate::requiresGraphicsQueue);
         auto& mappingState = impl_->queue(canMapOnComputeQueue ? QueueType::compute : QueueType::graphics);
         auto& publicationState = impl_->queue(queueType);
         if (&publicationState == &mappingState)

@@ -1206,8 +1206,7 @@ namespace rachis::d3d12
             InfoQueueFilterRegistration& operator=(const InfoQueueFilterRegistration&) = delete;
 
             InfoQueueFilterRegistration(InfoQueueFilterRegistration&& other) noexcept
-                : state_(std::exchange(other.state_, nullptr)),
-                  queue_(std::move(other.queue_))
+                : state_(std::exchange(other.state_, nullptr)), queue_(std::move(other.queue_))
             {
             }
 
@@ -1226,7 +1225,8 @@ namespace rachis::d3d12
                                                                              const ComPtr<ID3D12InfoQueue1>& queue)
             {
                 const std::scoped_lock lock(state.mutex);
-                auto existing = std::ranges::find(state.activeInfoQueueFilters, queue.Get(), &ActiveInfoQueueFilter::queue);
+                auto existing =
+                    std::ranges::find(state.activeInfoQueueFilters, queue.Get(), &ActiveInfoQueueFilter::queue);
                 if (existing != state.activeInfoQueueFilters.end())
                 {
                     ++existing->liveDevices;
@@ -1364,8 +1364,8 @@ namespace rachis::d3d12
                     return std::nullopt;
                 }
                 bool isIntegrated = false;
-                if (FAILED(adapter->GetProperty(
-                        DXCoreAdapterProperty::IsIntegrated, sizeof(isIntegrated), &isIntegrated)))
+                if (FAILED(
+                        adapter->GetProperty(DXCoreAdapterProperty::IsIntegrated, sizeof(isIntegrated), &isIntegrated)))
                 {
                     return std::nullopt;
                 }
@@ -3435,7 +3435,8 @@ namespace rachis::d3d12
             }
         }
 
-        const auto classifyByMatchingPciId = [&pending](UINT vendorId, UINT deviceId) noexcept -> std::optional<AdapterType> {
+        const auto classifyByMatchingPciId = [&pending](UINT vendorId,
+                                                        UINT deviceId) noexcept -> std::optional<AdapterType> {
             if (vendorId == 0 || deviceId == 0)
             {
                 return std::nullopt;

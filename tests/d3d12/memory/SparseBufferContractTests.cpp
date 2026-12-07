@@ -749,8 +749,8 @@ TEST_CASE("D3D12 coalesces contiguous sparse tile updates and skips sparseMappin
 
     auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
     REQUIRE(command.has_value());
-    REQUIRE(device.copyBuffer(*command, {.source = *nonSparseSrc, .destination = *nonSparseDst, .size = 256})
-                .has_value());
+    REQUIRE(
+        device.copyBuffer(*command, {.source = *nonSparseSrc, .destination = *nonSparseDst, .size = 256}).has_value());
     REQUIRE(device
                 .bufferBarrier(*command,
                                {

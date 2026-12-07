@@ -1336,8 +1336,7 @@ TEST_CASE("D3D12 idle binding-set resource updates mutate in place without O(N) 
     REQUIRE(device.updateBindingSet(*set, warmupWrite).has_value());
 
     const auto statsBefore = device.bindingUpdateStatistics();
-    const auto inPlaceBefore =
-        rachis::d3d12::test::idleBindingSetInPlaceUpdateCount().load(std::memory_order_relaxed);
+    const auto inPlaceBefore = rachis::d3d12::test::idleBindingSetInPlaceUpdateCount().load(std::memory_order_relaxed);
     constexpr std::uint32_t iterations = 32;
     rachis::test::ThreadHeapAllocationCounter counter;
     const auto allocations = counter.count([&] {

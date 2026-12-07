@@ -540,7 +540,8 @@ TEST_CASE("D3D12 enhanced barriers translate vertexInput according to index vs v
     CHECK_FALSE(validResourceBarrierScope(PipelineStage::vertexShader, Access::indexBuffer, QueueType::graphics));
     CHECK_FALSE(validResourceBarrierScope(PipelineStage::pixelShader, Access::vertexBuffer, QueueType::graphics));
 
-    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::vertexBuffer) == EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::vertexBuffer) ==
+          EnhancedBarrierSync::vertexShading);
     CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::vertexBuffer) ==
           EnhancedBarrierSync::vertexShading);
     CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer) == EnhancedBarrierSync::indexInput);
@@ -640,8 +641,8 @@ TEST_CASE("D3D12 enhanced barriers translate vertexInput according to index vs v
 TEST_CASE("D3D12 legacy buffer barrier planner uses tracked non-common intra-command-list state",
           "[size:small][rhi][d3d12][barrier]")
 {
-    const auto first =
-        planLegacyBufferBarrier(MemoryType::deviceLocal, std::nullopt, Access::common, Access::copyDestination, QueueType::graphics);
+    const auto first = planLegacyBufferBarrier(
+        MemoryType::deviceLocal, std::nullopt, Access::common, Access::copyDestination, QueueType::graphics);
     REQUIRE(first.kind == LegacyBufferBarrierKind::transition);
     CHECK(first.stateBefore == LegacyResourceState::common);
     CHECK(first.stateAfter == LegacyResourceState::copyDest);

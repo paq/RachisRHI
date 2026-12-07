@@ -882,8 +882,12 @@ namespace rachis::d3d12
 
         commandBuffer.computeState() = {};
         commandBuffer.rayTracingState() = {};
-        impl_->bindPipeline(
-            queues, commandBuffer, **commandList, bindings.nativeDescriptorHeaps(), desc.dimension, plan->formats.encodeSrgb);
+        impl_->bindPipeline(queues,
+                            commandBuffer,
+                            **commandList,
+                            bindings.nativeDescriptorHeaps(),
+                            desc.dimension,
+                            plan->formats.encodeSrgb);
 
         for (std::uint32_t mipOffset = 1; mipOffset < chain.mipLevelCount; ++mipOffset)
         {

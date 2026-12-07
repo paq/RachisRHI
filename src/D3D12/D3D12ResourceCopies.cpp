@@ -1870,13 +1870,15 @@ namespace rachis::d3d12
             if (resolvePipeline.enhancedBarriers)
             {
                 beginDepthResolveDrawWithEnhancedBarriers(*draw.enhancedCommandList, prepared);
-                drawFullScreenDepthResolve(queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
+                drawFullScreenDepthResolve(
+                    queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
                 endDepthResolveDrawWithEnhancedBarriers(*draw.enhancedCommandList, prepared);
             }
             else
             {
                 beginDepthResolveDrawWithLegacyBarriers(commandList, prepared);
-                drawFullScreenDepthResolve(queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
+                drawFullScreenDepthResolve(
+                    queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
                 endDepthResolveDrawWithLegacyBarriers(commandList, prepared);
             }
             draw.pipelineContinuation.restore(commandList);
@@ -2203,7 +2205,8 @@ namespace rachis::d3d12
         {
             return retained;
         }
-        recordDepthResolveBetweenBarriers(queues, commandBuffer, **commandList, bindings, resolvePipeline, *prepared, *draw);
+        recordDepthResolveBetweenBarriers(
+            queues, commandBuffer, **commandList, bindings, resolvePipeline, *prepared, *draw);
         return {};
     }
 

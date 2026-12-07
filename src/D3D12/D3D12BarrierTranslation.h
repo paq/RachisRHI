@@ -634,9 +634,8 @@ namespace rachis::d3d12
             return {};
         }
         const auto explicitBefore = translateLegacyBufferState(accessBefore, queueType);
-        const auto before = (trackedState.has_value() && *trackedState != LegacyResourceState::common)
-                                ? *trackedState
-                                : explicitBefore;
+        const auto before =
+            (trackedState.has_value() && *trackedState != LegacyResourceState::common) ? *trackedState : explicitBefore;
         const auto after = translateLegacyBufferState(accessAfter, queueType);
         if (before == after && hasAny(accessAfter, Access::unorderedAccess))
         {

@@ -553,8 +553,9 @@ TEST_CASE("indirect draws validate ranges, execute padded multi-draw counts, and
     REQUIRE(device.destroyShaderModule(*vertexShader).has_value());
 }
 
-TEST_CASE("D3D12 hot-path graphics recording deduplicates descriptor heaps, stream-output clears, and vertex retentions",
-          "[size:medium][rhi][rendering][command-pool][warp]")
+TEST_CASE(
+    "D3D12 hot-path graphics recording deduplicates descriptor heaps, stream-output clears, and vertex retentions",
+    "[size:medium][rhi][rendering][command-pool][warp]")
 {
     if (!rachis::test::ThreadHeapAllocationCounter::available())
     {

@@ -123,15 +123,14 @@ namespace rachis::d3d12
     namespace pipeline_detail
     {
 
-        Result<PreparedBindingSetBatch> prepareBindingSetBatch(
-            QueueManager& queues,
-            detail::BackendCommandBuffer& commandBuffer,
-            BindingManager& bindings,
-            ResourceManager& resources,
-            std::span<const NativePipelineLayoutSlot> slots,
-            std::uint32_t firstSet,
-            std::span<const BindingSetHandle> bindingSets,
-            std::span<const std::uint32_t> dynamicOffsets)
+        Result<PreparedBindingSetBatch> prepareBindingSetBatch(QueueManager& queues,
+                                                               detail::BackendCommandBuffer& commandBuffer,
+                                                               BindingManager& bindings,
+                                                               ResourceManager& resources,
+                                                               std::span<const NativePipelineLayoutSlot> slots,
+                                                               std::uint32_t firstSet,
+                                                               std::span<const BindingSetHandle> bindingSets,
+                                                               std::span<const std::uint32_t> dynamicOffsets)
         {
             auto validRange = validateBindingSetBatchRange(slots, firstSet, bindingSets, dynamicOffsets);
             if (!validRange)

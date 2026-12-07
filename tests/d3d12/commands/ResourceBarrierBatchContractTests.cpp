@@ -2566,51 +2566,51 @@ TEST_CASE("D3D12 vertex-buffer barriers with vertexInput and vertexShader submit
                                        .accessAfter = rachis::Access::copyDestination,
                                    })
                     .has_value());
-        REQUIRE(device.copyBuffer(*command, {.source = *upload, .destination = *vertices, .size = bufferSize})
+        REQUIRE(
+            device.copyBuffer(*command, {.source = *upload, .destination = *vertices, .size = bufferSize}).has_value());
+        REQUIRE(device
+                    .bufferBarrier(
+                        *command,
+                        {
+                            .buffer = *vertices,
+                            .stagesBefore = rachis::PipelineStage::copy,
+                            .stagesAfter = rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                            .accessBefore = rachis::Access::copyDestination,
+                            .accessAfter = rachis::Access::vertexBuffer,
+                        })
                     .has_value());
         REQUIRE(device
-                    .bufferBarrier(*command,
-                                   {
-                                       .buffer = *vertices,
-                                       .stagesBefore = rachis::PipelineStage::copy,
-                                       .stagesAfter =
-                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
-                                       .accessBefore = rachis::Access::copyDestination,
-                                       .accessAfter = rachis::Access::vertexBuffer,
-                                   })
+                    .bufferBarrier(
+                        *command,
+                        {
+                            .buffer = *vertices,
+                            .stagesBefore = rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                            .stagesAfter = rachis::PipelineStage::vertexInput,
+                            .accessBefore = rachis::Access::vertexBuffer,
+                            .accessAfter = rachis::Access::vertexBuffer,
+                        })
                     .has_value());
         REQUIRE(device
-                    .bufferBarrier(*command,
-                                   {
-                                       .buffer = *vertices,
-                                       .stagesBefore =
-                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
-                                       .stagesAfter = rachis::PipelineStage::vertexInput,
-                                       .accessBefore = rachis::Access::vertexBuffer,
-                                       .accessAfter = rachis::Access::vertexBuffer,
-                                   })
+                    .bufferBarrier(
+                        *command,
+                        {
+                            .buffer = *vertices,
+                            .stagesBefore = rachis::PipelineStage::vertexInput,
+                            .stagesAfter = rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                            .accessBefore = rachis::Access::vertexBuffer,
+                            .accessAfter = rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
+                        })
                     .has_value());
         REQUIRE(device
-                    .bufferBarrier(*command,
-                                   {
-                                       .buffer = *vertices,
-                                       .stagesBefore = rachis::PipelineStage::vertexInput,
-                                       .stagesAfter =
-                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
-                                       .accessBefore = rachis::Access::vertexBuffer,
-                                       .accessAfter = rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
-                                   })
-                    .has_value());
-        REQUIRE(device
-                    .bufferBarrier(*command,
-                                   {
-                                       .buffer = *vertices,
-                                       .stagesBefore =
-                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
-                                       .stagesAfter = rachis::PipelineStage::copy,
-                                       .accessBefore = rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
-                                       .accessAfter = rachis::Access::copySource,
-                                   })
+                    .bufferBarrier(
+                        *command,
+                        {
+                            .buffer = *vertices,
+                            .stagesBefore = rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                            .stagesAfter = rachis::PipelineStage::copy,
+                            .accessBefore = rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
+                            .accessAfter = rachis::Access::copySource,
+                        })
                     .has_value());
         REQUIRE(device.copyBuffer(*command, {.source = *vertices, .destination = *readback, .size = bufferSize})
                     .has_value());
@@ -2648,11 +2648,10 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
     const auto& capabilities = rachis::test::requireCapabilities(device);
     REQUIRE(capabilities.enhancedBarriers);
 
-    rachis::BufferUsage bufferUsage = rachis::BufferUsage::vertex | rachis::BufferUsage::index |
-                                      rachis::BufferUsage::constant | rachis::BufferUsage::storage |
-                                      rachis::BufferUsage::indirect | rachis::BufferUsage::predicate |
-                                      rachis::BufferUsage::copySource | rachis::BufferUsage::copyDestination |
-                                      rachis::BufferUsage::streamOutput;
+    rachis::BufferUsage bufferUsage =
+        rachis::BufferUsage::vertex | rachis::BufferUsage::index | rachis::BufferUsage::constant |
+        rachis::BufferUsage::storage | rachis::BufferUsage::indirect | rachis::BufferUsage::predicate |
+        rachis::BufferUsage::copySource | rachis::BufferUsage::copyDestination | rachis::BufferUsage::streamOutput;
     if (capabilities.rayTracing)
     {
         bufferUsage = bufferUsage | rachis::BufferUsage::accelerationStructureBuildInput |
@@ -2794,8 +2793,7 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
             return false;
         }
         if (rachis::hasAny(stage,
-                           rachis::PipelineStage::accelerationStructureBuild |
-                               rachis::PipelineStage::rayTracingShader |
+                           rachis::PipelineStage::accelerationStructureBuild | rachis::PipelineStage::rayTracingShader |
                                rachis::PipelineStage::accelerationStructureCopy) &&
             !capabilities.rayTracing)
         {
@@ -2868,9 +2866,7 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
                 {
                     continue;
                 }
-                const auto targetTexture = texCase.vrs     ? *vrsTexture
-                                           : texCase.depth ? *depthTexture
-                                                           : *colorTexture;
+                const auto targetTexture = texCase.vrs ? *vrsTexture : texCase.depth ? *depthTexture : *colorTexture;
                 const auto subresources = rachis::TextureSubresourceRange{
                     .aspect = texCase.depth ? rachis::TextureAspect::depth : rachis::TextureAspect::color,
                 };

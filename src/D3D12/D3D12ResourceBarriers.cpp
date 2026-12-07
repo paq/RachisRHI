@@ -1203,11 +1203,10 @@ namespace rachis::d3d12
             };
         }
 
-        [[nodiscard]] LegacyBufferBarrierPlan appendLegacyBufferBarrier(
-            LegacyBarrierList& barriers,
-            const PreparedBufferBarrier& prepared,
-            std::optional<LegacyResourceState> trackedState,
-            QueueType queueType)
+        [[nodiscard]] LegacyBufferBarrierPlan appendLegacyBufferBarrier(LegacyBarrierList& barriers,
+                                                                        const PreparedBufferBarrier& prepared,
+                                                                        std::optional<LegacyResourceState> trackedState,
+                                                                        QueueType queueType)
         {
             const auto plan = planLegacyBufferBarrier(prepared.resource->desc.memoryType,
                                                       trackedState,

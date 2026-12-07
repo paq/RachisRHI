@@ -670,10 +670,9 @@ namespace rachis::d3d12
             case DescriptorRangeVolatility::staticSampler:
                 return D3D12_DESCRIPTOR_RANGE_FLAG_NONE;
             case DescriptorRangeVolatility::volatileDescriptors:
-                return type == BindingType::sampler
-                           ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
-                           : (D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE |
-                              D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+                return type == BindingType::sampler ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                                                    : (D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE |
+                                                       D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
             case DescriptorRangeVolatility::staticKeepingBufferBoundsChecks:
                 return D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS |
                        D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;

@@ -1979,9 +1979,9 @@ TEST_CASE("D3D12 descriptor range volatility marks partially-bound and variable-
           DescriptorRangeVolatility::volatileDescriptors);
     CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::variableDescriptorCount) ==
           DescriptorRangeVolatility::volatileDescriptors);
-    CHECK(selectDescriptorRangeVolatility(
-              rachis::BindingType::sampler,
-              rachis::BindingFlag::partiallyBound | rachis::BindingFlag::variableDescriptorCount) ==
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler,
+                                          rachis::BindingFlag::partiallyBound |
+                                              rachis::BindingFlag::variableDescriptorCount) ==
           DescriptorRangeVolatility::volatileDescriptors);
 }
 

@@ -1328,7 +1328,8 @@ namespace rachis::d3d12
             });
         }
 
-        [[nodiscard]] std::shared_ptr<ResidencyRecord> descriptorResidency(const ResourceDescriptorSource& source) noexcept
+        [[nodiscard]] std::shared_ptr<ResidencyRecord> descriptorResidency(
+            const ResourceDescriptorSource& source) noexcept
         {
             if (const auto* buffer = std::get_if<BufferDescriptorSource>(&source))
             {
@@ -1667,7 +1668,8 @@ namespace rachis::d3d12
             for (std::size_t index = 0; index < record.resourceSources.size(); ++index)
             {
                 const bool modified = preparation == nullptr || preparation->resources[index] != 0;
-                const bool allocateStaging = modified && (preparation == nullptr || !preparation->preMaterializedResources);
+                const bool allocateStaging =
+                    modified && (preparation == nullptr || !preparation->preMaterializedResources);
                 auto handle = resourceDescriptorHandle(device,
                                                        stagingHeap,
                                                        record.resourceSources[index],
@@ -2006,8 +2008,8 @@ namespace rachis::d3d12
                 staged.samplerIdentity = samplerTableIdentity(record);
             }
             indexDynamicBufferSources(record);
-            record.specialResourceCaptureCount = static_cast<std::uint32_t>(
-                std::ranges::count_if(record.resourceSources, needsSpecialResourceCapture));
+            record.specialResourceCaptureCount =
+                static_cast<std::uint32_t>(std::ranges::count_if(record.resourceSources, needsSpecialResourceCapture));
             record.hasSpecialResourceCaptures = record.specialResourceCaptureCount != 0;
             record.residencies = std::move(residencies);
             record.residencyRefCounts = std::move(residencyRefCounts);
@@ -2498,9 +2500,8 @@ namespace rachis::d3d12
 
             if (current.use_count() != 2 ||
                 current->resourceStagingDescriptors.size() != current->resourceSources.size() ||
-                (current->resources != nullptr &&
-                 (current->resources.use_count() != 1 ||
-                  current->resources->count() != current->resourceSources.size())))
+                (current->resources != nullptr && (current->resources.use_count() != 1 ||
+                                                   current->resources->count() != current->resourceSources.size())))
             {
                 return false;
             }
@@ -2551,7 +2552,8 @@ namespace rachis::d3d12
                 {
                     --current->specialResourceCaptureCount;
                 }
-                updateResidencyTableInPlace(*current, descriptorResidency(previousSource), descriptorResidency(item.source));
+                updateResidencyTableInPlace(
+                    *current, descriptorResidency(previousSource), descriptorResidency(item.source));
                 previousSource = std::move(item.source);
                 current->resourceStagingDescriptors[item.descriptorOffset] = std::move(item.staging);
                 if (current->resources != nullptr)
@@ -3055,19 +3057,14 @@ namespace rachis::d3d12
 
         const BindingSourceManagers sourceManagers{.resources = resources, .views = views, .samplers = samplers};
         const bool resourceOnlyFastPathCandidate =
-            !current->layout->hasSamplerFeedback &&
-            std::ranges::none_of(writes, [&](const BindingWrite& write) {
+            !current->layout->hasSamplerFeedback && std::ranges::none_of(writes, [&](const BindingWrite& write) {
                 const auto* entry = findEntry(*current->layout, write.binding);
                 return entry != nullptr && entry->entry.type == BindingType::sampler;
             });
         if (resourceOnlyFastPathCandidate)
         {
-            auto delta = prepareResourceWriteDelta(*impl_->device,
-                                                   impl_->resourceStagingHeap,
-                                                   sourceManagers,
-                                                   *current->layout,
-                                                   *current,
-                                                   writes);
+            auto delta = prepareResourceWriteDelta(
+                *impl_->device, impl_->resourceStagingHeap, sourceManagers, *current->layout, *current, writes);
             if (!delta)
             {
                 return std::unexpected(std::move(delta.error()));
