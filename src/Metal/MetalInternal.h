@@ -1306,6 +1306,7 @@ namespace rachis::metal
             footprint.bytesPerBlock = 4;
             break;
         case Format::d24UnormS8Uint:
+        case Format::d32FloatS8Uint:
             footprint.bytesPerBlock = aspect == TextureAspect::stencil ? 1 : 4;
             break;
         case Format::bc1RgbaUnorm:
@@ -1338,16 +1339,21 @@ namespace rachis::metal
         return footprint;
     }
 
+    [[nodiscard]] constexpr bool metalFormatHasStencil(Format format) noexcept
+    {
+        return format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;
+    }
+
     [[nodiscard]] constexpr bool metalAspectMatchesFormat(Format format, TextureAspect aspect) noexcept
     {
         switch (aspect)
         {
         case TextureAspect::depth:
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return format == Format::d32Float || metalFormatHasStencil(format);
         case TextureAspect::stencil:
-            return format == Format::d24UnormS8Uint;
+            return metalFormatHasStencil(format);
         case TextureAspect::color:
-            return format != Format::d32Float && format != Format::d24UnormS8Uint;
+            return format != Format::d32Float && !metalFormatHasStencil(format);
         }
         return false;
     }
@@ -1476,11 +1482,6 @@ namespace rachis::metal
         constexpr auto allowed = static_cast<std::uint32_t>(CommandPoolFlag::allowIndividualReset) |
                                  static_cast<std::uint32_t>(CommandPoolFlag::unretainedResources);
         return (static_cast<std::uint32_t>(flags) & ~allowed) == 0;
-    }
-
-    [[nodiscard]] constexpr bool metalFormatHasStencil(Format format) noexcept
-    {
-        return format == Format::d24UnormS8Uint;
     }
 
     [[nodiscard]] constexpr bool metalIsDynamicBuffer(BindingType type) noexcept

@@ -17,7 +17,7 @@
 namespace
 {
 
-    constexpr std::size_t formatCount = static_cast<std::size_t>(rachis::Format::bc6hRgbSfloat) + 1;
+    constexpr std::size_t formatCount = static_cast<std::size_t>(rachis::Format::d32FloatS8Uint) + 1;
 
     constexpr std::array tier1ReadWriteFormats{
         rachis::Format::r32Float,
@@ -226,6 +226,33 @@ TEST_CASE("Metal static format capability table covers compressed, depth, intege
         auto depthView = device.createTextureView({.texture = *packed, .aspect = rachis::TextureAspect::depth});
         CHECK(depthView);
     }
+
+    const auto d32s8 = device.queryFormatProperties(rachis::Format::d32FloatS8Uint);
+    CHECK(rachis::hasAll(d32s8.features,
+                         rachis::FormatFeature::texture2D | rachis::FormatFeature::sampled |
+                             rachis::FormatFeature::depthStencilAttachment | rachis::FormatFeature::copySource |
+                             rachis::FormatFeature::copyDestination));
+    CHECK_FALSE(rachis::hasAny(d32s8.features, rachis::FormatFeature::colorAttachment));
+    auto floatPacked = device.createTexture({
+        .width = textureWidth,
+        .height = textureHeight,
+        .format = rachis::Format::d32FloatS8Uint,
+        .usage = rachis::TextureUsage::depthStencil | rachis::TextureUsage::sampled,
+        .label = "D32S8 aspect views",
+    });
+    REQUIRE(floatPacked);
+    for (const auto aspect : {rachis::TextureAspect::depth, rachis::TextureAspect::stencil})
+    {
+        CAPTURE(static_cast<int>(aspect));
+        auto planeView = device.createTextureView({.texture = *floatPacked, .aspect = aspect});
+        if (!planeView)
+        {
+            UNSCOPED_INFO(planeView.error().message);
+        }
+        CHECK(planeView);
+    }
+    auto colorView = device.createTextureView({.texture = *floatPacked, .aspect = rachis::TextureAspect::color});
+    CHECK_FALSE(colorView);
 
     CHECK(device.diagnosticCounts().errors == 0);
 }
