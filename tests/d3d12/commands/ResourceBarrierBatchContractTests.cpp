@@ -2494,3 +2494,449 @@ TEST_CASE("large resource-barrier batches report the first repeated buffer or ov
         CHECK(diagnostics.corruptions == 0);
     }
 }
+
+TEST_CASE("D3D12 vertex-buffer barriers with vertexInput and vertexShader submit cleanly on WARP and hardware",
+          "[size:medium][rhi][d3d12][barrier][vertex]")
+{
+    auto adapters = rachis::enumerateAdapters(rachis::Backend::d3d12);
+    REQUIRE(adapters.has_value());
+    std::uint32_t testedAdapters = 0;
+
+    for (const auto& adapter : *adapters)
+    {
+        auto created = rachis::createDevice(rachis::DeviceDesc{
+            .backend = rachis::Backend::d3d12,
+            .adapterPreference = adapter.type == rachis::AdapterType::software
+                                     ? rachis::AdapterPreference::warp
+                                     : rachis::AdapterPreference::highPerformance,
+            .adapterId = adapter.id,
+            .validation = rachis::ValidationLevel::standard,
+            .enableDred = true,
+            .diagnosticCallback = &printDiagnostic,
+        });
+        if (!created)
+        {
+            continue;
+        }
+        ++testedAdapters;
+        INFO("Adapter: " << adapter.name);
+        auto device = std::move(*created);
+
+        auto upload = device.createBuffer({
+            .size = bufferSize,
+            .usage = rachis::BufferUsage::copySource,
+            .memoryType = rachis::MemoryType::upload,
+            .label = "Vertex barrier upload",
+        });
+        auto vertices = device.createBuffer({
+            .size = bufferSize,
+            .usage = rachis::BufferUsage::vertex | rachis::BufferUsage::index | rachis::BufferUsage::constant |
+                     rachis::BufferUsage::copyDestination | rachis::BufferUsage::copySource,
+            .label = "Vertex barrier device-local buffer",
+        });
+        auto readback = device.createBuffer({
+            .size = bufferSize,
+            .usage = rachis::BufferUsage::copyDestination,
+            .memoryType = rachis::MemoryType::readback,
+            .label = "Vertex barrier readback",
+        });
+        REQUIRE(upload.has_value());
+        REQUIRE(vertices.has_value());
+        REQUIRE(readback.has_value());
+
+        {
+            auto mapped = device.mapBuffer(*upload);
+            REQUIRE(mapped.has_value());
+            for (std::uint32_t index = 0; index < bufferSize; ++index)
+            {
+                mapped->data[index] = bufferValue(0, index);
+            }
+            REQUIRE(device.unmapBuffer(*upload).has_value());
+        }
+
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+        REQUIRE(command.has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *vertices,
+                                       .stagesBefore = rachis::PipelineStage::all,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::common,
+                                       .accessAfter = rachis::Access::copyDestination,
+                                   })
+                    .has_value());
+        REQUIRE(device.copyBuffer(*command, {.source = *upload, .destination = *vertices, .size = bufferSize})
+                    .has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *vertices,
+                                       .stagesBefore = rachis::PipelineStage::copy,
+                                       .stagesAfter =
+                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                                       .accessBefore = rachis::Access::copyDestination,
+                                       .accessAfter = rachis::Access::vertexBuffer,
+                                   })
+                    .has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *vertices,
+                                       .stagesBefore =
+                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                                       .stagesAfter = rachis::PipelineStage::vertexInput,
+                                       .accessBefore = rachis::Access::vertexBuffer,
+                                       .accessAfter = rachis::Access::vertexBuffer,
+                                   })
+                    .has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *vertices,
+                                       .stagesBefore = rachis::PipelineStage::vertexInput,
+                                       .stagesAfter =
+                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                                       .accessBefore = rachis::Access::vertexBuffer,
+                                       .accessAfter = rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
+                                   })
+                    .has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *vertices,
+                                       .stagesBefore =
+                                           rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
+                                       .accessAfter = rachis::Access::copySource,
+                                   })
+                    .has_value());
+        REQUIRE(device.copyBuffer(*command, {.source = *vertices, .destination = *readback, .size = bufferSize})
+                    .has_value());
+
+        auto submitted = device.submit(std::move(*command));
+        REQUIRE(submitted.has_value());
+        REQUIRE(device.wait(*submitted).has_value());
+        verifyBuffer(device, *readback, 0);
+
+        REQUIRE(device.destroyBuffer(*readback).has_value());
+        REQUIRE(device.destroyBuffer(*vertices).has_value());
+        REQUIRE(device.destroyBuffer(*upload).has_value());
+
+        const auto diagnostics = device.diagnosticCounts();
+        CHECK(diagnostics.warnings == 0);
+        CHECK(diagnostics.errors == 0);
+        CHECK(diagnostics.corruptions == 0);
+    }
+
+    CHECK(testedAdapters >= 1);
+}
+
+TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and stage pair",
+          "[size:medium][rhi][d3d12][barrier][warp]")
+{
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .backend = rachis::Backend::d3d12,
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::standard,
+        .enableDred = true,
+        .diagnosticCallback = &printDiagnostic,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+    const auto& capabilities = rachis::test::requireCapabilities(device);
+    REQUIRE(capabilities.enhancedBarriers);
+
+    rachis::BufferUsage bufferUsage = rachis::BufferUsage::vertex | rachis::BufferUsage::index |
+                                      rachis::BufferUsage::constant | rachis::BufferUsage::storage |
+                                      rachis::BufferUsage::indirect | rachis::BufferUsage::predicate |
+                                      rachis::BufferUsage::copySource | rachis::BufferUsage::copyDestination |
+                                      rachis::BufferUsage::streamOutput;
+    if (capabilities.rayTracing)
+    {
+        bufferUsage = bufferUsage | rachis::BufferUsage::accelerationStructureBuildInput |
+                      rachis::BufferUsage::shaderBindingTable;
+    }
+    auto buffer = device.createBuffer({
+        .size = bufferSize,
+        .usage = bufferUsage,
+        .label = "All-scope barrier test buffer",
+    });
+    auto workSource = device.createBuffer({
+        .size = 16,
+        .usage = rachis::BufferUsage::copySource,
+        .memoryType = rachis::MemoryType::upload,
+        .label = "All-scope work source",
+    });
+    auto workDestination = device.createBuffer({
+        .size = 16,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+        .label = "All-scope work destination",
+    });
+    REQUIRE(buffer.has_value());
+    REQUIRE(workSource.has_value());
+    REQUIRE(workDestination.has_value());
+
+    std::optional<rachis::BufferHandle> scratchBuffer;
+    if (capabilities.rayTracing)
+    {
+        auto createdScratch = device.createBuffer({
+            .size = bufferSize,
+            .usage = rachis::BufferUsage::accelerationStructureScratch,
+            .label = "All-scope scratch buffer",
+        });
+        REQUIRE(createdScratch.has_value());
+        scratchBuffer = *createdScratch;
+    }
+
+    auto colorTexture = device.createTexture({
+        .width = textureWidth,
+        .height = textureHeight,
+        .format = rachis::Format::rgba8Unorm,
+        .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::storage | rachis::TextureUsage::renderTarget |
+                 rachis::TextureUsage::copySource | rachis::TextureUsage::copyDestination,
+        .label = "All-scope color texture",
+    });
+    auto depthTexture = device.createTexture({
+        .width = textureWidth,
+        .height = textureHeight,
+        .format = rachis::Format::d32Float,
+        .usage = rachis::TextureUsage::depthStencil | rachis::TextureUsage::copySource |
+                 rachis::TextureUsage::copyDestination,
+        .label = "All-scope depth texture",
+    });
+    REQUIRE(colorTexture.has_value());
+    REQUIRE(depthTexture.has_value());
+
+    std::optional<rachis::TextureHandle> vrsTexture;
+    if (capabilities.variableRateShadingTier2)
+    {
+        auto createdVrs = device.createTexture({
+            .width = textureWidth,
+            .height = textureHeight,
+            .format = rachis::Format::r8Uint,
+            .usage = rachis::TextureUsage::shadingRateSource | rachis::TextureUsage::copyDestination,
+            .label = "All-scope VRS texture",
+        });
+        REQUIRE(createdVrs.has_value());
+        vrsTexture = *createdVrs;
+    }
+
+    constexpr std::array stages{
+        rachis::PipelineStage::all,
+        rachis::PipelineStage::draw,
+        rachis::PipelineStage::vertexInput,
+        rachis::PipelineStage::vertexShader,
+        rachis::PipelineStage::pixelShader,
+        rachis::PipelineStage::computeShader,
+        rachis::PipelineStage::copy,
+        rachis::PipelineStage::resolve,
+        rachis::PipelineStage::renderTarget,
+        rachis::PipelineStage::depthStencil,
+        rachis::PipelineStage::indirect,
+        rachis::PipelineStage::geometryShader,
+        rachis::PipelineStage::hullShader,
+        rachis::PipelineStage::domainShader,
+        rachis::PipelineStage::taskShader,
+        rachis::PipelineStage::meshShader,
+        rachis::PipelineStage::conditionalExecution,
+        rachis::PipelineStage::accelerationStructureBuild,
+        rachis::PipelineStage::rayTracingShader,
+        rachis::PipelineStage::accelerationStructureCopy,
+        rachis::PipelineStage::streamOutput,
+        rachis::PipelineStage::vertexInput | rachis::PipelineStage::vertexShader,
+    };
+    constexpr std::array bufferAccesses{
+        rachis::Access::none,
+        rachis::Access::common,
+        rachis::Access::vertexBuffer,
+        rachis::Access::constantBuffer,
+        rachis::Access::indexBuffer,
+        rachis::Access::shaderResource,
+        rachis::Access::unorderedAccess,
+        rachis::Access::copySource,
+        rachis::Access::copyDestination,
+        rachis::Access::indirectArgument,
+        rachis::Access::predicate,
+        rachis::Access::accelerationStructureBuildInput,
+        rachis::Access::accelerationStructureScratch,
+        rachis::Access::streamOutputWrite,
+        rachis::Access::vertexBuffer | rachis::Access::indexBuffer,
+        rachis::Access::vertexBuffer | rachis::Access::constantBuffer,
+    };
+
+    struct TextureAccessCase final
+    {
+        rachis::Access access = rachis::Access::none;
+        rachis::TextureLayout layout = rachis::TextureLayout::common;
+        bool depth = false;
+        bool vrs = false;
+    };
+    constexpr std::array textureCases{
+        TextureAccessCase{rachis::Access::renderTarget, rachis::TextureLayout::renderTarget, false, false},
+        TextureAccessCase{rachis::Access::depthStencilRead, rachis::TextureLayout::depthStencilRead, true, false},
+        TextureAccessCase{rachis::Access::depthStencilWrite, rachis::TextureLayout::depthStencilWrite, true, false},
+        TextureAccessCase{rachis::Access::depthStencilRead | rachis::Access::depthStencilWrite,
+                          rachis::TextureLayout::depthStencilWrite,
+                          true,
+                          false},
+        TextureAccessCase{rachis::Access::resolveSource, rachis::TextureLayout::resolveSource, false, false},
+        TextureAccessCase{rachis::Access::resolveDestination, rachis::TextureLayout::resolveDestination, false, false},
+        TextureAccessCase{rachis::Access::shadingRateSource, rachis::TextureLayout::shadingRateSource, false, true},
+    };
+
+    const auto stageEnabledOnDevice = [&](rachis::PipelineStage stage) {
+        if (rachis::hasAny(stage, rachis::PipelineStage::taskShader | rachis::PipelineStage::meshShader) &&
+            !capabilities.meshShaders)
+        {
+            return false;
+        }
+        if (rachis::hasAny(stage,
+                           rachis::PipelineStage::accelerationStructureBuild |
+                               rachis::PipelineStage::rayTracingShader |
+                               rachis::PipelineStage::accelerationStructureCopy) &&
+            !capabilities.rayTracing)
+        {
+            return false;
+        }
+        return true;
+    };
+
+    for (const auto queue : {rachis::QueueType::graphics, rachis::QueueType::compute, rachis::QueueType::copy})
+    {
+        for (const auto stage : stages)
+        {
+            if (!stageEnabledOnDevice(stage))
+            {
+                continue;
+            }
+            for (const auto access : bufferAccesses)
+            {
+                if (rachis::hasAny(access,
+                                   rachis::Access::accelerationStructureBuildInput |
+                                       rachis::Access::accelerationStructureScratch) &&
+                    !capabilities.rayTracing)
+                {
+                    continue;
+                }
+                const auto targetBuffer =
+                    access == rachis::Access::accelerationStructureScratch ? *scratchBuffer : *buffer;
+                auto probeCommand = rachis::test::acquireCommandBuffer(device, queue);
+                REQUIRE(probeCommand.has_value());
+                const rachis::BufferBarrier into{
+                    .buffer = targetBuffer,
+                    .stagesBefore = rachis::PipelineStage::all,
+                    .stagesAfter = stage,
+                    .accessBefore = rachis::Access::common,
+                    .accessAfter = access,
+                };
+                const auto recorded = device.bufferBarrier(*probeCommand, into);
+                if (!recorded.has_value())
+                {
+                    CHECK(recorded.error().code == rachis::ErrorCode::invalidArgument);
+                    continue;
+                }
+                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(access));
+                REQUIRE(device
+                            .bufferBarrier(*probeCommand,
+                                           {
+                                               .buffer = targetBuffer,
+                                               .stagesBefore = stage,
+                                               .stagesAfter = rachis::PipelineStage::all,
+                                               .accessBefore = access,
+                                               .accessAfter = rachis::Access::common,
+                                           })
+                            .has_value());
+                REQUIRE(device
+                            .copyBuffer(*probeCommand,
+                                        {
+                                            .source = *workSource,
+                                            .destination = *workDestination,
+                                            .size = 16,
+                                        })
+                            .has_value());
+                auto submitted = device.submit(std::move(*probeCommand));
+                REQUIRE(submitted.has_value());
+                REQUIRE(device.wait(*submitted).has_value());
+            }
+
+            for (const auto& texCase : textureCases)
+            {
+                if (texCase.vrs && !vrsTexture.has_value())
+                {
+                    continue;
+                }
+                const auto targetTexture = texCase.vrs     ? *vrsTexture
+                                           : texCase.depth ? *depthTexture
+                                                           : *colorTexture;
+                const auto subresources = rachis::TextureSubresourceRange{
+                    .aspect = texCase.depth ? rachis::TextureAspect::depth : rachis::TextureAspect::color,
+                };
+                auto probeCommand = rachis::test::acquireCommandBuffer(device, queue);
+                REQUIRE(probeCommand.has_value());
+                const rachis::TextureBarrier into{
+                    .texture = targetTexture,
+                    .stagesBefore = rachis::PipelineStage::all,
+                    .stagesAfter = stage,
+                    .accessBefore = rachis::Access::none,
+                    .accessAfter = texCase.access,
+                    .layoutBefore = rachis::TextureLayout::undefined,
+                    .layoutAfter = texCase.layout,
+                    .subresources = subresources,
+                };
+                const auto recorded = device.textureBarrier(*probeCommand, into);
+                if (!recorded.has_value())
+                {
+                    CHECK(recorded.error().code == rachis::ErrorCode::invalidArgument);
+                    continue;
+                }
+                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(texCase.access));
+                REQUIRE(device
+                            .textureBarrier(*probeCommand,
+                                            {
+                                                .texture = targetTexture,
+                                                .stagesBefore = stage,
+                                                .stagesAfter = rachis::PipelineStage::all,
+                                                .accessBefore = texCase.access,
+                                                .accessAfter = rachis::Access::common,
+                                                .layoutBefore = texCase.layout,
+                                                .layoutAfter = rachis::TextureLayout::common,
+                                                .subresources = subresources,
+                                            })
+                            .has_value());
+                REQUIRE(device
+                            .copyBuffer(*probeCommand,
+                                        {
+                                            .source = *workSource,
+                                            .destination = *workDestination,
+                                            .size = 16,
+                                        })
+                            .has_value());
+                auto submitted = device.submit(std::move(*probeCommand));
+                REQUIRE(submitted.has_value());
+                REQUIRE(device.wait(*submitted).has_value());
+            }
+        }
+    }
+
+    if (scratchBuffer.has_value())
+    {
+        REQUIRE(device.destroyBuffer(*scratchBuffer).has_value());
+    }
+    if (vrsTexture.has_value())
+    {
+        REQUIRE(device.destroyTexture(*vrsTexture).has_value());
+    }
+    REQUIRE(device.destroyTexture(*depthTexture).has_value());
+    REQUIRE(device.destroyTexture(*colorTexture).has_value());
+    REQUIRE(device.destroyBuffer(*workDestination).has_value());
+    REQUIRE(device.destroyBuffer(*workSource).has_value());
+    REQUIRE(device.destroyBuffer(*buffer).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.warnings == 0);
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}

@@ -82,7 +82,8 @@ namespace rachis::d3d12
         const auto matches = [&](Access requiredAccess, PipelineStage compatibleStages) {
             return !hasAny(access, requiredAccess) || hasAny(stages, PipelineStage::all | compatibleStages);
         };
-        return matches(Access::vertexBuffer, PipelineStage::draw | PipelineStage::vertexShader) &&
+        return matches(Access::vertexBuffer,
+                       PipelineStage::draw | PipelineStage::vertexInput | PipelineStage::vertexShader) &&
                matches(Access::constantBuffer,
                        PipelineStage::draw | PipelineStage::vertexShader | PipelineStage::pixelShader |
                            PipelineStage::computeShader | PipelineStage::geometryShader | PipelineStage::hullShader |
@@ -93,7 +94,7 @@ namespace rachis::d3d12
                        PipelineStage::draw | PipelineStage::vertexShader | PipelineStage::pixelShader |
                            PipelineStage::computeShader | PipelineStage::geometryShader | PipelineStage::hullShader |
                            PipelineStage::domainShader | PipelineStage::taskShader | PipelineStage::meshShader |
-                           PipelineStage::rayTracingShader | PipelineStage::accelerationStructureCopy) &&
+                           PipelineStage::rayTracingShader) &&
                matches(Access::unorderedAccess,
                        PipelineStage::draw | PipelineStage::vertexShader | PipelineStage::pixelShader |
                            PipelineStage::computeShader | PipelineStage::geometryShader | PipelineStage::hullShader |
@@ -688,79 +689,14 @@ namespace rachis::d3d12
                                                 static_cast<std::underlying_type_t<EnhancedBarrierSync>>(right));
     }
 
+    [[nodiscard]] constexpr EnhancedBarrierSync operator~(EnhancedBarrierSync value) noexcept
+    {
+        return static_cast<EnhancedBarrierSync>(~static_cast<std::underlying_type_t<EnhancedBarrierSync>>(value));
+    }
+
     [[nodiscard]] constexpr bool hasAny(EnhancedBarrierSync value, EnhancedBarrierSync flags) noexcept
     {
         return (value & flags) != EnhancedBarrierSync::none;
-    }
-
-    [[nodiscard]] constexpr EnhancedBarrierSync translateEnhancedSync(PipelineStage stages) noexcept
-    {
-        if (hasAny(stages, PipelineStage::all))
-        {
-            return EnhancedBarrierSync::all;
-        }
-
-        EnhancedBarrierSync result = EnhancedBarrierSync::none;
-        if (hasAny(stages, PipelineStage::draw))
-        {
-            result |= EnhancedBarrierSync::draw;
-        }
-        if (hasAny(stages, PipelineStage::vertexInput))
-        {
-            result |= EnhancedBarrierSync::indexInput;
-        }
-        if (hasAny(stages,
-                   PipelineStage::vertexShader | PipelineStage::hullShader | PipelineStage::domainShader |
-                       PipelineStage::geometryShader | PipelineStage::taskShader | PipelineStage::meshShader |
-                       PipelineStage::streamOutput))
-        {
-            result |= EnhancedBarrierSync::vertexShading;
-        }
-        if (hasAny(stages, PipelineStage::pixelShader))
-        {
-            result |= EnhancedBarrierSync::pixelShading;
-        }
-        if (hasAny(stages, PipelineStage::computeShader))
-        {
-            result |= EnhancedBarrierSync::computeShading;
-        }
-        if (hasAny(stages, PipelineStage::copy))
-        {
-            result |= EnhancedBarrierSync::copy;
-        }
-        if (hasAny(stages, PipelineStage::resolve))
-        {
-            result |= EnhancedBarrierSync::resolve;
-        }
-        if (hasAny(stages, PipelineStage::renderTarget))
-        {
-            result |= EnhancedBarrierSync::renderTarget;
-        }
-        if (hasAny(stages, PipelineStage::depthStencil))
-        {
-            result |= EnhancedBarrierSync::depthStencil;
-        }
-        if (hasAny(stages, PipelineStage::indirect))
-        {
-            result |= EnhancedBarrierSync::executeIndirect;
-        }
-        if (hasAny(stages, PipelineStage::conditionalExecution))
-        {
-            result |= EnhancedBarrierSync::predication;
-        }
-        if (hasAny(stages, PipelineStage::accelerationStructureBuild))
-        {
-            result |= EnhancedBarrierSync::buildRaytracingAccelerationStructure;
-        }
-        if (hasAny(stages, PipelineStage::rayTracingShader))
-        {
-            result |= EnhancedBarrierSync::raytracing;
-        }
-        if (hasAny(stages, PipelineStage::accelerationStructureCopy))
-        {
-            result |= EnhancedBarrierSync::copyRaytracingAccelerationStructure;
-        }
-        return result;
     }
 
     enum class EnhancedBarrierAccess : std::uint32_t
@@ -897,6 +833,237 @@ namespace rachis::d3d12
         return result;
     }
 
+    [[nodiscard]] constexpr EnhancedBarrierAccess translateEnhancedTextureAccess(TextureLayout layout,
+                                                                                 Access access) noexcept
+    {
+        if (layout == TextureLayout::depthStencilWrite &&
+            hasAny(access, Access::depthStencilRead | Access::depthStencilWrite))
+        {
+            constexpr auto depthStencilAccess =
+                static_cast<std::uint32_t>(Access::depthStencilRead | Access::depthStencilWrite);
+            access = static_cast<Access>(static_cast<std::uint32_t>(access) & ~depthStencilAccess) |
+                     Access::depthStencilWrite;
+        }
+        return translateEnhancedAccess(access);
+    }
+
+    [[nodiscard]] constexpr EnhancedBarrierSync compatibleEnhancedSyncForAccessBit(
+        EnhancedBarrierAccess accessBit) noexcept
+    {
+        switch (accessBit)
+        {
+        case EnhancedBarrierAccess::vertexBuffer:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading;
+        case EnhancedBarrierAccess::constantBuffer:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading |
+                   EnhancedBarrierSync::pixelShading | EnhancedBarrierSync::computeShading |
+                   EnhancedBarrierSync::raytracing;
+        case EnhancedBarrierAccess::indexBuffer:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::indexInput;
+        case EnhancedBarrierAccess::renderTarget:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::renderTarget;
+        case EnhancedBarrierAccess::unorderedAccess:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading |
+                   EnhancedBarrierSync::pixelShading | EnhancedBarrierSync::computeShading |
+                   EnhancedBarrierSync::raytracing | EnhancedBarrierSync::buildRaytracingAccelerationStructure |
+                   EnhancedBarrierSync::copyRaytracingAccelerationStructure;
+        case EnhancedBarrierAccess::shaderResource:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading |
+                   EnhancedBarrierSync::pixelShading | EnhancedBarrierSync::computeShading |
+                   EnhancedBarrierSync::raytracing | EnhancedBarrierSync::buildRaytracingAccelerationStructure;
+        case EnhancedBarrierAccess::depthStencilWrite:
+        case EnhancedBarrierAccess::depthStencilRead:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::depthStencil;
+        case EnhancedBarrierAccess::streamOutput:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading;
+        case EnhancedBarrierAccess::indirectArgument:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::executeIndirect;
+        case EnhancedBarrierAccess::predication:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::predication;
+        case EnhancedBarrierAccess::copyDest:
+        case EnhancedBarrierAccess::copySource:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::copy |
+                   EnhancedBarrierSync::copyRaytracingAccelerationStructure;
+        case EnhancedBarrierAccess::resolveDest:
+        case EnhancedBarrierAccess::resolveSource:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::resolve;
+        case EnhancedBarrierAccess::shadingRateSource:
+            return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::pixelShading;
+        case EnhancedBarrierAccess::common:
+        case EnhancedBarrierAccess::noAccess:
+            break;
+        }
+        return EnhancedBarrierSync::none;
+    }
+
+    [[nodiscard]] constexpr EnhancedBarrierSync compatibleEnhancedSync(EnhancedBarrierAccess access) noexcept
+    {
+        constexpr std::array accessBits{
+            EnhancedBarrierAccess::vertexBuffer,
+            EnhancedBarrierAccess::constantBuffer,
+            EnhancedBarrierAccess::indexBuffer,
+            EnhancedBarrierAccess::renderTarget,
+            EnhancedBarrierAccess::unorderedAccess,
+            EnhancedBarrierAccess::depthStencilWrite,
+            EnhancedBarrierAccess::depthStencilRead,
+            EnhancedBarrierAccess::shaderResource,
+            EnhancedBarrierAccess::streamOutput,
+            EnhancedBarrierAccess::indirectArgument,
+            EnhancedBarrierAccess::predication,
+            EnhancedBarrierAccess::copyDest,
+            EnhancedBarrierAccess::copySource,
+            EnhancedBarrierAccess::resolveDest,
+            EnhancedBarrierAccess::resolveSource,
+            EnhancedBarrierAccess::shadingRateSource,
+        };
+        EnhancedBarrierSync allowedSync = EnhancedBarrierSync::none;
+        for (const auto bit : accessBits)
+        {
+            if (hasAny(access, bit))
+            {
+                allowedSync |= compatibleEnhancedSyncForAccessBit(bit);
+            }
+        }
+        return allowedSync;
+    }
+
+    [[nodiscard]] constexpr bool enhancedSyncCompatibleWithAccess(EnhancedBarrierSync sync,
+                                                                  EnhancedBarrierAccess access) noexcept
+    {
+        if (sync == EnhancedBarrierSync::none)
+        {
+            return hasAny(access, EnhancedBarrierAccess::noAccess);
+        }
+        if (access == EnhancedBarrierAccess::common || hasAny(access, EnhancedBarrierAccess::noAccess) ||
+            hasAny(sync, EnhancedBarrierSync::all))
+        {
+            return true;
+        }
+
+        constexpr std::array accessBits{
+            EnhancedBarrierAccess::vertexBuffer,
+            EnhancedBarrierAccess::constantBuffer,
+            EnhancedBarrierAccess::indexBuffer,
+            EnhancedBarrierAccess::renderTarget,
+            EnhancedBarrierAccess::unorderedAccess,
+            EnhancedBarrierAccess::depthStencilWrite,
+            EnhancedBarrierAccess::depthStencilRead,
+            EnhancedBarrierAccess::shaderResource,
+            EnhancedBarrierAccess::streamOutput,
+            EnhancedBarrierAccess::indirectArgument,
+            EnhancedBarrierAccess::predication,
+            EnhancedBarrierAccess::copyDest,
+            EnhancedBarrierAccess::copySource,
+            EnhancedBarrierAccess::resolveDest,
+            EnhancedBarrierAccess::resolveSource,
+            EnhancedBarrierAccess::shadingRateSource,
+        };
+        EnhancedBarrierSync allowedSync = EnhancedBarrierSync::none;
+        for (const auto bit : accessBits)
+        {
+            if (!hasAny(access, bit))
+            {
+                continue;
+            }
+            const auto compatible = compatibleEnhancedSyncForAccessBit(bit);
+            if (!hasAny(sync, compatible))
+            {
+                return false;
+            }
+            allowedSync |= compatible;
+        }
+        return (sync & ~allowedSync) == EnhancedBarrierSync::none;
+    }
+
+    [[nodiscard]] constexpr EnhancedBarrierSync translateEnhancedSync(PipelineStage stages,
+                                                                      Access access = Access::none) noexcept
+    {
+        if (hasAny(stages, PipelineStage::all))
+        {
+            return EnhancedBarrierSync::all;
+        }
+
+        EnhancedBarrierSync result = EnhancedBarrierSync::none;
+        if (hasAny(stages, PipelineStage::draw))
+        {
+            result |= EnhancedBarrierSync::draw;
+        }
+        if (hasAny(stages, PipelineStage::vertexInput))
+        {
+            if (access == Access::none || access == Access::common)
+            {
+                result |= EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading;
+            }
+            else
+            {
+                if (hasAny(access, Access::indexBuffer))
+                {
+                    result |= EnhancedBarrierSync::indexInput;
+                }
+                if (hasAny(access, Access::vertexBuffer))
+                {
+                    result |= EnhancedBarrierSync::vertexShading;
+                }
+            }
+        }
+        if (hasAny(stages,
+                   PipelineStage::vertexShader | PipelineStage::hullShader | PipelineStage::domainShader |
+                       PipelineStage::geometryShader | PipelineStage::taskShader | PipelineStage::meshShader |
+                       PipelineStage::streamOutput))
+        {
+            result |= EnhancedBarrierSync::vertexShading;
+        }
+        if (hasAny(stages, PipelineStage::pixelShader))
+        {
+            result |= EnhancedBarrierSync::pixelShading;
+        }
+        if (hasAny(stages, PipelineStage::computeShader))
+        {
+            result |= EnhancedBarrierSync::computeShading;
+        }
+        if (hasAny(stages, PipelineStage::copy))
+        {
+            result |= EnhancedBarrierSync::copy;
+        }
+        if (hasAny(stages, PipelineStage::resolve))
+        {
+            result |= EnhancedBarrierSync::resolve;
+        }
+        if (hasAny(stages, PipelineStage::renderTarget))
+        {
+            result |= EnhancedBarrierSync::renderTarget;
+        }
+        if (hasAny(stages, PipelineStage::depthStencil))
+        {
+            result |= EnhancedBarrierSync::depthStencil;
+        }
+        if (hasAny(stages, PipelineStage::indirect))
+        {
+            result |= EnhancedBarrierSync::executeIndirect;
+        }
+        if (hasAny(stages, PipelineStage::conditionalExecution))
+        {
+            result |= EnhancedBarrierSync::predication;
+        }
+        if (hasAny(stages, PipelineStage::accelerationStructureBuild))
+        {
+            result |= EnhancedBarrierSync::buildRaytracingAccelerationStructure;
+        }
+        if (hasAny(stages, PipelineStage::rayTracingShader))
+        {
+            result |= EnhancedBarrierSync::raytracing;
+        }
+        if (hasAny(stages, PipelineStage::accelerationStructureCopy))
+        {
+            result |= EnhancedBarrierSync::copyRaytracingAccelerationStructure;
+        }
+        if (access != Access::none && access != Access::common)
+        {
+            result = result & compatibleEnhancedSync(translateEnhancedAccess(access));
+        }
+        return result;
+    }
+
     enum class EnhancedBarrierLayout : std::uint8_t
     {
         undefined,
@@ -986,9 +1153,9 @@ namespace rachis::d3d12
         EnhancedTextureAliasPlan plan{};
         plan.steps[0] = EnhancedTextureAliasStep{
             .target = EnhancedTextureAliasTarget::before,
-            .syncBefore = translateEnhancedSync(activation.stagesBefore),
-            .syncAfter = translateEnhancedSync(activation.stagesAfter),
-            .accessBefore = translateEnhancedAccess(activation.accessBefore),
+            .syncBefore = translateEnhancedSync(activation.stagesBefore, activation.accessBefore),
+            .syncAfter = translateEnhancedSync(activation.stagesAfter, Access::none),
+            .accessBefore = translateEnhancedTextureAccess(activation.layoutBefore, activation.accessBefore),
             .accessAfter = EnhancedBarrierAccess::noAccess,
             .layoutBefore = translateEnhancedLayout(activation.layoutBefore, queueType),
             .layoutAfter = EnhancedBarrierLayout::undefined,
@@ -1007,7 +1174,7 @@ namespace rachis::d3d12
                 depth ? EnhancedBarrierLayout::depthStencilWrite : EnhancedBarrierLayout::renderTarget;
             plan.steps[1] = EnhancedTextureAliasStep{
                 .target = EnhancedTextureAliasTarget::after,
-                .syncBefore = translateEnhancedSync(activation.stagesBefore),
+                .syncBefore = translateEnhancedSync(activation.stagesBefore, Access::none),
                 .syncAfter = initializationSync,
                 .accessBefore = EnhancedBarrierAccess::noAccess,
                 .accessAfter = initializationAccess,
@@ -1019,9 +1186,9 @@ namespace rachis::d3d12
             plan.steps[2] = EnhancedTextureAliasStep{
                 .target = EnhancedTextureAliasTarget::after,
                 .syncBefore = initializationSync,
-                .syncAfter = translateEnhancedSync(activation.stagesAfter),
+                .syncAfter = translateEnhancedSync(activation.stagesAfter, activation.accessAfter),
                 .accessBefore = initializationAccess,
-                .accessAfter = translateEnhancedAccess(activation.accessAfter),
+                .accessAfter = translateEnhancedTextureAccess(activation.layoutAfter, activation.accessAfter),
                 .layoutBefore = initializationLayout,
                 .layoutAfter = translateEnhancedLayout(activation.layoutAfter, queueType),
                 .flags = EnhancedTextureBarrierFlags::none,
@@ -1033,10 +1200,10 @@ namespace rachis::d3d12
 
         plan.steps[1] = EnhancedTextureAliasStep{
             .target = EnhancedTextureAliasTarget::after,
-            .syncBefore = translateEnhancedSync(activation.stagesBefore),
-            .syncAfter = translateEnhancedSync(activation.stagesAfter),
+            .syncBefore = translateEnhancedSync(activation.stagesBefore, Access::none),
+            .syncAfter = translateEnhancedSync(activation.stagesAfter, activation.accessAfter),
             .accessBefore = EnhancedBarrierAccess::noAccess,
-            .accessAfter = translateEnhancedAccess(activation.accessAfter),
+            .accessAfter = translateEnhancedTextureAccess(activation.layoutAfter, activation.accessAfter),
             .layoutBefore = EnhancedBarrierLayout::undefined,
             .layoutAfter = translateEnhancedLayout(activation.layoutAfter, queueType),
             .flags = EnhancedTextureBarrierFlags::discard,

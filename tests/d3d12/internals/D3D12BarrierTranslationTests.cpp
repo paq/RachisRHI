@@ -528,3 +528,111 @@ TEST_CASE("D3D12 enhanced texture alias planner sets DISCARD on activating trans
         REQUIRE(depthPlan.steps[2].flags == EnhancedTextureBarrierFlags::none);
     }
 }
+
+TEST_CASE("D3D12 enhanced barriers translate vertexInput according to index vs vertex-buffer access",
+          "[size:small][rhi][d3d12][barrier]")
+{
+    CHECK(validResourceBarrierScope(PipelineStage::vertexInput, Access::vertexBuffer, QueueType::graphics));
+    CHECK(validResourceBarrierScope(PipelineStage::vertexShader, Access::vertexBuffer, QueueType::graphics));
+    CHECK(validResourceBarrierScope(
+        PipelineStage::vertexInput | PipelineStage::vertexShader, Access::vertexBuffer, QueueType::graphics));
+    CHECK(validResourceBarrierScope(PipelineStage::vertexInput, Access::indexBuffer, QueueType::graphics));
+    CHECK_FALSE(validResourceBarrierScope(PipelineStage::vertexShader, Access::indexBuffer, QueueType::graphics));
+    CHECK_FALSE(validResourceBarrierScope(PipelineStage::pixelShader, Access::vertexBuffer, QueueType::graphics));
+
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::vertexBuffer) == EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::vertexBuffer) ==
+          EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer) == EnhancedBarrierSync::indexInput);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::indexBuffer) ==
+          EnhancedBarrierSync::indexInput);
+    CHECK(translateEnhancedSync(PipelineStage::vertexShader | PipelineStage::pixelShader, Access::vertexBuffer) ==
+          EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer | Access::vertexBuffer) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader,
+                                Access::indexBuffer | Access::vertexBuffer) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::constantBuffer) ==
+          EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::none) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::common) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilWrite,
+                                         Access::depthStencilRead | Access::depthStencilWrite) ==
+          EnhancedBarrierAccess::depthStencilWrite);
+    CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilWrite, Access::depthStencilRead) ==
+          EnhancedBarrierAccess::depthStencilWrite);
+    CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilRead, Access::depthStencilRead) ==
+          EnhancedBarrierAccess::depthStencilRead);
+
+    constexpr std::array stages{
+        PipelineStage::none,
+        PipelineStage::all,
+        PipelineStage::draw,
+        PipelineStage::vertexInput,
+        PipelineStage::vertexShader,
+        PipelineStage::pixelShader,
+        PipelineStage::computeShader,
+        PipelineStage::copy,
+        PipelineStage::resolve,
+        PipelineStage::renderTarget,
+        PipelineStage::depthStencil,
+        PipelineStage::indirect,
+        PipelineStage::geometryShader,
+        PipelineStage::hullShader,
+        PipelineStage::domainShader,
+        PipelineStage::taskShader,
+        PipelineStage::meshShader,
+        PipelineStage::conditionalExecution,
+        PipelineStage::accelerationStructureBuild,
+        PipelineStage::rayTracingShader,
+        PipelineStage::accelerationStructureCopy,
+        PipelineStage::streamOutput,
+        PipelineStage::vertexInput | PipelineStage::vertexShader,
+    };
+    constexpr std::array accesses{
+        Access::none,
+        Access::common,
+        Access::vertexBuffer,
+        Access::constantBuffer,
+        Access::indexBuffer,
+        Access::shaderResource,
+        Access::unorderedAccess,
+        Access::copySource,
+        Access::copyDestination,
+        Access::indirectArgument,
+        Access::renderTarget,
+        Access::depthStencilRead,
+        Access::depthStencilWrite,
+        Access::resolveSource,
+        Access::resolveDestination,
+        Access::predicate,
+        Access::shadingRateSource,
+        Access::accelerationStructureBuildInput,
+        Access::accelerationStructureScratch,
+        Access::streamOutputWrite,
+        Access::vertexBuffer | Access::indexBuffer,
+        Access::vertexBuffer | Access::constantBuffer,
+        Access::depthStencilRead | Access::depthStencilWrite,
+    };
+
+    for (const auto queue : {QueueType::graphics, QueueType::compute, QueueType::copy})
+    {
+        for (const auto stage : stages)
+        {
+            for (const auto access : accesses)
+            {
+                if (!validResourceBarrierScope(stage, access, queue))
+                {
+                    continue;
+                }
+                const auto sync = translateEnhancedSync(stage, access);
+                const auto enhancedAccess = translateEnhancedAccess(access);
+                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(access));
+                CHECK(enhancedSyncCompatibleWithAccess(sync, enhancedAccess));
+            }
+        }
+    }
+}
