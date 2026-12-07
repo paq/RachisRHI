@@ -1,4 +1,5 @@
 #include "Common/VectorReserve.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanImageBarriers.h"
 #include "Internal/VulkanResources.h"
@@ -476,12 +477,12 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr bool isStencilFormat(Format format) noexcept
         {
-            return format == Format::d24UnormS8Uint;
+            return detail::formatHasStencil(format);
         }
 
         [[nodiscard]] constexpr std::optional<VkImageAspectFlags> nativeAspectMask(Format format,

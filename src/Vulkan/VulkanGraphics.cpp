@@ -2,6 +2,7 @@
 
 #include "Common/VectorReserve.h"
 #include "Internal/PortableValidation.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanStageSupport.h"
 #include "Internal/VulkanValidationHelpers.h"
@@ -1063,7 +1064,7 @@ namespace rachis::vulkan
         [[nodiscard]] Status validateDepthStencilAttachmentFormat(Format format,
                                                                   const DepthStencilAttachment& attachment)
         {
-            if (format != Format::d32Float && format != Format::d24UnormS8Uint)
+            if (!detail::formatHasDepth(format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -1071,7 +1072,7 @@ namespace rachis::vulkan
                     "A rendering depth-stencil attachment has an unsupported format.",
                 });
             }
-            const bool hasStencil = format == Format::d24UnormS8Uint;
+            const bool hasStencil = detail::formatHasStencil(format);
             if (!hasStencil &&
                 (attachment.stencilLoadOperation != LoadOperation::load ||
                  attachment.stencilStoreOperation != StoreOperation::store || attachment.stencilClearValue != 0))
@@ -1079,7 +1080,7 @@ namespace rachis::vulkan
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil attachment operations require the portable d24UnormS8Uint format.",
+                    "Stencil attachment operations require a depth-stencil format with a stencil plane.",
                 });
             }
             return {};
@@ -1140,7 +1141,7 @@ namespace rachis::vulkan
             rendering.attachments.push_back(view->textureKeepAlive);
             rendering.depthStencilFormat = view->format;
             rendering.depthAttachment = makeDepthAttachmentInfo(attachment, view->view, builder.capabilities);
-            if (view->format == Format::d24UnormS8Uint)
+            if (detail::formatHasStencil(view->format))
             {
                 auto stencilInfo = *rendering.depthAttachment;
                 stencilInfo.loadOp = vulkanLoadOp(attachment.stencilLoadOperation);
@@ -1415,12 +1416,12 @@ namespace rachis::vulkan
                 "A depth-stencil clear requires a live attachment, selected aspects, and portable clear values.",
             });
         }
-        if (clearStencil && scope->depthStencilFormat != Format::d24UnormS8Uint)
+        if (clearStencil && !detail::formatHasStencil(scope->depthStencilFormat))
         {
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
-                "Stencil attachment operations require the portable d24UnormS8Uint format.",
+                "Stencil attachment operations require a depth-stencil format with a stencil plane.",
             });
         }
         std::vector<VkClearRect> nativeRects;

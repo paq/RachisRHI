@@ -3197,7 +3197,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr bool isCompressedFormat(Format format) noexcept
@@ -3536,6 +3536,7 @@ namespace rachis::vulkan
             case Format::unknown:
             case Format::d32Float:
             case Format::d24UnormS8Uint:
+            case Format::d32FloatS8Uint:
             case Format::bc1RgbaUnorm:
             case Format::bc1RgbaUnormSrgb:
             case Format::bc2RgbaUnorm:
@@ -5013,7 +5014,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] Status validateViewAspect(TextureAspect aspect, Format textureFormat)
         {
-            if ((aspect == TextureAspect::stencil && textureFormat != Format::d24UnormS8Uint) ||
+            if ((aspect == TextureAspect::stencil && !detail::formatHasStencil(textureFormat)) ||
                 (aspect == TextureAspect::depth && !isDepthFormat(textureFormat)) ||
                 (aspect == TextureAspect::color && isDepthFormat(textureFormat)))
             {
@@ -5182,7 +5183,7 @@ namespace rachis::vulkan
                                                                    std::uint32_t layerCount) noexcept
         {
             const bool depthAndStencil = desc.usage == TextureViewUsage::depthStencil &&
-                                         textureFormat == Format::d24UnormS8Uint &&
+                                         detail::formatHasStencil(textureFormat) &&
                                          desc.aspect != TextureAspect::stencil;
             return VkImageSubresourceRange{
                 .aspectMask = depthAndStencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT

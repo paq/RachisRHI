@@ -1,5 +1,6 @@
 #include "Internal/VulkanDevice.h"
 
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 
 #ifdef RACHIS_TESTING
@@ -690,7 +691,7 @@ namespace rachis::vulkan
                 mask = mask | ResolveModeMask::maximum;
             }
             properties.depthResolveModes = mask;
-            if (format == Format::d24UnormS8Uint)
+            if (detail::formatHasStencil(format))
             {
                 auto stencil = ResolveModeMask::none;
                 if ((record_.stencilResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
