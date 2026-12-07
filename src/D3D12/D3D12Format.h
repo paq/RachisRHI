@@ -85,6 +85,16 @@ namespace rachis::d3d12::format
                         2,
                         true,
                         true};
+        case Format::d32FloatS8Uint:
+            return Info{DXGI_FORMAT_R32G8X24_TYPELESS,
+                        DXGI_FORMAT_D32_FLOAT_S8X24_UINT,
+                        DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS,
+                        1,
+                        1,
+                        8,
+                        2,
+                        true,
+                        true};
         case Format::bc1RgbaUnorm:
             return Info{
                 DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM, DXGI_FORMAT_BC1_UNORM, 4, 4, 8, 1, false, false, true};

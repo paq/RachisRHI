@@ -1,5 +1,6 @@
 #include "D3D12/D3D12DxilSignature.h"
 #include "D3D12/D3D12PipelineInternal.h"
+#include "Internal/TextureFormatRules.h"
 
 namespace rachis::d3d12
 {
@@ -3779,8 +3780,7 @@ namespace rachis::d3d12
                                                        const DepthStencilState& depthStencil,
                                                        std::uint32_t sampleCount)
         {
-            if (depthStencil.format != Format::unknown && depthStencil.format != Format::d32Float &&
-                depthStencil.format != Format::d24UnormS8Uint)
+            if (depthStencil.format != Format::unknown && !detail::formatHasDepth(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -3807,12 +3807,12 @@ namespace rachis::d3d12
                     "testing.",
                 });
             }
-            if (depthStencil.stencilTestEnabled && depthStencil.format != Format::d24UnormS8Uint)
+            if (depthStencil.stencilTestEnabled && !detail::formatHasStencil(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil testing requires the portable d24UnormS8Uint depth-stencil format.",
+                    "Stencil testing requires a depth-stencil format with a stencil plane.",
                 });
             }
             return {};

@@ -2,6 +2,7 @@
 
 #include "D3D12/D3D12Binding.h"
 #include "D3D12/D3D12Pipeline.h"
+#include "Internal/TextureFormatRules.h"
 #include "Rachis/Rendering.h"
 
 namespace rachis::d3d12
@@ -1423,7 +1424,7 @@ namespace rachis::d3d12
                 });
             }
             const bool resolvableDepthStencil = (source.desc.format == Format::d32Float && depthResolve) ||
-                                                source.desc.format == Format::d24UnormS8Uint;
+                                                detail::formatHasStencil(source.desc.format);
             if (depthStencilFormat && !resolvableDepthStencil)
             {
                 return std::unexpected(Error{
@@ -1557,7 +1558,7 @@ namespace rachis::d3d12
                                            prepared.source->resource.Get(),
                                            prepared.sourceSubresource.index,
                                            nullptr,
-                                           DXGI_FORMAT_D24_UNORM_S8_UINT,
+                                           prepared.sourceInfo.view,
                                            nativeMode);
             return {};
         }
@@ -2331,7 +2332,7 @@ namespace rachis::d3d12
         {
             return recordColorResolve(queues, commandBuffer, **commandList, *prepared);
         }
-        if (prepared->source->desc.format == Format::d24UnormS8Uint)
+        if (detail::formatHasStencil(prepared->source->desc.format))
         {
             return recordPackedDepthStencilResolve(queues, commandBuffer, *prepared);
         }
