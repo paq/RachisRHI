@@ -202,7 +202,8 @@ Each `rachis_mapped_range` is an `offset` from the start of the buffer (not of t
 - Every call checks handle type, owning device, and liveness. `0` is never valid, and handle values are never reused.
 - Destroy all child objects before `rachis_device_destroy` (which invalidates any remaining handles).
 - Command buffers created via the C ABI **always retain** referenced objects until GPU completion (`rachis_command_pool_desc` has no unretained flag).
-- `rachis_command_submit` consumes the command handle on success and on failures occurring after it takes ownership of the recording; on earlier failures, the handle stays valid to resubmit or discard.
+- A successful `rachis_command_submit` consumes the command handle and returns a timeline handle. If argument validation or allocation of the output timeline handle fails before the backend is called, an otherwise valid recording remains available to retry or discard.
+- On a backend submit failure, the command handle is consumed if the backend has already taken the recording. The submit status reports the underlying error in either case, and the output timeline is zero. If you abandon an otherwise valid command after a failed submit, `rachis_command_discard` can return `RACHIS_STATUS_INVALID_ARGUMENT` because the submit already consumed it.
 
 ### Timelines
 
