@@ -21,6 +21,11 @@ namespace rachis
         win32Composition,
     };
 
+    // windowHandle and displayHandle per kind: win32 and win32Composition take an HWND and ignore displayHandle;
+    // wayland takes wl_surface* and wl_display*; xcb takes the xcb_window_t value cast to void* and
+    // xcb_connection_t*. caMetalLayer takes a CAMetalLayer* (an NSView* is rejected) and an optional NSView*
+    // that hosts the layer in displayHandle, used to detect hidden views and windows. Keep every native object
+    // alive until destroySurface returns. See docs/using.md for the Metal threading rules.
     struct SurfaceDesc final
     {
         SurfaceKind kind = SurfaceKind::win32;
