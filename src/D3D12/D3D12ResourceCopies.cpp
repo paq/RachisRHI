@@ -1908,15 +1908,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto source = impl_->buffer(sourceHandle);
         auto destination = impl_->buffer(destinationHandle);
         if (!mappingLock.owns_lock() && ((source && (*source)->sparse) || (destination && (*destination)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             source = impl_->buffer(sourceHandle);
             destination = impl_->buffer(destinationHandle);
         }
@@ -1994,15 +1991,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto buffer = impl_->buffer(sourceHandle);
         auto texture = impl_->texture(destinationHandle);
         if (!mappingLock.owns_lock() && ((buffer && (*buffer)->sparse) || (texture && (*texture)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             buffer = impl_->buffer(sourceHandle);
             texture = impl_->texture(destinationHandle);
         }
@@ -2055,15 +2049,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto texture = impl_->texture(sourceHandle);
         auto buffer = impl_->buffer(destinationHandle);
         if (!mappingLock.owns_lock() && ((texture && (*texture)->sparse) || (buffer && (*buffer)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             texture = impl_->texture(sourceHandle);
             buffer = impl_->buffer(destinationHandle);
         }
@@ -2116,15 +2107,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto source = impl_->texture(sourceHandle);
         auto destination = impl_->texture(destinationHandle);
         if (!mappingLock.owns_lock() && ((source && (*source)->sparse) || (destination && (*destination)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             source = impl_->texture(sourceHandle);
             destination = impl_->texture(destinationHandle);
         }

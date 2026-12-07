@@ -589,6 +589,7 @@ namespace rachis::d3d12
             if (record && !sparseMappingLock.owns_lock() && (*record)->sparse)
             {
                 sparseMappingLock.lock();
+                test::noteSparseMappingsLock();
                 record = lookUp();
             }
             return record;
@@ -2319,10 +2320,6 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto prepared = impl_->prepareResourceBarrierBatch(barriers, commandBuffer.queueType(), mappingLock);
         if (!prepared)
         {

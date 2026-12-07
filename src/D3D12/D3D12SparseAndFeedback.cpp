@@ -708,6 +708,7 @@ namespace rachis::d3d12
                     },
                 .tileCount = mapping.tileCount,
                 .heapTileOffset = mapping.heapTileOffset,
+                .requiresGraphicsQueue = false,
             };
         }
 
@@ -821,6 +822,7 @@ namespace rachis::d3d12
         }
 
         const std::scoped_lock mappingLock(impl_->sparseMappingsMutex);
+        test::noteSparseMappingsLock();
         auto prepared = std::make_shared<PreparedSparseBufferMappingBatch>();
         prepared->nativeMappings.reserve(mappings.size());
         prepared->replacements.reserve(mappings.size());
@@ -1379,6 +1381,8 @@ namespace rachis::d3d12
                     },
                 .tileCount = static_cast<std::uint32_t>(totalTiles),
                 .heapTileOffset = mapping.heapTileOffset,
+                .requiresGraphicsQueue =
+                    hasAny(texture.desc.usage, TextureUsage::renderTarget | TextureUsage::depthStencil),
             };
         }
 
@@ -1486,6 +1490,8 @@ namespace rachis::d3d12
                     },
                 .tileCount = texture.sparseProperties.mipTailTileCount,
                 .heapTileOffset = mapping.heapTileOffset,
+                .requiresGraphicsQueue =
+                    hasAny(texture.desc.usage, TextureUsage::renderTarget | TextureUsage::depthStencil),
             };
         }
 
@@ -1562,6 +1568,7 @@ namespace rachis::d3d12
         }
 
         const std::scoped_lock mappingLock(impl_->sparseMappingsMutex);
+        test::noteSparseMappingsLock();
         auto prepared = std::make_shared<PreparedSparseTextureMappingBatch>();
         prepared->nativeMappings.reserve(mappingCount);
         prepared->replacements.reserve(mappingCount);
@@ -2159,14 +2166,11 @@ namespace rachis::d3d12
             });
         }
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto destination = impl_->texture(destinationHandle);
         if (!mappingLock.owns_lock() && destination && (*destination)->sparse)
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             destination = impl_->texture(destinationHandle);
         }
         if (!destination)
@@ -2290,14 +2294,11 @@ namespace rachis::d3d12
             });
         }
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto source = impl_->texture(sourceHandle);
         if (!mappingLock.owns_lock() && source && (*source)->sparse)
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             source = impl_->texture(sourceHandle);
         }
         if (!source)

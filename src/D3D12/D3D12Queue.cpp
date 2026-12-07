@@ -668,7 +668,7 @@ namespace rachis::d3d12
             while (true)
             {
                 PendingEntry retired;
-                PoolEntryRetentions retentions;
+                std::optional<PoolEntryRetentions> retentions;
                 {
                     const std::scoped_lock lock(state.retirementMutex);
                     if (state.pending.empty() || state.pending.front().fenceValue > completed)
@@ -677,7 +677,7 @@ namespace rachis::d3d12
                     }
                     retired = std::move(state.pending.front());
                     state.pending.pop_front();
-                    retentions = takePoolEntryRetentions(*retired.entry);
+                    retentions.emplace(takePoolEntryRetentions(*retired.entry));
                     const std::scoped_lock poolLock(retired.pool->mutex);
                     retired.entry->allocatorClean = false;
                     retired.pool->available.push_back(retired.entry);
@@ -3389,22 +3389,62 @@ namespace rachis::d3d12
 
         void updateTileMappings(ID3D12CommandQueue& queue, std::span<const QueueManager::SparseTileUpdate> mappings)
         {
-            for (const auto& mapping : mappings)
+            SmallVector<D3D12_TILED_RESOURCE_COORDINATE, 16> coordinates;
+            SmallVector<D3D12_TILE_REGION_SIZE, 16> regions;
+            SmallVector<D3D12_TILE_RANGE_FLAGS, 16> rangeFlags;
+            SmallVector<UINT, 16> heapOffsets;
+            SmallVector<UINT, 16> rangeTileCounts;
+
+            std::size_t cursor = 0;
+            while (cursor < mappings.size())
             {
-                const D3D12_TILE_RANGE_FLAGS rangeFlag =
-                    mapping.heap == nullptr ? D3D12_TILE_RANGE_FLAG_NULL : D3D12_TILE_RANGE_FLAG_NONE;
-                const UINT heapTileOffset = mapping.heapTileOffset;
-                const UINT tileCount = mapping.tileCount;
-                queue.UpdateTileMappings(mapping.resource,
-                                         1,
-                                         &mapping.coordinate,
-                                         &mapping.region,
-                                         mapping.heap,
-                                         1,
-                                         &rangeFlag,
-                                         &heapTileOffset,
-                                         &tileCount,
+                auto* const resource = mappings[cursor].resource;
+                auto* const heap = mappings[cursor].heap;
+                coordinates.clear();
+                regions.clear();
+                rangeFlags.clear();
+                heapOffsets.clear();
+                rangeTileCounts.clear();
+
+                while (cursor < mappings.size() && mappings[cursor].resource == resource &&
+                       mappings[cursor].heap == heap)
+                {
+                    const auto& mapping = mappings[cursor];
+                    coordinates.push_back(mapping.coordinate);
+                    regions.push_back(mapping.region);
+
+                    const D3D12_TILE_RANGE_FLAGS flag =
+                        heap == nullptr ? D3D12_TILE_RANGE_FLAG_NULL : D3D12_TILE_RANGE_FLAG_NONE;
+                    const UINT startOffset = heap == nullptr ? 0U : mapping.heapTileOffset;
+                    const bool canMergeWithPrevious =
+                        !rangeFlags.empty() && rangeFlags.back() == flag &&
+                        mapping.tileCount <= std::numeric_limits<UINT>::max() - rangeTileCounts.back() &&
+                        (heap == nullptr ||
+                         static_cast<std::uint64_t>(heapOffsets.back()) + rangeTileCounts.back() == startOffset);
+                    if (canMergeWithPrevious)
+                    {
+                        rangeTileCounts.back() += mapping.tileCount;
+                    }
+                    else
+                    {
+                        rangeFlags.push_back(flag);
+                        heapOffsets.push_back(startOffset);
+                        rangeTileCounts.push_back(mapping.tileCount);
+                    }
+                    ++cursor;
+                }
+
+                queue.UpdateTileMappings(resource,
+                                         static_cast<UINT>(coordinates.size()),
+                                         coordinates.data(),
+                                         regions.data(),
+                                         heap,
+                                         static_cast<UINT>(rangeFlags.size()),
+                                         rangeFlags.data(),
+                                         heapOffsets.data(),
+                                         rangeTileCounts.data(),
                                          D3D12_TILE_MAPPING_FLAG_NONE);
+                test::noteSparseUpdateTileMappingsCall();
             }
         }
 
@@ -3550,7 +3590,10 @@ namespace rachis::d3d12
             });
         }
 
-        auto& mappingState = impl_->queue(QueueType::graphics);
+        const bool canMapOnComputeQueue =
+            queueType == QueueType::compute &&
+            std::ranges::none_of(mappings, &SparseTileUpdate::requiresGraphicsQueue);
+        auto& mappingState = impl_->queue(canMapOnComputeQueue ? QueueType::compute : QueueType::graphics);
         auto& publicationState = impl_->queue(queueType);
         if (&publicationState == &mappingState)
         {

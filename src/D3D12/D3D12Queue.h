@@ -159,6 +159,7 @@ namespace rachis::d3d12
             D3D12_TILE_REGION_SIZE region{};
             std::uint32_t tileCount = 0;
             std::uint32_t heapTileOffset = 0;
+            bool requiresGraphicsQueue = true;
         };
         struct SparseMappingSubmission final
         {

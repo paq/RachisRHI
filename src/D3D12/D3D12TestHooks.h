@@ -138,6 +138,39 @@ namespace rachis::d3d12::test
         streamOutputClearCount().fetch_add(1, std::memory_order_relaxed);
     }
 
+    [[nodiscard]] inline std::atomic_uint64_t& sparseUpdateTileMappingsCallCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteSparseUpdateTileMappingsCall() noexcept
+    {
+        sparseUpdateTileMappingsCallCount().fetch_add(1, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& sparseMappingsLockCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteSparseMappingsLock() noexcept
+    {
+        sparseMappingsLockCount().fetch_add(1, std::memory_order_relaxed);
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& idleBindingSetInPlaceUpdateCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteIdleBindingSetInPlaceUpdate() noexcept
+    {
+        idleBindingSetInPlaceUpdateCount().fetch_add(1, std::memory_order_relaxed);
+    }
+
     [[nodiscard]] inline std::atomic_bool& nextSwapchainWaitDeviceLoss() noexcept
     {
         static std::atomic_bool s_value = false;

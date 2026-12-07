@@ -1,3 +1,5 @@
+#include "D3D12/D3D12TestHooks.h"
+#include "HeapAllocationCounter.h"
 #include "Rachis/Device.h"
 #include "RhiTestSupport.h"
 
@@ -1275,6 +1277,101 @@ TEST_CASE("one command buffer generates mipmaps for 1,000 textures of 12 levels 
     }
     const auto diagnostics = device.diagnosticCounts();
     CHECK(diagnostics.warnings == 0);
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}
+
+TEST_CASE("D3D12 idle binding-set resource updates mutate in place without O(N) deep-copy allocations",
+          "[size:medium][rhi][binding][warp]")
+{
+    if (!rachis::test::ThreadHeapAllocationCounter::available())
+    {
+        SKIP("Heap allocations are counted through the MSVC debug heap.");
+    }
+    auto device = createWarpDevice();
+
+    constexpr std::uint32_t arrayCount = 2048;
+    const std::array entries{
+        rachis::BindingLayoutEntry{
+            .binding = 0,
+            .type = rachis::BindingType::sampledTexture,
+            .visibility = rachis::ShaderStage::compute,
+            .count = arrayCount,
+            .flags = rachis::BindingFlag::partiallyBound,
+        },
+    };
+    auto layout = device.createBindingLayout({.entries = entries, .label = "Idle in-place array layout"});
+    REQUIRE(layout.has_value());
+
+    auto textureA = device.createTexture({
+        .width = 4,
+        .height = 4,
+        .format = rachis::Format::rgba8Unorm,
+        .usage = rachis::TextureUsage::sampled,
+    });
+    auto textureB = device.createTexture({
+        .width = 4,
+        .height = 4,
+        .format = rachis::Format::rgba8Unorm,
+        .usage = rachis::TextureUsage::sampled,
+    });
+    REQUIRE(textureA.has_value());
+    REQUIRE(textureB.has_value());
+    auto viewA = device.createTextureView({.texture = *textureA, .usage = rachis::TextureViewUsage::sampled});
+    auto viewB = device.createTextureView({.texture = *textureB, .usage = rachis::TextureViewUsage::sampled});
+    REQUIRE(viewA.has_value());
+    REQUIRE(viewB.has_value());
+
+    const auto pool = createSingleTypePool(device, 1, rachis::BindingType::sampledTexture, arrayCount);
+    const std::array initialWrites{
+        rachis::BindingWrite{.binding = 0, .arrayElement = 0, .resource = *viewA},
+        rachis::BindingWrite{.binding = 0, .arrayElement = 1, .resource = *viewB},
+    };
+    auto set = device.createBindingSet({.layout = *layout, .writes = initialWrites, .pool = pool});
+    REQUIRE(set.has_value());
+
+    const std::array warmupWrite{
+        rachis::BindingWrite{.binding = 0, .arrayElement = 1024, .resource = *viewA},
+    };
+    REQUIRE(device.updateBindingSet(*set, warmupWrite).has_value());
+
+    const auto statsBefore = device.bindingUpdateStatistics();
+    const auto inPlaceBefore =
+        rachis::d3d12::test::idleBindingSetInPlaceUpdateCount().load(std::memory_order_relaxed);
+    constexpr std::uint32_t iterations = 32;
+    rachis::test::ThreadHeapAllocationCounter counter;
+    const auto allocations = counter.count([&] {
+        for (std::uint32_t iteration = 0; iteration < iterations; ++iteration)
+        {
+            const std::array write{
+                rachis::BindingWrite{
+                    .binding = 0,
+                    .arrayElement = 512U + iteration,
+                    .resource = (iteration % 2U) == 0U ? *viewB : *viewA,
+                },
+            };
+            static_cast<void>(device.updateBindingSet(*set, write));
+        }
+    });
+    const auto inPlaceDelta =
+        rachis::d3d12::test::idleBindingSetInPlaceUpdateCount().load(std::memory_order_relaxed) - inPlaceBefore;
+    const auto statsAfter = device.bindingUpdateStatistics();
+    CAPTURE(inPlaceDelta, allocations);
+    CHECK(inPlaceDelta == iterations);
+    CHECK(allocations == 0);
+    CHECK(statsAfter.resourceDescriptorsPrepared - statsBefore.resourceDescriptorsPrepared == iterations);
+    CHECK(statsAfter.resourceDescriptorsPublished - statsBefore.resourceDescriptorsPublished == iterations);
+    CHECK(statsAfter.resourceTablePublishCount - statsBefore.resourceTablePublishCount == iterations);
+
+    REQUIRE(device.destroyBindingSet(*set).has_value());
+    REQUIRE(device.destroyBindingPool(pool).has_value());
+    REQUIRE(device.destroyBindingLayout(*layout).has_value());
+    REQUIRE(device.destroyTextureView(*viewB).has_value());
+    REQUIRE(device.destroyTextureView(*viewA).has_value());
+    REQUIRE(device.destroyTexture(*textureB).has_value());
+    REQUIRE(device.destroyTexture(*textureA).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
     CHECK(diagnostics.errors == 0);
     CHECK(diagnostics.corruptions == 0);
 }
