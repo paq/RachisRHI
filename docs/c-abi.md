@@ -45,6 +45,8 @@ Version 7 adds GPU-driven rendering. Modules built against version 6 must be reb
 - `rachis_compute_pipeline_desc` gains `required_subgroup_size`.
 - `RACHIS_SHADER_ALL` is now `0xc7`: it also contains `RACHIS_SHADER_TASK` and `RACHIS_SHADER_MESH`.
 
+New value: `RACHIS_FORMAT_D32_FLOAT_S8_UINT` (48), a 32-bit float depth format with an 8-bit stencil plane. Texture, view-format, and graphics depth-state formats accept it. Apple silicon Metal has no 24-bit depth format with stencil, so use this one there. Some Vulkan devices support only one of the two, and creating a texture in an unsupported format fails.
+
 New calls: `rachis_command_draw_indirect`, `rachis_command_draw_indexed_indirect`, `rachis_command_dispatch_indirect`, `rachis_command_dispatch_mesh`, `rachis_command_dispatch_mesh_indirect`, `rachis_command_fill_buffer`, `rachis_command_clear_storage_texture`, and `rachis_binding_set_update`.
 
 ## Creating a device
