@@ -1942,3 +1942,45 @@ TEST_CASE("D3D12 pool-wide reset and acquisition preserve pool partition invaria
     CHECK(pool->recordingCount() == 1U);
     CHECK(pool->checkIdlePartition());
 }
+
+TEST_CASE("D3D12 descriptor range volatility marks partially-bound and variable-count ranges volatile",
+          "[size:small][rhi][d3d12][root-signature][binding]")
+{
+    constexpr std::array resourceTypes{
+        rachis::BindingType::uniformBuffer,
+        rachis::BindingType::readOnlyStorageBuffer,
+        rachis::BindingType::storageBuffer,
+        rachis::BindingType::sampledTexture,
+        rachis::BindingType::storageTexture,
+        rachis::BindingType::dynamicUniformBuffer,
+        rachis::BindingType::dynamicReadOnlyStorageBuffer,
+        rachis::BindingType::dynamicStorageBuffer,
+        rachis::BindingType::accelerationStructure,
+        rachis::BindingType::minMipFeedback,
+        rachis::BindingType::mipRegionUsedFeedback,
+    };
+
+    for (const auto type : resourceTypes)
+    {
+        CHECK(selectDescriptorRangeVolatility(type, rachis::BindingFlag::none) ==
+              DescriptorRangeVolatility::staticKeepingBufferBoundsChecks);
+        CHECK(selectDescriptorRangeVolatility(type, rachis::BindingFlag::partiallyBound) ==
+              DescriptorRangeVolatility::volatileDescriptors);
+        CHECK(selectDescriptorRangeVolatility(type, rachis::BindingFlag::variableDescriptorCount) ==
+              DescriptorRangeVolatility::volatileDescriptors);
+        CHECK(selectDescriptorRangeVolatility(
+                  type, rachis::BindingFlag::partiallyBound | rachis::BindingFlag::variableDescriptorCount) ==
+              DescriptorRangeVolatility::volatileDescriptors);
+    }
+
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::none) ==
+          DescriptorRangeVolatility::staticSampler);
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::partiallyBound) ==
+          DescriptorRangeVolatility::volatileDescriptors);
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::variableDescriptorCount) ==
+          DescriptorRangeVolatility::volatileDescriptors);
+    CHECK(selectDescriptorRangeVolatility(
+              rachis::BindingType::sampler,
+              rachis::BindingFlag::partiallyBound | rachis::BindingFlag::variableDescriptorCount) ==
+          DescriptorRangeVolatility::volatileDescriptors);
+}

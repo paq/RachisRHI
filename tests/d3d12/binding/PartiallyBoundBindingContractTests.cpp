@@ -206,6 +206,151 @@ TEST_CASE("partially-bound arrays publish sparse copy-on-write descriptor versio
     CHECK(diagnostics.corruptions == 0);
 }
 
+TEST_CASE("partially-bound arrays tolerate unaccessed incompatible slot states under GPU validation",
+          "[size:medium][rhi][binding][bindless][compute][warp]")
+{
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::gpu,
+        .enableDred = true,
+        .diagnosticCallback = &printDiagnostic,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+    REQUIRE(rachis::test::requireCapabilities(device).partiallyBoundBindingArrays);
+
+    const auto bytecode = loadShader();
+    REQUIRE_FALSE(bytecode.empty());
+    auto shader = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = bytecode,
+        .entryPoint = "main",
+        .label = "Partially-bound GBV shader",
+        .shaderInterface = rachis::test::computeShaderInterface(
+            {2, 1, 1},
+            std::array{rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 4}}),
+    });
+    auto unusedZero = device.createBuffer({
+        .size = bindingSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copyDestination,
+    });
+    auto outputOne = device.createBuffer({
+        .size = bindingSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource,
+    });
+    auto outputThree = device.createBuffer({
+        .size = bindingSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource,
+    });
+    auto readback = device.createBuffer({
+        .size = 2 * bindingSize,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+    });
+    REQUIRE(shader.has_value());
+    REQUIRE(unusedZero.has_value());
+    REQUIRE(outputOne.has_value());
+    REQUIRE(outputThree.has_value());
+    REQUIRE(readback.has_value());
+
+    const std::array sparseEntries{
+        rachis::BindingLayoutEntry{
+            0,
+            rachis::BindingType::storageBuffer,
+            rachis::ShaderStage::compute,
+            4,
+            rachis::BindingFlag::partiallyBound,
+        },
+    };
+    auto bindingLayout = device.createBindingLayout({.entries = sparseEntries});
+    REQUIRE(bindingLayout.has_value());
+
+    // Populate slot 0 with a buffer that will be transitioned to copyDestination (not UAV) during dispatch;
+    // the compute shader only touches slots 1 and 3, which DESCRIPTORS_VOLATILE allows under GBV.
+    const std::array sparseWrites{
+        rachis::BindingWrite{0, 0, rachis::BufferBinding{*unusedZero, 0, bindingSize, sizeof(std::uint32_t)}},
+        rachis::BindingWrite{0, 1, rachis::BufferBinding{*outputOne, 0, bindingSize, sizeof(std::uint32_t)}},
+        rachis::BindingWrite{0, 3, rachis::BufferBinding{*outputThree, 0, bindingSize, sizeof(std::uint32_t)}},
+    };
+    auto bindingSet = rachis::test::createBindingSet(device, {.layout = *bindingLayout, .writes = sparseWrites});
+    REQUIRE(bindingSet.has_value());
+
+    const std::array layouts{*bindingLayout};
+    auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
+    REQUIRE(pipelineLayout.has_value());
+    auto pipeline = device.createComputePipeline({.layout = *pipelineLayout, .computeShader = *shader});
+    REQUIRE(pipeline.has_value());
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+    REQUIRE(command.has_value());
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *unusedZero,
+                                   .stagesBefore = rachis::PipelineStage::all,
+                                   .stagesAfter = rachis::PipelineStage::copy,
+                                   .accessBefore = rachis::Access::common,
+                                   .accessAfter = rachis::Access::copyDestination,
+                               })
+                .has_value());
+    for (const auto output : {*outputOne, *outputThree})
+    {
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = output,
+                                       .stagesBefore = rachis::PipelineStage::all,
+                                       .stagesAfter = rachis::PipelineStage::computeShader,
+                                       .accessBefore = rachis::Access::common,
+                                       .accessAfter = rachis::Access::unorderedAccess,
+                                   })
+                    .has_value());
+    }
+    REQUIRE(device.bindComputePipeline(*command, *pipeline).has_value());
+    REQUIRE(device.bindComputeBindingSet(*command, 0, *bindingSet).has_value());
+    REQUIRE(device.dispatch(*command, 1).has_value());
+    for (const auto output : {*outputOne, *outputThree})
+    {
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = output,
+                                       .stagesBefore = rachis::PipelineStage::computeShader,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::unorderedAccess,
+                                       .accessAfter = rachis::Access::copySource,
+                                   })
+                    .has_value());
+    }
+    REQUIRE(device.copyBuffer(*command, {*outputOne, 0, *readback, 0, bindingSize}).has_value());
+    REQUIRE(device.copyBuffer(*command, {*outputThree, 0, *readback, bindingSize, bindingSize}).has_value());
+
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted.has_value());
+    REQUIRE(device.wait(*submitted).has_value());
+
+    auto mapped = device.mapBuffer(*readback);
+    REQUIRE(mapped.has_value());
+    CHECK(readValue(mapped->data, 0) == 101);
+    CHECK(readValue(mapped->data, bindingSize) == 103);
+    REQUIRE(device.unmapBuffer(*readback).has_value());
+
+    REQUIRE(device.destroyPipeline(*pipeline).has_value());
+    REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
+    REQUIRE(device.destroyShaderModule(*shader).has_value());
+    REQUIRE(device.destroyBindingSet(*bindingSet).has_value());
+    REQUIRE(device.destroyBindingLayout(*bindingLayout).has_value());
+    REQUIRE(device.destroyBuffer(*readback).has_value());
+    REQUIRE(device.destroyBuffer(*outputThree).has_value());
+    REQUIRE(device.destroyBuffer(*outputOne).has_value());
+    REQUIRE(device.destroyBuffer(*unusedZero).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.warnings == 0);
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}
+
 TEST_CASE("partially-bound arrays materialize placeholders for every descriptor class",
           "[size:medium][rhi][binding][warp]")
 {

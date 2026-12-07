@@ -662,10 +662,23 @@ namespace rachis::d3d12
             return D3D12_ROOT_PARAMETER_TYPE_CBV;
         }
 
-        [[nodiscard]] constexpr D3D12_DESCRIPTOR_RANGE_FLAGS resourceRangeFlags() noexcept
+        [[nodiscard]] constexpr D3D12_DESCRIPTOR_RANGE_FLAGS descriptorRangeFlags(BindingType type,
+                                                                                  BindingFlag flags) noexcept
         {
-            return D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS |
-                   D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+            switch (selectDescriptorRangeVolatility(type, flags))
+            {
+            case DescriptorRangeVolatility::staticSampler:
+                return D3D12_DESCRIPTOR_RANGE_FLAG_NONE;
+            case DescriptorRangeVolatility::volatileDescriptors:
+                return type == BindingType::sampler
+                           ? D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE
+                           : (D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE |
+                              D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE);
+            case DescriptorRangeVolatility::staticKeepingBufferBoundsChecks:
+                return D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS |
+                       D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+            }
+            return D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
         }
 
         [[nodiscard]] constexpr DXGI_FORMAT nativeFormat(Format value) noexcept
@@ -1302,20 +1315,20 @@ namespace rachis::d3d12
                 {
                     continue;
                 }
+                const auto rangeFlags = descriptorRangeFlags(entry.entry.type, entry.entry.flags);
                 if (entry.entry.type == BindingType::sampler)
                 {
-                    ranges.samplers[setIndex].add(
-                        entry, setIndex, entry.descriptorOffset, D3D12_DESCRIPTOR_RANGE_FLAG_NONE);
+                    ranges.samplers[setIndex].add(entry, setIndex, entry.descriptorOffset, rangeFlags);
                 }
                 else if (!isDynamic)
                 {
-                    ranges.resources[setIndex].add(entry, setIndex, entry.descriptorOffset, resourceRangeFlags());
+                    ranges.resources[setIndex].add(entry, setIndex, entry.descriptorOffset, rangeFlags);
                 }
                 else
                 {
                     auto& table = slotPlan.resourceTableIsPerBind() ? ranges.resources[setIndex]
                                                                     : ranges.dynamicResources[setIndex];
-                    table.add(entry, setIndex, slotPlan.dynamicTableOffsets[firstDynamicIndex], resourceRangeFlags());
+                    table.add(entry, setIndex, slotPlan.dynamicTableOffsets[firstDynamicIndex], rangeFlags);
                 }
             }
         }

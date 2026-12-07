@@ -198,6 +198,223 @@ TEST_CASE("variable-count tails execute dynamically indexed sparse descriptors",
     CHECK(diagnostics.corruptions == 0);
 }
 
+TEST_CASE("variable-count root descriptor ranges use DESCRIPTORS_VOLATILE under GPU validation and shared-heap writes",
+          "[size:medium][rhi][binding][bindless][compute][warp]")
+{
+    // D3D12_MESSAGE_ID_CREATE_ROOT_SIGNATURE_UNBOUNDED_STATIC_DESCRIPTOR_RANGE (1277)
+    constexpr std::uint32_t unboundedStaticRangeMessageId = 1277;
+
+    struct DiagnosticCapture final
+    {
+        std::uint32_t unboundedStaticRangeMessages = 0;
+    };
+
+    DiagnosticCapture capture{};
+    const auto callback = +[](const rachis::DiagnosticMessage& message, void* userData) noexcept {
+        if (message.nativeId == unboundedStaticRangeMessageId)
+        {
+            ++static_cast<DiagnosticCapture*>(userData)->unboundedStaticRangeMessages;
+        }
+        printDiagnostic(message, nullptr);
+    };
+
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::gpu,
+        .enableDred = true,
+        .diagnosticCallback = callback,
+        .diagnosticUserData = &capture,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+    REQUIRE(rachis::test::requireCapabilities(device).variableDescriptorCountBindingArrays);
+
+    // Verify unbounded sampler tails also serialize as DESCRIPTORS_VOLATILE with no 1277 info diagnostic.
+    const std::array samplerVariableEntries{
+        rachis::BindingLayoutEntry{
+            0,
+            rachis::BindingType::sampler,
+            rachis::ShaderStage::compute,
+            rachis::unboundedBindingCount,
+            variableFlags(),
+        },
+    };
+    auto samplerLayout = device.createBindingLayout({.entries = samplerVariableEntries});
+    REQUIRE(samplerLayout.has_value());
+    const std::array samplerLayouts{*samplerLayout};
+    auto samplerPipelineLayout = device.createPipelineLayout({.bindingLayouts = samplerLayouts});
+    REQUIRE(samplerPipelineLayout.has_value());
+    REQUIRE(device.destroyPipelineLayout(*samplerPipelineLayout).has_value());
+    REQUIRE(device.destroyBindingLayout(*samplerLayout).has_value());
+
+    const auto bytecode = loadShader();
+    REQUIRE_FALSE(bytecode.empty());
+    auto shader = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = bytecode,
+        .entryPoint = "main",
+        .label = "Variable descriptor GBV shader",
+        .shaderInterface = rachis::test::computeShaderInterface(
+            {2, 1, 1},
+            std::array{rachis::ShaderBindingRequirement{
+                0, 0, rachis::ShaderResourceType::storageBuffer, rachis::unboundedBindingCount}}),
+    });
+    auto outputOne = device.createBuffer({
+        .size = bindingSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource,
+    });
+    auto outputThree = device.createBuffer({
+        .size = bindingSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource,
+    });
+    auto neighborBuffer = device.createBuffer({
+        .size = 2 * bindingSize,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::constant,
+    });
+    auto readback = device.createBuffer({
+        .size = 2 * bindingSize,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+    });
+    REQUIRE(shader.has_value());
+    REQUIRE(outputOne.has_value());
+    REQUIRE(outputThree.has_value());
+    REQUIRE(neighborBuffer.has_value());
+    REQUIRE(readback.has_value());
+
+    const std::array variableEntries{
+        rachis::BindingLayoutEntry{
+            0,
+            rachis::BindingType::storageBuffer,
+            rachis::ShaderStage::compute,
+            rachis::unboundedBindingCount,
+            variableFlags(),
+        },
+    };
+    // Unpromoted dynamic storage buffer array forces DynamicDescriptorArena writes in the top of the shared 1M heap.
+    const std::array dynamicEntries{
+        rachis::BindingLayoutEntry{
+            0,
+            rachis::BindingType::dynamicStorageBuffer,
+            rachis::ShaderStage::compute,
+            2,
+        },
+    };
+    auto variableLayout = device.createBindingLayout({.entries = variableEntries});
+    auto dynamicLayout = device.createBindingLayout({.entries = dynamicEntries});
+    REQUIRE(variableLayout.has_value());
+    REQUIRE(dynamicLayout.has_value());
+
+    const std::array writes{
+        rachis::BindingWrite{0, 1, rachis::BufferBinding{*outputOne, 0, bindingSize, sizeof(std::uint32_t)}},
+        rachis::BindingWrite{0, 3, rachis::BufferBinding{*outputThree, 0, bindingSize, sizeof(std::uint32_t)}},
+    };
+    auto bindingSet = rachis::test::createBindingSet(device,
+                                                     {
+                                                         .layout = *variableLayout,
+                                                         .writes = writes,
+                                                         .variableDescriptorCount = 4,
+                                                     });
+    REQUIRE(bindingSet.has_value());
+
+    const std::array dynamicWrites{
+        rachis::BindingWrite{0, 0, rachis::BufferBinding{*neighborBuffer, 0, bindingSize, sizeof(std::uint32_t)}},
+        rachis::BindingWrite{
+            0, 1, rachis::BufferBinding{*neighborBuffer, bindingSize, bindingSize, sizeof(std::uint32_t)}},
+    };
+    auto dynamicSet = rachis::test::createBindingSet(device, {.layout = *dynamicLayout, .writes = dynamicWrites});
+    REQUIRE(dynamicSet.has_value());
+
+    const std::array pipelineLayouts{*variableLayout, *dynamicLayout};
+    auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = pipelineLayouts});
+    REQUIRE(pipelineLayout.has_value());
+    auto pipeline = device.createComputePipeline({
+        .layout = *pipelineLayout,
+        .computeShader = *shader,
+    });
+    REQUIRE(pipeline.has_value());
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+    REQUIRE(command.has_value());
+    for (const auto buffer : {*outputOne, *outputThree, *neighborBuffer})
+    {
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = buffer,
+                                       .stagesBefore = rachis::PipelineStage::all,
+                                       .stagesAfter = rachis::PipelineStage::computeShader,
+                                       .accessBefore = rachis::Access::common,
+                                       .accessAfter = rachis::Access::unorderedAccess,
+                                   })
+                    .has_value());
+    }
+    REQUIRE(device.bindComputePipeline(*command, *pipeline).has_value());
+    REQUIRE(device.bindComputeBindingSet(*command, 0, *bindingSet).has_value());
+    const std::array<std::uint32_t, 2> dynamicOffsets{0, 0};
+    REQUIRE(device.bindComputeBindingSet(*command, 1, *dynamicSet, dynamicOffsets).has_value());
+
+    // Mutate higher shared-heap slots while the unbounded command list is still open and recording.
+    const std::array neighborWrites{
+        rachis::BindingWrite{0, 0, rachis::BufferBinding{*neighborBuffer, 0, bindingSize, sizeof(std::uint32_t)}},
+    };
+    auto neighborSet = rachis::test::createBindingSet(
+        device, {.layout = *variableLayout, .writes = neighborWrites, .variableDescriptorCount = 4});
+    REQUIRE(neighborSet.has_value());
+    REQUIRE(device.updateBindingSet(*neighborSet, neighborWrites).has_value());
+
+    REQUIRE(device.dispatch(*command, 1).has_value());
+    for (const auto output : {*outputOne, *outputThree})
+    {
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = output,
+                                       .stagesBefore = rachis::PipelineStage::computeShader,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::unorderedAccess,
+                                       .accessAfter = rachis::Access::copySource,
+                                   })
+                    .has_value());
+    }
+    REQUIRE(device.copyBuffer(*command, {*outputOne, 0, *readback, 0, bindingSize}).has_value());
+    REQUIRE(device.copyBuffer(*command, {*outputThree, 0, *readback, bindingSize, bindingSize}).has_value());
+
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted.has_value());
+    // Mutate neighbor descriptor slots again while the submission is in flight.
+    const std::array clearNeighbor{
+        rachis::BindingWrite{.binding = 0, .arrayElement = 0, .resource = std::monostate{}},
+    };
+    REQUIRE(device.updateBindingSet(*neighborSet, clearNeighbor).has_value());
+    REQUIRE(device.wait(*submitted).has_value());
+
+    auto mapped = device.mapBuffer(*readback);
+    REQUIRE(mapped.has_value());
+    CHECK(readValue(mapped->data, 0) == 201);
+    CHECK(readValue(mapped->data, bindingSize) == 203);
+    REQUIRE(device.unmapBuffer(*readback).has_value());
+
+    REQUIRE(device.destroyPipeline(*pipeline).has_value());
+    REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
+    REQUIRE(device.destroyShaderModule(*shader).has_value());
+    REQUIRE(device.destroyBindingSet(*neighborSet).has_value());
+    REQUIRE(device.destroyBindingSet(*dynamicSet).has_value());
+    REQUIRE(device.destroyBindingSet(*bindingSet).has_value());
+    REQUIRE(device.destroyBindingLayout(*dynamicLayout).has_value());
+    REQUIRE(device.destroyBindingLayout(*variableLayout).has_value());
+    REQUIRE(device.destroyBuffer(*readback).has_value());
+    REQUIRE(device.destroyBuffer(*neighborBuffer).has_value());
+    REQUIRE(device.destroyBuffer(*outputThree).has_value());
+    REQUIRE(device.destroyBuffer(*outputOne).has_value());
+
+    CHECK(capture.unboundedStaticRangeMessages == 0);
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.warnings == 0);
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}
+
 TEST_CASE("variable-count tails enforce layout and set boundaries", "[size:medium][rhi][binding][bindless][warp]")
 {
     auto created = rachis::createDevice(rachis::DeviceDesc{
