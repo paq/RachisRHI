@@ -36,8 +36,14 @@ void rxMetalTestRelease(void* object);
 void rxMetalTestPumpMainRunLoop(double seconds);
 [[nodiscard]] void* rxMetalTestCreateWindow(void* layer, double x, double y, double width, double height, void** view);
 [[nodiscard]] void* rxMetalTestCreateCoverWindow(double x, double y, double width, double height);
+[[nodiscard]] void* rxMetalTestCreateUnorderedWindow(
+    void* layer, double x, double y, double width, double height, void** view);
+void rxMetalTestOrderWindowFront(void* window);
 void rxMetalTestOrderWindowOut(void* window);
 [[nodiscard]] bool rxMetalTestWindowOccluded(void* window);
 [[nodiscard]] bool rxMetalTestWaitForWindowOcclusion(void* window, bool occluded, double seconds);
 void rxMetalTestPostWindowOcclusionChange();
+void rxMetalTestPostWindowMiniaturize();
+void rxMetalTestPostWindowDeminiaturize();
+[[nodiscard]] bool rxMetalTestSetWindowMiniaturized(void* window, bool miniaturized, double seconds);
 [[nodiscard]] bool rxMetalTestWindowNotificationNamesMatch();

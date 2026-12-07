@@ -498,6 +498,36 @@ namespace
         }
     };
 
+    struct InjectedMiniaturize final
+    {
+        InjectedMiniaturize() noexcept = default;
+
+        ~InjectedMiniaturize()
+        {
+            rachis::metal::test::injectedWindowMiniaturized().store(false, std::memory_order_release);
+            rachis::metal::test::injectedWindowOccluded().store(false, std::memory_order_release);
+            rxMetalTestPostWindowOcclusionChange();
+        }
+
+        InjectedMiniaturize(const InjectedMiniaturize&) = delete;
+        InjectedMiniaturize& operator=(const InjectedMiniaturize&) = delete;
+        InjectedMiniaturize(InjectedMiniaturize&&) = delete;
+        InjectedMiniaturize& operator=(InjectedMiniaturize&&) = delete;
+
+        static void minimize()
+        {
+            rachis::metal::test::injectedWindowMiniaturized().store(true, std::memory_order_release);
+            rachis::metal::test::injectedWindowOccluded().store(true, std::memory_order_release);
+            rxMetalTestPostWindowMiniaturize();
+        }
+
+        static void restoreSilently()
+        {
+            rachis::metal::test::injectedWindowMiniaturized().store(false, std::memory_order_release);
+            rachis::metal::test::injectedWindowOccluded().store(false, std::memory_order_release);
+        }
+    };
+
     struct DrawableGateRelease final
     {
         std::shared_ptr<rachis::metal::MetalCommitFeedbackGate> gate =
@@ -599,6 +629,9 @@ TEST_CASE("Metal acquire on a worker sees window occlusion from the notification
     });
     REQUIRE(swapchain);
     const InjectedOcclusion occlusion;
+    const auto first = presentFrameOnWorker(device, *swapchain);
+    REQUIRE(first.presented);
+    REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
 
     SECTION("an occlusion change seen before the next acquire skips nextDrawable")
     {
@@ -674,6 +707,203 @@ TEST_CASE("Metal acquire on a worker sees window occlusion from the notification
         CHECK(image->width == 32);
         CHECK(image->height == 24);
         REQUIRE(device.cancelSwapchainImage(*swapchain).has_value());
+    }
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Metal acquire right after a window is restored does not see stale cached visibility",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "restore surface",
+    });
+    REQUIRE(surface);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "restore drawable",
+    });
+    REQUIRE(swapchain);
+    const InjectedMiniaturize window;
+    const auto first = presentFrameOnWorker(device, *swapchain);
+    REQUIRE(first.presented);
+    REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
+
+    InjectedMiniaturize::minimize();
+    const auto minimized = presentFrameOnWorker(device, *swapchain);
+    REQUIRE(minimized.acquireError.has_value());
+    CHECK(*minimized.acquireError == rachis::ErrorCode::notReady);
+
+    SECTION("a restore reported before occlusionState catches up lets the next frame through")
+    {
+        rachis::metal::test::injectedWindowMiniaturized().store(false, std::memory_order_release);
+        rxMetalTestPostWindowDeminiaturize();
+        const auto restored = presentFrameOnWorker(device, *swapchain);
+        CHECK_FALSE(restored.acquireError.has_value());
+        CHECK(restored.presented);
+
+        rxMetalTestPostWindowOcclusionChange();
+        const auto covered = acquireAndCancel(device, *swapchain);
+        REQUIRE(covered.error.has_value());
+        CHECK(*covered.error == rachis::ErrorCode::notReady);
+        CHECK(covered.elapsed < occludedAcquireBound);
+
+        InjectedOcclusion::set(false);
+        const auto shown = presentFrameOnWorker(device, *swapchain);
+        CHECK(shown.presented);
+    }
+
+    SECTION("an acquire on the main thread before the restore notification reaches the surface")
+    {
+        InjectedMiniaturize::restoreSilently();
+        auto image = device.acquireNextImage(*swapchain);
+        REQUIRE(image);
+        const auto status = presentAcquired(device, *swapchain, *image);
+        REQUIRE(status.has_value());
+        CHECK(*status == rachis::PresentStatus::presented);
+    }
+
+    SECTION("a worker acquire before the restore notification asks the main thread to re-read")
+    {
+        InjectedMiniaturize::restoreSilently();
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        const auto started = std::chrono::steady_clock::now();
+        static_cast<void>(presentFrameOnWorker(device, *swapchain));
+        rxMetalTestDrainMainQueue();
+        const auto next = presentFrameOnWorker(device, *swapchain);
+        CHECK(next.presented);
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(200));
+    }
+
+    REQUIRE(device.waitIdle().has_value());
+    REQUIRE(device.destroySwapchain(*swapchain).has_value());
+    REQUIRE(device.destroySurface(*surface).has_value());
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Metal occlusion does not block a surface until its first present",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "first present surface",
+    });
+    REQUIRE(surface);
+    const InjectedOcclusion occlusion;
+    InjectedOcclusion::set(true);
+    rxMetalTestDrainMainQueue();
+
+    auto caps = device.querySurfaceCapabilities(*surface);
+    REQUIRE(caps);
+    CHECK(caps->preferredWidth == 64);
+    CHECK(caps->preferredHeight == 48);
+    auto swapchain = device.createSwapchain({
+        .surface = *surface,
+        .width = 64,
+        .height = 48,
+        .imageCount = 1,
+        .format = rachis::Format::bgra8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .presentMode = rachis::PresentMode::fifo,
+        .label = "first present drawable",
+    });
+    REQUIRE(swapchain);
+    auto timing = device.querySwapchainFrameTiming(*swapchain);
+    REQUIRE(timing);
+    CHECK_FALSE(timing->hidden);
+
+    SECTION("an occluded surface acquires and presents its first frame, then reports notReady")
+    {
+        const auto first = presentFrameOnWorker(device, *swapchain);
+        CHECK_FALSE(first.acquireError.has_value());
+        CHECK(first.acquired);
+        CHECK(first.presented);
+
+        const auto covered = acquireAndCancel(device, *swapchain);
+        REQUIRE(covered.error.has_value());
+        CHECK(*covered.error == rachis::ErrorCode::notReady);
+        CHECK(covered.elapsed < occludedAcquireBound);
+        timing = device.querySwapchainFrameTiming(*swapchain);
+        REQUIRE(timing);
+        CHECK(timing->hidden);
+
+        InjectedOcclusion::set(false);
+        const auto shown = presentFrameOnWorker(device, *swapchain);
+        CHECK(shown.acquired);
+        CHECK(shown.presented);
+    }
+
+    SECTION("a canceled first acquire leaves the surface ungated")
+    {
+        const auto canceled = acquireAndCancel(device, *swapchain);
+        CHECK_FALSE(canceled.error.has_value());
+        const auto first = presentFrameOnWorker(device, *swapchain);
+        CHECK(first.presented);
+    }
+
+    SECTION("a recreated swapchain keeps the gate once the surface has presented")
+    {
+        const auto first = presentFrameOnWorker(device, *swapchain);
+        REQUIRE(first.presented);
+        REQUIRE(device.waitIdle().has_value());
+        REQUIRE(device.destroySwapchain(*swapchain).has_value());
+        swapchain = device.createSwapchain({
+            .surface = *surface,
+            .width = 64,
+            .height = 48,
+            .imageCount = 1,
+            .format = rachis::Format::bgra8Unorm,
+            .usage = rachis::TextureUsage::renderTarget,
+            .presentMode = rachis::PresentMode::fifo,
+            .label = "recreated drawable",
+        });
+        REQUIRE(swapchain);
+        const auto covered = acquireAndCancel(device, *swapchain);
+        REQUIRE(covered.error.has_value());
+        CHECK(*covered.error == rachis::ErrorCode::notReady);
+        CHECK(covered.elapsed < occludedAcquireBound);
+    }
+
+    SECTION("a hidden view still blocks a surface that has never presented")
+    {
+        rxMetalTestSetViewHidden(view, true);
+        rxMetalTestDrainMainQueue();
+        const auto hidden = acquireAndCancel(device, *swapchain);
+        REQUIRE(hidden.error.has_value());
+        CHECK(*hidden.error == rachis::ErrorCode::notReady);
+        CHECK(hidden.elapsed < occludedAcquireBound);
+        rxMetalTestSetViewHidden(view, false);
+        rxMetalTestDrainMainQueue();
     }
 
     REQUIRE(device.waitIdle().has_value());
@@ -857,6 +1087,205 @@ TEST_CASE("Metal acquire and present treat a window covered by another window as
     rxMetalTestRelease(window);
     rxMetalTestRelease(layer);
     CHECK(device.diagnosticCounts().errors == 0);
+}
+
+namespace
+{
+
+    struct FirstPresentWindow final
+    {
+        void* layer = nullptr;
+        void* view = nullptr;
+        void* window = nullptr;
+    };
+
+    void releaseFirstPresentWindow(const FirstPresentWindow& host)
+    {
+        rxMetalTestOrderWindowOut(host.window);
+        rxMetalTestRelease(host.view);
+        rxMetalTestRelease(host.window);
+        rxMetalTestRelease(host.layer);
+    }
+
+    void presentFirstFrameBeforeShowing(const FirstPresentWindow& host, void* cover, const char* label)
+    {
+        auto created = rachis::createDevice(metalDesc());
+        REQUIRE(created);
+        auto device = std::move(*created);
+        auto surface = device.createSurface({
+            .kind = rachis::SurfaceKind::caMetalLayer,
+            .windowHandle = host.layer,
+            .displayHandle = host.view,
+            .label = label,
+        });
+        REQUIRE(surface);
+        auto swapchain = device.createSwapchain({
+            .surface = *surface,
+            .width = 160,
+            .height = 120,
+            .imageCount = 1,
+            .format = rachis::Format::bgra8Unorm,
+            .usage = rachis::TextureUsage::renderTarget,
+            .presentMode = rachis::PresentMode::fifo,
+            .label = label,
+        });
+        REQUIRE(swapchain);
+
+        const auto started = std::chrono::steady_clock::now();
+        const auto first = presentFrameOnWorker(device, *swapchain);
+        CHECK(std::chrono::steady_clock::now() - started < std::chrono::milliseconds(400));
+        CHECK_FALSE(first.acquireError.has_value());
+        CHECK(first.acquired);
+        CHECK(first.presented);
+
+        for (int attempt = 0; attempt < 3; ++attempt)
+        {
+            TimedAcquire hidden;
+            std::thread worker([&] { hidden = acquireAndCancel(device, *swapchain); });
+            worker.join();
+            REQUIRE(hidden.error.has_value());
+            CHECK(*hidden.error == rachis::ErrorCode::notReady);
+            CHECK(hidden.elapsed < occludedAcquireBound);
+        }
+
+        if (cover != nullptr)
+        {
+            rxMetalTestOrderWindowOut(cover);
+        }
+        else
+        {
+            rxMetalTestOrderWindowFront(host.window);
+        }
+        if (rxMetalTestWaitForWindowOcclusion(host.window, false, 5.0))
+        {
+            rxMetalTestDrainMainQueue();
+            const auto shown = presentFrameOnWorker(device, *swapchain);
+            CHECK(shown.acquired);
+            CHECK(shown.presented);
+        }
+        else
+        {
+            WARN("The window server did not report the shown window as visible; skipping the recovery check.");
+        }
+
+        REQUIRE(device.waitIdle().has_value());
+        REQUIRE(device.destroySwapchain(*swapchain).has_value());
+        REQUIRE(device.destroySurface(*surface).has_value());
+        CHECK(device.diagnosticCounts().errors == 0);
+    }
+
+} // namespace
+
+TEST_CASE("Metal presents the first frame of a window that opens under a floating window",
+          "[size:large][requires:InteractiveDesktop][rhi][metal][surface][gpu][regression]")
+{
+    if (rxMetalTestScreenCount() == 0)
+    {
+        SKIP("No screen is attached to this session.");
+    }
+    void* const cover = rxMetalTestCreateCoverWindow(100.0, 100.0, 400.0, 400.0);
+    REQUIRE(cover != nullptr);
+    FirstPresentWindow host{.layer = rxMetalTestCreateLayer(160, 120)};
+    host.window = rxMetalTestCreateWindow(host.layer, 200.0, 200.0, 160.0, 120.0, &host.view);
+    REQUIRE(host.window != nullptr);
+    if (!rxMetalTestWaitForWindowOcclusion(host.window, true, 2.0))
+    {
+        rxMetalTestOrderWindowOut(cover);
+        rxMetalTestRelease(cover);
+        releaseFirstPresentWindow(host);
+        SKIP("The window server did not report the window under the floating window as occluded.");
+    }
+
+    presentFirstFrameBeforeShowing(host, cover, "window opened under a floating window");
+
+    rxMetalTestRelease(cover);
+    releaseFirstPresentWindow(host);
+}
+
+TEST_CASE("Metal presents the first frame of a window before it is ordered front",
+          "[size:large][requires:InteractiveDesktop][rhi][metal][surface][gpu][regression]")
+{
+    if (rxMetalTestScreenCount() == 0)
+    {
+        SKIP("No screen is attached to this session.");
+    }
+    FirstPresentWindow host{.layer = rxMetalTestCreateLayer(160, 120)};
+    host.window = rxMetalTestCreateUnorderedWindow(host.layer, 200.0, 200.0, 160.0, 120.0, &host.view);
+    REQUIRE(host.window != nullptr);
+    CHECK(rxMetalTestWindowOccluded(host.window));
+
+    presentFirstFrameBeforeShowing(host, nullptr, "window not yet ordered front");
+
+    releaseFirstPresentWindow(host);
+}
+
+TEST_CASE("Metal acquires the first frame after each restore in a minimize and restore loop",
+          "[size:large][requires:InteractiveDesktop][rhi][metal][surface][gpu][regression]")
+{
+    if (rxMetalTestScreenCount() == 0)
+    {
+        SKIP("No screen is attached to this session.");
+    }
+    FirstPresentWindow host{.layer = rxMetalTestCreateLayer(160, 120)};
+    host.window = rxMetalTestCreateWindow(host.layer, 200.0, 200.0, 160.0, 120.0, &host.view);
+    REQUIRE(host.window != nullptr);
+    {
+        auto created = rachis::createDevice(metalDesc());
+        REQUIRE(created);
+        auto device = std::move(*created);
+        auto surface = device.createSurface({
+            .kind = rachis::SurfaceKind::caMetalLayer,
+            .windowHandle = host.layer,
+            .displayHandle = host.view,
+            .label = "minimize loop",
+        });
+        REQUIRE(surface);
+        auto swapchain = device.createSwapchain({
+            .surface = *surface,
+            .width = 160,
+            .height = 120,
+            .imageCount = 1,
+            .format = rachis::Format::bgra8Unorm,
+            .usage = rachis::TextureUsage::renderTarget,
+            .presentMode = rachis::PresentMode::fifo,
+            .label = "minimize loop",
+        });
+        REQUIRE(swapchain);
+        REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
+
+        constexpr int cycles = 24;
+        int restoredFrames = 0;
+        int completedCycles = 0;
+        for (int cycle = 0; cycle < cycles; ++cycle)
+        {
+            if (!rxMetalTestSetWindowMiniaturized(host.window, true, 3.0))
+            {
+                break;
+            }
+            const auto minimized = presentFrameOnWorker(device, *swapchain);
+            CHECK_FALSE(minimized.presented);
+            if (!rxMetalTestSetWindowMiniaturized(host.window, false, 3.0))
+            {
+                break;
+            }
+            const auto restored = presentFrameOnWorker(device, *swapchain);
+            INFO("cycle " << cycle);
+            CHECK_FALSE(restored.acquireError.has_value());
+            restoredFrames += restored.presented ? 1 : 0;
+            ++completedCycles;
+        }
+        if (completedCycles == 0)
+        {
+            WARN("The window server did not minimize the test window; skipping the minimize and restore loop.");
+        }
+        CHECK(restoredFrames == completedCycles);
+
+        REQUIRE(device.waitIdle().has_value());
+        REQUIRE(device.destroySwapchain(*swapchain).has_value());
+        REQUIRE(device.destroySurface(*surface).has_value());
+        CHECK(device.diagnosticCounts().errors == 0);
+    }
+    releaseFirstPresentWindow(host);
 }
 
 TEST_CASE("Metal surfaces leave the CAMetalLayer unchanged until a swapchain configures it",

@@ -971,14 +971,24 @@ namespace rachis::metal
 
         __strong id view = nil;
         __strong id windowObserver = nil;
-        std::atomic<bool> hidden{false};
+        std::atomic<bool> viewHidden{false};
+        std::atomic<bool> windowHidden{false};
+        std::atomic<bool> presented{false};
         std::atomic<bool> onScreen{true};
         std::atomic<std::uint64_t> minRefreshIntervalNs{0};
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
         std::atomic<std::uint64_t> refreshedNs{0};
         std::atomic<bool> refreshQueued{false};
+        bool awaitingRestoredOcclusion = false;
+        std::uint64_t restoredNs = 0;
         std::mutex waiterMutex;
         std::weak_ptr<MetalDrawableFetch> waiter;
+
+        [[nodiscard]] bool hidden() const noexcept
+        {
+            return viewHidden.load(std::memory_order_acquire) ||
+                   (presented.load(std::memory_order_acquire) && windowHidden.load(std::memory_order_acquire));
+        }
     };
 
     struct MetalSurfaceRecord final
