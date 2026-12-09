@@ -3971,12 +3971,12 @@ TEST_CASE("C ABI queries format properties across all formats and clears SINT st
           RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(properties.features == 0U);
     properties.features = 0xBEEFU;
-    CHECK(
-        rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D32_FLOAT_S8_UINT + 1, &properties, &error) ==
-        RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_device_query_format_properties(
+              device.get(), RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB + 1, &properties, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(properties.features == 0U);
 
-    for (std::uint32_t format = RACHIS_FORMAT_R8_UNORM; format <= RACHIS_FORMAT_D32_FLOAT_S8_UINT; ++format)
+    for (std::uint32_t format = RACHIS_FORMAT_R8_UNORM; format <= RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB; ++format)
     {
         INFO("format " << format);
         properties = {};
@@ -4104,6 +4104,91 @@ TEST_CASE("C ABI queries format properties across all formats and clears SINT st
 }
 
 #ifdef RACHIS_CABI_GRAPHICS_VERTEX_PATH
+TEST_CASE("C ABI D16, ETC2, EAC, and ASTC formats are appended and match their format properties",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][format]")
+{
+    static_assert(RACHIS_FORMAT_D32_FLOAT_S8_UINT == 48);
+    static_assert(RACHIS_FORMAT_D16_UNORM == 49);
+    static_assert(RACHIS_FORMAT_ETC2_RGB8_UNORM == 50);
+    static_assert(RACHIS_FORMAT_EAC_RG11_SNORM == 59);
+    static_assert(RACHIS_FORMAT_ASTC_4X4_UNORM == 60);
+    static_assert(RACHIS_FORMAT_ASTC_4X4_UNORM_SRGB == 61);
+    static_assert(RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB == 87);
+
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+
+    rachis_format_properties d16{};
+    d16.struct_size = sizeof(d16);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D16_UNORM, &d16, &error), error);
+    constexpr std::uint32_t depthFeatures = RACHIS_FORMAT_FEATURE_TEXTURE_2D | RACHIS_FORMAT_FEATURE_SAMPLED |
+                                            RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT;
+    CHECK((d16.features & depthFeatures) == depthFeatures);
+    CHECK((d16.features & RACHIS_FORMAT_FEATURE_COLOR_ATTACHMENT) == 0U);
+    const auto depthTexture = createTexture(
+        device.get(), RACHIS_FORMAT_D16_UNORM, 4, 4, RACHIS_TEXTURE_DEPTH_STENCIL | RACHIS_TEXTURE_SAMPLED, error);
+    requireOk(rachis_texture_destroy(device.get(), depthTexture, &error), error);
+
+    std::uint32_t compressedFormats = 0;
+    std::uint32_t supportedFormats = 0;
+    for (std::uint32_t format = RACHIS_FORMAT_ETC2_RGB8_UNORM; format <= RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB; ++format)
+    {
+        INFO("format " << format);
+        ++compressedFormats;
+        rachis_format_properties properties{};
+        properties.struct_size = sizeof(properties);
+        requireOk(rachis_device_query_format_properties(device.get(), format, &properties, &error), error);
+        CHECK((properties.features & (RACHIS_FORMAT_FEATURE_COLOR_ATTACHMENT | RACHIS_FORMAT_FEATURE_STORAGE_WRITE |
+                                      RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT)) == 0U);
+        constexpr std::uint32_t sampled2d = RACHIS_FORMAT_FEATURE_TEXTURE_2D | RACHIS_FORMAT_FEATURE_SAMPLED;
+        if (RACHIS_SMOKE_BACKEND == RACHIS_BACKEND_D3D12)
+        {
+            CHECK(properties.features == 0U);
+        }
+        if ((properties.features & sampled2d) == sampled2d)
+        {
+            ++supportedFormats;
+            const auto texture = createTexture(device.get(), format, 12, 12, RACHIS_TEXTURE_SAMPLED, error);
+            requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
+            continue;
+        }
+        rachis_texture_desc desc{};
+        desc.struct_size = sizeof(desc);
+        desc.abi_version = RACHIS_ABI_VERSION;
+        desc.dimension = RACHIS_TEXTURE_2D;
+        desc.format = format;
+        desc.usage = RACHIS_TEXTURE_SAMPLED;
+        desc.width = 12;
+        desc.height = 12;
+        desc.depth_or_array_layers = 1;
+        desc.mip_levels = 1;
+        desc.sample_count = 1;
+        rachis_handle texture = 0;
+        CHECK(properties.features == 0U);
+        CHECK(properties.sample_counts == 0U);
+        CHECK(rachis_texture_create(device.get(), &desc, &texture, &error) == RACHIS_STATUS_UNSUPPORTED);
+        CHECK(texture == 0);
+    }
+    CHECK(compressedFormats == 38U);
+    INFO("supported compressed formats: " << supportedFormats);
+
+    rachis_texture_desc depthCompressed{};
+    depthCompressed.struct_size = sizeof(depthCompressed);
+    depthCompressed.abi_version = RACHIS_ABI_VERSION;
+    depthCompressed.dimension = RACHIS_TEXTURE_2D;
+    depthCompressed.format = RACHIS_FORMAT_ETC2_RGB8_UNORM;
+    depthCompressed.usage = RACHIS_TEXTURE_DEPTH_STENCIL;
+    depthCompressed.width = 4;
+    depthCompressed.height = 4;
+    depthCompressed.depth_or_array_layers = 1;
+    depthCompressed.mip_levels = 1;
+    depthCompressed.sample_count = 1;
+    rachis_handle rejectedDepthCompressed = 0;
+    CHECK(rachis_texture_create(device.get(), &depthCompressed, &rejectedDepthCompressed, &error) ==
+          RACHIS_STATUS_UNSUPPORTED);
+    CHECK(rejectedDepthCompressed == 0);
+}
+
 TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][depth-stencil]")
 {
@@ -4594,7 +4679,7 @@ TEST_CASE("C ABI texture view formats validate the list and render through a dec
     };
     const std::array<std::uint32_t, 1> unorm{RACHIS_FORMAT_BGRA8_UNORM};
     const std::array<std::uint32_t, 1> unknownFormat{RACHIS_FORMAT_UNKNOWN};
-    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_D32_FLOAT_S8_UINT + 1};
+    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB + 1};
     const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_RGBA8_UNORM};
     {
         INFO("a count without a pointer");

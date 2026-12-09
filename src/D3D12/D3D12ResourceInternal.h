@@ -247,7 +247,6 @@ namespace rachis::d3d12
 
     [[nodiscard]] inline Status trackLegacyTextureStates(TextureRecord& texture, bool enhancedBarriers)
     {
-        static_cast<void>(enhancedBarriers);
         const auto info = format::info(texture.desc.format);
         const std::uint32_t planeCount = info.has_value() ? info->planeCount : 1U;
         const std::uint32_t arraySize =
@@ -255,7 +254,7 @@ namespace rachis::d3d12
         try
         {
             texture.legacyStates = std::make_shared<LegacyTextureStateTracker>(
-                texture.resource.Get(), texture.desc.mipLevels * arraySize * planeCount);
+                texture.resource.Get(), texture.desc.mipLevels * arraySize * planeCount, !enhancedBarriers);
         }
         catch (const std::bad_alloc&)
         {

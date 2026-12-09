@@ -71,8 +71,7 @@ namespace rachis::metal
 
     [[nodiscard]] bool formatIsDepth(rachis::Format format) noexcept
     {
-        return format == rachis::Format::d32Float || format == rachis::Format::d24UnormS8Uint ||
-               format == rachis::Format::d32FloatS8Uint;
+        return rachis::detail::formatHasDepth(format);
     }
 
     [[nodiscard]] bool formatIsInteger(rachis::Format format) noexcept
@@ -120,6 +119,40 @@ namespace rachis::metal
         case rachis::Format::bc3RgbaUnormSrgb:
         case rachis::Format::bc7RgbaUnorm:
         case rachis::Format::bc7RgbaUnormSrgb:
+        case rachis::Format::etc2Rgb8Unorm:
+        case rachis::Format::etc2Rgb8UnormSrgb:
+        case rachis::Format::etc2Rgb8A1Unorm:
+        case rachis::Format::etc2Rgb8A1UnormSrgb:
+        case rachis::Format::etc2Rgba8Unorm:
+        case rachis::Format::etc2Rgba8UnormSrgb:
+        case rachis::Format::astc4x4Unorm:
+        case rachis::Format::astc4x4UnormSrgb:
+        case rachis::Format::astc5x4Unorm:
+        case rachis::Format::astc5x4UnormSrgb:
+        case rachis::Format::astc5x5Unorm:
+        case rachis::Format::astc5x5UnormSrgb:
+        case rachis::Format::astc6x5Unorm:
+        case rachis::Format::astc6x5UnormSrgb:
+        case rachis::Format::astc6x6Unorm:
+        case rachis::Format::astc6x6UnormSrgb:
+        case rachis::Format::astc8x5Unorm:
+        case rachis::Format::astc8x5UnormSrgb:
+        case rachis::Format::astc8x6Unorm:
+        case rachis::Format::astc8x6UnormSrgb:
+        case rachis::Format::astc8x8Unorm:
+        case rachis::Format::astc8x8UnormSrgb:
+        case rachis::Format::astc10x5Unorm:
+        case rachis::Format::astc10x5UnormSrgb:
+        case rachis::Format::astc10x6Unorm:
+        case rachis::Format::astc10x6UnormSrgb:
+        case rachis::Format::astc10x8Unorm:
+        case rachis::Format::astc10x8UnormSrgb:
+        case rachis::Format::astc10x10Unorm:
+        case rachis::Format::astc10x10UnormSrgb:
+        case rachis::Format::astc12x10Unorm:
+        case rachis::Format::astc12x10UnormSrgb:
+        case rachis::Format::astc12x12Unorm:
+        case rachis::Format::astc12x12UnormSrgb:
             return true;
         default:
             return false;
@@ -224,6 +257,84 @@ namespace rachis::metal
             return MTLPixelFormatRG32Sint;
         case rachis::Format::rgba32Sint:
             return MTLPixelFormatRGBA32Sint;
+        case rachis::Format::d16Unorm:
+            return MTLPixelFormatDepth16Unorm;
+        case rachis::Format::etc2Rgb8Unorm:
+            return MTLPixelFormatETC2_RGB8;
+        case rachis::Format::etc2Rgb8UnormSrgb:
+            return MTLPixelFormatETC2_RGB8_sRGB;
+        case rachis::Format::etc2Rgb8A1Unorm:
+            return MTLPixelFormatETC2_RGB8A1;
+        case rachis::Format::etc2Rgb8A1UnormSrgb:
+            return MTLPixelFormatETC2_RGB8A1_sRGB;
+        case rachis::Format::etc2Rgba8Unorm:
+            return MTLPixelFormatEAC_RGBA8;
+        case rachis::Format::etc2Rgba8UnormSrgb:
+            return MTLPixelFormatEAC_RGBA8_sRGB;
+        case rachis::Format::eacR11Unorm:
+            return MTLPixelFormatEAC_R11Unorm;
+        case rachis::Format::eacR11Snorm:
+            return MTLPixelFormatEAC_R11Snorm;
+        case rachis::Format::eacRg11Unorm:
+            return MTLPixelFormatEAC_RG11Unorm;
+        case rachis::Format::eacRg11Snorm:
+            return MTLPixelFormatEAC_RG11Snorm;
+        case rachis::Format::astc4x4Unorm:
+            return MTLPixelFormatASTC_4x4_LDR;
+        case rachis::Format::astc4x4UnormSrgb:
+            return MTLPixelFormatASTC_4x4_sRGB;
+        case rachis::Format::astc5x4Unorm:
+            return MTLPixelFormatASTC_5x4_LDR;
+        case rachis::Format::astc5x4UnormSrgb:
+            return MTLPixelFormatASTC_5x4_sRGB;
+        case rachis::Format::astc5x5Unorm:
+            return MTLPixelFormatASTC_5x5_LDR;
+        case rachis::Format::astc5x5UnormSrgb:
+            return MTLPixelFormatASTC_5x5_sRGB;
+        case rachis::Format::astc6x5Unorm:
+            return MTLPixelFormatASTC_6x5_LDR;
+        case rachis::Format::astc6x5UnormSrgb:
+            return MTLPixelFormatASTC_6x5_sRGB;
+        case rachis::Format::astc6x6Unorm:
+            return MTLPixelFormatASTC_6x6_LDR;
+        case rachis::Format::astc6x6UnormSrgb:
+            return MTLPixelFormatASTC_6x6_sRGB;
+        case rachis::Format::astc8x5Unorm:
+            return MTLPixelFormatASTC_8x5_LDR;
+        case rachis::Format::astc8x5UnormSrgb:
+            return MTLPixelFormatASTC_8x5_sRGB;
+        case rachis::Format::astc8x6Unorm:
+            return MTLPixelFormatASTC_8x6_LDR;
+        case rachis::Format::astc8x6UnormSrgb:
+            return MTLPixelFormatASTC_8x6_sRGB;
+        case rachis::Format::astc8x8Unorm:
+            return MTLPixelFormatASTC_8x8_LDR;
+        case rachis::Format::astc8x8UnormSrgb:
+            return MTLPixelFormatASTC_8x8_sRGB;
+        case rachis::Format::astc10x5Unorm:
+            return MTLPixelFormatASTC_10x5_LDR;
+        case rachis::Format::astc10x5UnormSrgb:
+            return MTLPixelFormatASTC_10x5_sRGB;
+        case rachis::Format::astc10x6Unorm:
+            return MTLPixelFormatASTC_10x6_LDR;
+        case rachis::Format::astc10x6UnormSrgb:
+            return MTLPixelFormatASTC_10x6_sRGB;
+        case rachis::Format::astc10x8Unorm:
+            return MTLPixelFormatASTC_10x8_LDR;
+        case rachis::Format::astc10x8UnormSrgb:
+            return MTLPixelFormatASTC_10x8_sRGB;
+        case rachis::Format::astc10x10Unorm:
+            return MTLPixelFormatASTC_10x10_LDR;
+        case rachis::Format::astc10x10UnormSrgb:
+            return MTLPixelFormatASTC_10x10_sRGB;
+        case rachis::Format::astc12x10Unorm:
+            return MTLPixelFormatASTC_12x10_LDR;
+        case rachis::Format::astc12x10UnormSrgb:
+            return MTLPixelFormatASTC_12x10_sRGB;
+        case rachis::Format::astc12x12Unorm:
+            return MTLPixelFormatASTC_12x12_LDR;
+        case rachis::Format::astc12x12UnormSrgb:
+            return MTLPixelFormatASTC_12x12_sRGB;
         case rachis::Format::unknown:
         case rachis::Format::r64Uint:
             return MTLPixelFormatInvalid;

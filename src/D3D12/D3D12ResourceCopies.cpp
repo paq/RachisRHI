@@ -1809,7 +1809,9 @@ namespace rachis::d3d12
             commandList.ResourceBarrier(static_cast<UINT>(barriers.size()), barriers.data());
         }
 
-        void drawFullScreenDepthResolve(ID3D12GraphicsCommandList& commandList,
+        void drawFullScreenDepthResolve(QueueManager& queues,
+                                        detail::BackendCommandBuffer& commandBuffer,
+                                        ID3D12GraphicsCommandList& commandList,
                                         const BindingManager& bindings,
                                         const DepthResolvePipeline& resolvePipeline,
                                         const PreparedTextureResolve& prepared,
@@ -1826,8 +1828,7 @@ namespace rachis::d3d12
             if (!draw.pipelineContinuation.hasPipeline())
             {
                 const auto nativeHeaps = bindings.nativeDescriptorHeaps();
-                ID3D12DescriptorHeap* const heaps[]{nativeHeaps.resources, nativeHeaps.samplers};
-                commandList.SetDescriptorHeaps(static_cast<UINT>(std::size(heaps)), heaps);
+                queues.bindDescriptorHeaps(commandBuffer, nativeHeaps.resources, nativeHeaps.samplers);
             }
             commandList.SetGraphicsRootSignature(resolvePipeline.rootSignature);
             commandList.SetPipelineState(resolvePipeline.pipelineState);
@@ -1859,7 +1860,9 @@ namespace rachis::d3d12
             commandList.DrawInstanced(3, 1, 0, 0);
         }
 
-        void recordDepthResolveBetweenBarriers(ID3D12GraphicsCommandList& commandList,
+        void recordDepthResolveBetweenBarriers(QueueManager& queues,
+                                               detail::BackendCommandBuffer& commandBuffer,
+                                               ID3D12GraphicsCommandList& commandList,
                                                const BindingManager& bindings,
                                                const DepthResolvePipeline& resolvePipeline,
                                                const PreparedTextureResolve& prepared,
@@ -1868,13 +1871,15 @@ namespace rachis::d3d12
             if (resolvePipeline.enhancedBarriers)
             {
                 beginDepthResolveDrawWithEnhancedBarriers(*draw.enhancedCommandList, prepared);
-                drawFullScreenDepthResolve(commandList, bindings, resolvePipeline, prepared, draw);
+                drawFullScreenDepthResolve(
+                    queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
                 endDepthResolveDrawWithEnhancedBarriers(*draw.enhancedCommandList, prepared);
             }
             else
             {
                 beginDepthResolveDrawWithLegacyBarriers(commandList, prepared);
-                drawFullScreenDepthResolve(commandList, bindings, resolvePipeline, prepared, draw);
+                drawFullScreenDepthResolve(
+                    queues, commandBuffer, commandList, bindings, resolvePipeline, prepared, draw);
                 endDepthResolveDrawWithLegacyBarriers(commandList, prepared);
             }
             draw.pipelineContinuation.restore(commandList);
@@ -1969,15 +1974,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto source = impl_->buffer(sourceHandle);
         auto destination = impl_->buffer(destinationHandle);
         if (!mappingLock.owns_lock() && ((source && (*source)->sparse) || (destination && (*destination)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             source = impl_->buffer(sourceHandle);
             destination = impl_->buffer(destinationHandle);
         }
@@ -2055,15 +2057,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto buffer = impl_->buffer(sourceHandle);
         auto texture = impl_->texture(destinationHandle);
         if (!mappingLock.owns_lock() && ((buffer && (*buffer)->sparse) || (texture && (*texture)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             buffer = impl_->buffer(sourceHandle);
             texture = impl_->texture(destinationHandle);
         }
@@ -2135,15 +2134,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto texture = impl_->texture(sourceHandle);
         auto buffer = impl_->buffer(destinationHandle);
         if (!mappingLock.owns_lock() && ((texture && (*texture)->sparse) || (buffer && (*buffer)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             texture = impl_->texture(sourceHandle);
             buffer = impl_->buffer(destinationHandle);
         }
@@ -2215,15 +2211,12 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto source = impl_->texture(sourceHandle);
         auto destination = impl_->texture(destinationHandle);
         if (!mappingLock.owns_lock() && ((source && (*source)->sparse) || (destination && (*destination)->sparse)))
         {
             mappingLock.lock();
+            test::noteSparseMappingsLock();
             source = impl_->texture(sourceHandle);
             destination = impl_->texture(destinationHandle);
         }
@@ -2355,7 +2348,8 @@ namespace rachis::d3d12
         {
             return retained;
         }
-        recordDepthResolveBetweenBarriers(**commandList, bindings, resolvePipeline, *prepared, *draw);
+        recordDepthResolveBetweenBarriers(
+            queues, commandBuffer, **commandList, bindings, resolvePipeline, *prepared, *draw);
         return {};
     }
 

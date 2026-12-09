@@ -287,6 +287,84 @@ namespace rachis::vulkan
             return VK_FORMAT_D24_UNORM_S8_UINT;
         case Format::d32FloatS8Uint:
             return VK_FORMAT_D32_SFLOAT_S8_UINT;
+        case Format::d16Unorm:
+            return VK_FORMAT_D16_UNORM;
+        case Format::etc2Rgb8Unorm:
+            return VK_FORMAT_ETC2_R8G8B8_UNORM_BLOCK;
+        case Format::etc2Rgb8UnormSrgb:
+            return VK_FORMAT_ETC2_R8G8B8_SRGB_BLOCK;
+        case Format::etc2Rgb8A1Unorm:
+            return VK_FORMAT_ETC2_R8G8B8A1_UNORM_BLOCK;
+        case Format::etc2Rgb8A1UnormSrgb:
+            return VK_FORMAT_ETC2_R8G8B8A1_SRGB_BLOCK;
+        case Format::etc2Rgba8Unorm:
+            return VK_FORMAT_ETC2_R8G8B8A8_UNORM_BLOCK;
+        case Format::etc2Rgba8UnormSrgb:
+            return VK_FORMAT_ETC2_R8G8B8A8_SRGB_BLOCK;
+        case Format::eacR11Unorm:
+            return VK_FORMAT_EAC_R11_UNORM_BLOCK;
+        case Format::eacR11Snorm:
+            return VK_FORMAT_EAC_R11_SNORM_BLOCK;
+        case Format::eacRg11Unorm:
+            return VK_FORMAT_EAC_R11G11_UNORM_BLOCK;
+        case Format::eacRg11Snorm:
+            return VK_FORMAT_EAC_R11G11_SNORM_BLOCK;
+        case Format::astc4x4Unorm:
+            return VK_FORMAT_ASTC_4x4_UNORM_BLOCK;
+        case Format::astc4x4UnormSrgb:
+            return VK_FORMAT_ASTC_4x4_SRGB_BLOCK;
+        case Format::astc5x4Unorm:
+            return VK_FORMAT_ASTC_5x4_UNORM_BLOCK;
+        case Format::astc5x4UnormSrgb:
+            return VK_FORMAT_ASTC_5x4_SRGB_BLOCK;
+        case Format::astc5x5Unorm:
+            return VK_FORMAT_ASTC_5x5_UNORM_BLOCK;
+        case Format::astc5x5UnormSrgb:
+            return VK_FORMAT_ASTC_5x5_SRGB_BLOCK;
+        case Format::astc6x5Unorm:
+            return VK_FORMAT_ASTC_6x5_UNORM_BLOCK;
+        case Format::astc6x5UnormSrgb:
+            return VK_FORMAT_ASTC_6x5_SRGB_BLOCK;
+        case Format::astc6x6Unorm:
+            return VK_FORMAT_ASTC_6x6_UNORM_BLOCK;
+        case Format::astc6x6UnormSrgb:
+            return VK_FORMAT_ASTC_6x6_SRGB_BLOCK;
+        case Format::astc8x5Unorm:
+            return VK_FORMAT_ASTC_8x5_UNORM_BLOCK;
+        case Format::astc8x5UnormSrgb:
+            return VK_FORMAT_ASTC_8x5_SRGB_BLOCK;
+        case Format::astc8x6Unorm:
+            return VK_FORMAT_ASTC_8x6_UNORM_BLOCK;
+        case Format::astc8x6UnormSrgb:
+            return VK_FORMAT_ASTC_8x6_SRGB_BLOCK;
+        case Format::astc8x8Unorm:
+            return VK_FORMAT_ASTC_8x8_UNORM_BLOCK;
+        case Format::astc8x8UnormSrgb:
+            return VK_FORMAT_ASTC_8x8_SRGB_BLOCK;
+        case Format::astc10x5Unorm:
+            return VK_FORMAT_ASTC_10x5_UNORM_BLOCK;
+        case Format::astc10x5UnormSrgb:
+            return VK_FORMAT_ASTC_10x5_SRGB_BLOCK;
+        case Format::astc10x6Unorm:
+            return VK_FORMAT_ASTC_10x6_UNORM_BLOCK;
+        case Format::astc10x6UnormSrgb:
+            return VK_FORMAT_ASTC_10x6_SRGB_BLOCK;
+        case Format::astc10x8Unorm:
+            return VK_FORMAT_ASTC_10x8_UNORM_BLOCK;
+        case Format::astc10x8UnormSrgb:
+            return VK_FORMAT_ASTC_10x8_SRGB_BLOCK;
+        case Format::astc10x10Unorm:
+            return VK_FORMAT_ASTC_10x10_UNORM_BLOCK;
+        case Format::astc10x10UnormSrgb:
+            return VK_FORMAT_ASTC_10x10_SRGB_BLOCK;
+        case Format::astc12x10Unorm:
+            return VK_FORMAT_ASTC_12x10_UNORM_BLOCK;
+        case Format::astc12x10UnormSrgb:
+            return VK_FORMAT_ASTC_12x10_SRGB_BLOCK;
+        case Format::astc12x12Unorm:
+            return VK_FORMAT_ASTC_12x12_UNORM_BLOCK;
+        case Format::astc12x12UnormSrgb:
+            return VK_FORMAT_ASTC_12x12_SRGB_BLOCK;
         case Format::bc1RgbaUnorm:
             return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
         case Format::bc1RgbaUnormSrgb:
@@ -2666,8 +2744,8 @@ namespace rachis::vulkan
                 .alphaToOne = {},
                 .multiViewport = available.multiViewport,
                 .samplerAnisotropy = VK_TRUE,
-                .textureCompressionETC2 = {},
-                .textureCompressionASTC_LDR = {},
+                .textureCompressionETC2 = available.textureCompressionETC2,
+                .textureCompressionASTC_LDR = available.textureCompressionASTC_LDR,
                 .textureCompressionBC = available.textureCompressionBC,
                 .occlusionQueryPrecise = available.occlusionQueryPrecise,
                 .pipelineStatisticsQuery = available.pipelineStatisticsQuery,
@@ -3406,20 +3484,10 @@ namespace rachis::vulkan
 
         [[nodiscard]] bool hasReinterpretableViewFormat(Format format) noexcept
         {
-            for (const auto alternate : {Format::rgba8Unorm,
-                                         Format::rgba8UnormSrgb,
-                                         Format::bgra8Unorm,
-                                         Format::bgra8UnormSrgb,
-                                         Format::bc1RgbaUnorm,
-                                         Format::bc1RgbaUnormSrgb,
-                                         Format::bc2RgbaUnorm,
-                                         Format::bc2RgbaUnormSrgb,
-                                         Format::bc3RgbaUnorm,
-                                         Format::bc3RgbaUnormSrgb,
-                                         Format::bc7RgbaUnorm,
-                                         Format::bc7RgbaUnormSrgb})
+            for (std::size_t raw = 1; raw < detail::formatCount; ++raw)
             {
-                if (isTextureViewFormatCompatible(format, alternate) && alternate != format)
+                const auto alternate = static_cast<Format>(raw);
+                if (alternate != format && isTextureViewFormatCompatible(format, alternate))
                 {
                     return true;
                 }
@@ -3448,6 +3516,20 @@ namespace rachis::vulkan
         if (isDepthFormat(format))
         {
             properties.features = detail::depthTextureFormatFeatures(properties.features);
+        }
+        if (detail::formatIsEtc2(format) || detail::formatIsAstc(format))
+        {
+            using Bits = std::underlying_type_t<FormatFeature>;
+            constexpr auto disallowedCompressed = FormatFeature::colorAttachment | FormatFeature::blendable |
+                                                  FormatFeature::logicOperation |
+                                                  FormatFeature::depthStencilAttachment | FormatFeature::storageRead |
+                                                  FormatFeature::storageWrite | FormatFeature::multisampleResolve;
+            properties.features = static_cast<FormatFeature>(static_cast<Bits>(properties.features) &
+                                                             ~static_cast<Bits>(disallowedCompressed));
+        }
+        if (!hasAny(properties.features, detail::allTextureDimensionFeatures))
+        {
+            return {};
         }
         if (hasReinterpretableViewFormat(format))
         {

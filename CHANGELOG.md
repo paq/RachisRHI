@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.7.0
+
+- C ABI version 7 (`RACHIS_ABI_VERSION` 7, `librachis.so.7` / `librachis.7.dylib`):
+  - GPU-driven rendering, stencil state, and conditional execution: `rachis_command_draw_indirect`, `rachis_command_draw_indexed_indirect`, `rachis_command_dispatch_indirect`, `rachis_command_dispatch_mesh`, `rachis_command_dispatch_mesh_indirect`, `rachis_command_fill_buffer`, `rachis_command_clear_storage_texture`, `rachis_binding_set_update`, `rachis_command_set_stencil_reference`, `rachis_command_begin_conditional_execution`, and `rachis_command_end_conditional_execution`, plus capability/descriptor extensions for mesh/task shaders, multi-draw `draw_index`, update-after-bind and variable-count binding arrays, required compute subgroup sizes, 64-bit storage-buffer atomics, and stencil test/mask state.
+  - Format queries and expanded texture formats: `rachis_format_properties`, `rachis_device_query_format_properties`, and `RACHIS_FORMAT_*` entries covering integer formats, `R64_UINT`, BC1–BC7, `D32_FLOAT_S8_UINT`, `D16_UNORM`, ETC2/EAC, and ASTC LDR (`4x4`–`12x12`, UNORM and sRGB).
+- GPU-driven rendering and formats across the C++ API and shader tooling: `fillBuffer`, `clearStorageTexture`, multi-draw `drawIndex` (`include/Rachis/DrawIndex.hlsli`), `BindingFlag::updateAfterBind`, `ComputePipelineDesc::requiredSubgroupSize`, GPU-written TLAS instance buffers (`buildTopLevelAccelerationStructureFromBuffer`, `updateTopLevelAccelerationStructureFromBuffer`, `updateTopLevelAccelerationStructureInPlaceFromBuffer`), `Format::d32FloatS8Uint`, `Format::d16Unorm`, ETC2/EAC, and ASTC LDR formats, plus `SHADER_MODEL` and reflection depfile tracking in `rachis_add_shader`.
+- Reject destroying borrowed swapchain image views across all backends and the C ABI.
+- Direct3D 12: mark `partiallyBound`, `variableDescriptorCount`, and `updateAfterBind` root descriptor ranges `DESCRIPTORS_VOLATILE`, fix enhanced-barrier sync/access translation and legacy intra-command-list buffer state tracking, reuse idle descriptor tables in place, cache bound descriptor heaps, batch `UpdateTileMappings` atomically, isolate process-wide DRED settings and `ID3D12InfoQueue` filtering, and classify adapters via DXCore before falling back to device probing.
+- Metal: support mesh/task shaders, multi-record and GPU-counted indirect draws/dispatches, argument-buffer binding arrays and update-after-bind; omit `MTLTextureUsagePixelFormatView` for UNORM/sRGB-only view formats; defer window occlusion until first present and refresh visibility on restore; stop touching the host `NSView` once `destroySurface` returns, bound worker-thread unbounded acquires when main cannot refresh visibility, and release abandoned drawables promptly.
+- Vulkan: support `VK_EXT_conditional_rendering`, multi-record and GPU-counted indirect dispatch batches, TLAS updates, coalesced packed depth-stencil barriers without `separateDepthStencilLayouts`, depth/stencil resolve-mode gating, and validated row-pitch bounds and linear/sRGB image-copy parity for compressed formats.
+
 ## 0.6.0
 
 - C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):

@@ -1517,8 +1517,7 @@ namespace rachis::d3d12
             return retained;
         }
         const auto heaps = bindings.nativeDescriptorHeaps();
-        ID3D12DescriptorHeap* const nativeHeaps[]{heaps.resources, heaps.samplers};
-        (*commandList)->SetDescriptorHeaps(static_cast<UINT>(std::size(nativeHeaps)), nativeHeaps);
+        queues.bindDescriptorHeaps(commandBuffer, heaps.resources, heaps.samplers);
         (*commandList)->SetComputeRootSignature(record->layout->rootSignature.Get());
         (*commandList)->SetPipelineState1(record->stateObject.Get());
 

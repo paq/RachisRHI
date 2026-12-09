@@ -133,6 +133,14 @@ namespace rachis::vulkan
         [[nodiscard]] constexpr FormatFootprint formatFootprint(Format format, TextureAspect aspect) noexcept
         {
             FormatFootprint footprint{};
+            if (const auto block = detail::etc2OrAstcBlock(format))
+            {
+                footprint.blockWidth = block->width;
+                footprint.blockHeight = block->height;
+                footprint.bytesPerBlock = block->bytes;
+                footprint.compressed = true;
+                return footprint;
+            }
             switch (format)
             {
             case Format::r8Unorm:
@@ -180,6 +188,10 @@ namespace rachis::vulkan
                 footprint.bytesPerBlock = 4;
                 footprint.depth = true;
                 break;
+            case Format::d16Unorm:
+                footprint.bytesPerBlock = 2;
+                footprint.depth = true;
+                break;
             case Format::d24UnormS8Uint:
             case Format::d32FloatS8Uint:
                 footprint.depth = true;
@@ -210,6 +222,44 @@ namespace rachis::vulkan
                 footprint.bytesPerBlock = 16;
                 footprint.compressed = true;
                 break;
+            case Format::etc2Rgb8Unorm:
+            case Format::etc2Rgb8UnormSrgb:
+            case Format::etc2Rgb8A1Unorm:
+            case Format::etc2Rgb8A1UnormSrgb:
+            case Format::etc2Rgba8Unorm:
+            case Format::etc2Rgba8UnormSrgb:
+            case Format::eacR11Unorm:
+            case Format::eacR11Snorm:
+            case Format::eacRg11Unorm:
+            case Format::eacRg11Snorm:
+            case Format::astc4x4Unorm:
+            case Format::astc4x4UnormSrgb:
+            case Format::astc5x4Unorm:
+            case Format::astc5x4UnormSrgb:
+            case Format::astc5x5Unorm:
+            case Format::astc5x5UnormSrgb:
+            case Format::astc6x5Unorm:
+            case Format::astc6x5UnormSrgb:
+            case Format::astc6x6Unorm:
+            case Format::astc6x6UnormSrgb:
+            case Format::astc8x5Unorm:
+            case Format::astc8x5UnormSrgb:
+            case Format::astc8x6Unorm:
+            case Format::astc8x6UnormSrgb:
+            case Format::astc8x8Unorm:
+            case Format::astc8x8UnormSrgb:
+            case Format::astc10x5Unorm:
+            case Format::astc10x5UnormSrgb:
+            case Format::astc10x6Unorm:
+            case Format::astc10x6UnormSrgb:
+            case Format::astc10x8Unorm:
+            case Format::astc10x8UnormSrgb:
+            case Format::astc10x10Unorm:
+            case Format::astc10x10UnormSrgb:
+            case Format::astc12x10Unorm:
+            case Format::astc12x10UnormSrgb:
+            case Format::astc12x12Unorm:
+            case Format::astc12x12UnormSrgb:
             case Format::unknown:
                 break;
             }
@@ -351,11 +401,17 @@ namespace rachis::vulkan
                                       ? static_cast<std::uint64_t>(
                                             alignUp(static_cast<std::uint32_t>(minimumRowBytes), rowPitchAlignment))
                                       : static_cast<std::uint64_t>(region.bytesPerRow);
+            const auto maxNativeRowPitch = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
             if (rowsPerImage < region.extent.height || copiedRows == 0 || rowPitch < minimumRowBytes ||
-                rowPitch > std::numeric_limits<std::uint32_t>::max() || rowPitch % rowPitchAlignment != 0)
+                rowPitch > maxNativeRowPitch || rowPitch % rowPitchAlignment != 0)
             {
                 return std::unexpected(
                     invalidCopy("Buffer-texture row pitch or rows-per-image is too small or incorrectly aligned."));
+            }
+            const std::uint64_t texelsPerRow = (rowPitch / footprint.bytesPerBlock) * footprint.blockWidth;
+            if (texelsPerRow > std::numeric_limits<std::uint32_t>::max())
+            {
+                return std::unexpected(invalidCopy("The buffer-texture copy footprint exceeds portable size limits."));
             }
             return TransferRowLayout{
                 .rowsPerImage = rowsPerImage,
@@ -506,30 +562,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool copyCompatibleFormats(Format left, Format right) noexcept
         {
-            if (left == right)
-            {
-                return true;
-            }
-            switch (left)
-            {
-            case Format::rgba8Unorm:
-            case Format::rgba8UnormSrgb:
-                return right == Format::rgba8Unorm || right == Format::rgba8UnormSrgb;
-            case Format::bgra8Unorm:
-            case Format::bgra8UnormSrgb:
-                return right == Format::bgra8Unorm || right == Format::bgra8UnormSrgb;
-            case Format::bc1RgbaUnorm:
-            case Format::bc1RgbaUnormSrgb:
-                return right == Format::bc1RgbaUnorm || right == Format::bc1RgbaUnormSrgb;
-            case Format::bc3RgbaUnorm:
-            case Format::bc3RgbaUnormSrgb:
-                return right == Format::bc3RgbaUnorm || right == Format::bc3RgbaUnormSrgb;
-            case Format::bc7RgbaUnorm:
-            case Format::bc7RgbaUnormSrgb:
-                return right == Format::bc7RgbaUnorm || right == Format::bc7RgbaUnormSrgb;
-            default:
-                return false;
-            }
+            return left == right || isTextureViewFormatCompatible(left, right);
         }
 
         [[nodiscard]] bool anyAdjacentIntervalsOverlap(std::span<const BufferInterval> sortedByBeginning) noexcept

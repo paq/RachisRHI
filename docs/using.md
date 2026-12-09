@@ -13,7 +13,7 @@
 
 ## CMake targets
 
-An installed Rachis package (`find_package(Rachis 0.6 CONFIG REQUIRED)`) exports the following targets:
+An installed Rachis package (`find_package(Rachis 0.7 CONFIG REQUIRED)`) exports the following targets:
 
 | Target | Kind | Purpose |
 | --- | --- | --- |
@@ -27,7 +27,7 @@ An installed Rachis package (`find_package(Rachis 0.6 CONFIG REQUIRED)`) exports
 Minimal C++ consumer configuration:
 
 ```cmake
-find_package(Rachis 0.6 CONFIG REQUIRED)
+find_package(Rachis 0.7 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_compile_features(app PRIVATE cxx_std_23)
@@ -48,7 +48,7 @@ CMake searches `<prefix>/<libdir>/cmake/Rachis` (or an explicit `Rachis_DIR` dir
 - **Bundled internal libraries:** The installed package bundles private copies of `volk` and `D3D12MemoryAllocator` under `<libdir>/Rachis` with no headers or CMake package configs exported, preventing other copies on `CMAKE_PREFIX_PATH` from replacing them (`find_package(Rachis)` only looks up `Threads` for Vulkan). If your own targets also link static `volk` or `D3D12MemoryAllocator` (or define `VMA_IMPLEMENTATION`), embed RachisRHI from source instead of consuming the installed package to avoid duplicate symbols; see [Using the source tree directly](building.md#using-the-source-tree-directly).
 - **MSVC multi-configuration linking:** `Rachis::RHI` must link with a matching Debug or Release CRT configuration (mismatching triggers `LNK2038`). A combined prefix built per [Debug and Release in one prefix](building.md#debug-and-release-in-one-prefix) satisfies both (`RelWithDebInfo` and `MinSizeRel` resolve to the Release libraries). `Rachis::C` (`rachis.dll`) is configuration-independent.
 - **Backend detection and components:** Enabled backends are exposed as boolean target properties on `Rachis::RHI`: `RACHIS_ENABLE_D3D12`, `RACHIS_ENABLE_VULKAN`, and `RACHIS_ENABLE_METAL`. Package components drop the `Rachis::` prefix and report `Rachis_<component>_FOUND`:
-  - `find_package(Rachis 0.6 CONFIG REQUIRED COMPONENTS RHI RHIVulkan)` fails configuration if the Vulkan backend is absent.
+  - `find_package(Rachis 0.7 CONFIG REQUIRED COMPONENTS RHI RHIVulkan)` fails configuration if the Vulkan backend is absent.
   - Passing components under `OPTIONAL_COMPONENTS` leaves `Rachis_<component>_FOUND` for conditional checks without failing configure.
 - **C ABI consumers:** Link `Rachis::C` instead of `Rachis::RHI`; no C++ toolchain or standard library linkage is required by the caller. On Windows, deploy `rachis.dll` alongside the executable. See [`tests/package/consumer`](../tests/package/consumer) for a complete package consumer example.
 
@@ -337,17 +337,17 @@ Create a surface by populating `SurfaceDesc` (`Rachis/Presentation.h`):
 | `win32Composition` | `HWND` | Ignored | Windows Direct3D 12 only (`CreateSwapChainForComposition`, `PresentMode::fifo` only) |
 | `wayland` | `wl_surface*` | `wl_display*` | Both non-null |
 | `xcb` | `xcb_window_t` cast via `uintptr_t` (`void*`) | `xcb_connection_t*` | Window ID passed as pointer integer value, **not** `&window` |
-| `caMetalLayer` | `CAMetalLayer*` or `NSView*` | Ignored | Native Metal only; rejected by MoltenVK |
+| `caMetalLayer` | `CAMetalLayer*` | Hosting `NSView*` or null | Native Metal only; rejected by MoltenVK |
 
 Surface and swapchain lifecycle rules:
 - **Ownership & destruction:** RachisRHI does not take ownership of the window, display, or layer; keep native objects alive until `destroySurface` completes. Destroy all swapchains attached to a surface before calling `destroySurface` (`ErrorCode::invalidState` otherwise).
 - **One swapchain per native window:** RachisRHI allows at most one active swapchain per `HWND`, `(wl_display*, wl_surface*)`, `(xcb_connection_t*, xcb_window_t)`, or `CAMetalLayer*` within a `Device`. Cross-device swapchains on the same Wayland surface violate the Wayland protocol inside Mesa.
-- **Metal layer & `NSView` handling:** If passed an `NSView*`, RachisRHI expects a layer-backed view carrying a `CAMetalLayer` (reads occur on the main thread when needed). Occluded or unavailable drawables return `ErrorCode::notReady` on acquire or `PresentStatus::occluded` on present.
+- **Metal layer & `NSView` handling:** `windowHandle` must be a `CAMetalLayer*`; pass an optional hosting `NSView*` in `displayHandle` to report hidden views and non-visible windows (window state applies after the surface's first present). Occluded or unavailable drawables return `ErrorCode::notReady` on acquire or `PresentStatus::occluded` on present.
 - **Metal threads & shared-event limit:** Surface and swapchain calls drain an internal autorelease pool and may run on threads without an active `NSAutoreleasePool`. If the system-wide IOSurface shared-event table is exhausted, `createDevice` returns `ErrorCode::resourceExhausted` until the holding process exits.
 - **Surface usage flags:** Query `SurfaceCapabilities::usages` first. On Direct3D 12, requesting `TextureUsage::sampled` with `rgba8UnormSrgb` or `bgra8UnormSrgb` fails with `ErrorCode::unsupported` unless the adapter supports `CastingFullyTypedFormatSupported`.
 - **Acquired image & queue rules:**
   - On Vulkan, the `TimelinePoint` passed to `present` must come from a graphics queue and satisfy post-acquire ordering (`ErrorCode::invalidArgument` otherwise).
-  - `acquireNextImage` returns `ErrorCode::notReady` on transient timeout, hidden surfaces, or a pending present; `acquireNextImage(swapchain, timeout)` returns `ErrorCode::timeout` when `timeout` expires (`nanoseconds::max()` waits unboundedly).
+  - `acquireNextImage` returns `ErrorCode::notReady` on transient timeout, hidden surfaces, or a pending present; `acquireNextImage(swapchain, timeout)` returns `ErrorCode::timeout` when `timeout` expires (`nanoseconds::max()` waits unboundedly, except on Metal when the main thread cannot refresh host view visibility).
   - On Direct3D 12 and Vulkan, only one acquired image may be active at a time (`acquire` -> record/submit -> `present` or `cancelSwapchainImage`); out-of-order calls return `ErrorCode::invalidState`.
   - If Direct3D 12 `present` or `resizeSwapchain` fails, `querySwapchainPresentation` and `querySwapchainFrameTiming` still succeed and let you inspect state before recovering or recreating.
   - On Vulkan, a failed `resizeSwapchain` retires the old swapchain cleanly—call `resizeSwapchain` again to recover or `destroySwapchain` to tear down.

@@ -1,9 +1,11 @@
 #pragma once
 
+#import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 #import <dispatch/dispatch.h>
 
 #include "Common/AcquireDeadline.h"
@@ -20,6 +22,7 @@
 #include "Internal/MetalShaderBinding.h"
 #include "Internal/MetalShaderManifest.h"
 #include "Internal/MetalSpirvTranslation.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/TimelinePointAccess.h"
 #include "Internal/VertexInputValidation.h"
 #include "Metal/MetalPresentationFeedback.h"
@@ -1068,8 +1071,16 @@ namespace rachis::metal
         MetalViewVisibility(MetalViewVisibility&&) = delete;
         MetalViewVisibility& operator=(MetalViewVisibility&&) = delete;
 
+        mutable std::mutex viewMutex;
+        std::condition_variable detachCv;
         __strong id view = nil;
+        bool detached = false;
+        bool readInProgress = false;
+        bool rereadRequested = false;
+        std::uint32_t activeReaders = 0;
+        __strong NSNotification* pendingNotification = nil;
         __strong id windowObserver = nil;
+        CFRunLoopObserverRef runLoopObserver = nullptr;
         std::atomic<bool> viewHidden{false};
         std::atomic<bool> windowHidden{false};
         std::atomic<bool> presented{false};
@@ -1077,7 +1088,8 @@ namespace rachis::metal
         std::atomic<std::uint64_t> minRefreshIntervalNs{0};
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
         std::atomic<std::uint64_t> refreshedNs{0};
-        std::atomic<bool> refreshQueued{false};
+        bool refreshQueued = false;
+        std::uint64_t refreshPostedNs = 0;
         bool awaitingRestoredOcclusion = false;
         std::uint64_t restoredNs = 0;
         std::mutex waiterMutex;
@@ -1109,6 +1121,7 @@ namespace rachis::metal
         std::mutex mutex;
         std::condition_variable arrived;
         bool done = false;
+        bool orphaned = false;
         std::uint64_t startedNs = 0;
         __strong id<CAMetalDrawable> drawable = nil;
     };
@@ -1265,6 +1278,10 @@ namespace rachis::metal
     [[nodiscard]] constexpr MetalFormatFootprint metalFormatFootprint(Format format, TextureAspect aspect) noexcept
     {
         MetalFormatFootprint footprint{};
+        if (const auto block = detail::etc2OrAstcBlock(format))
+        {
+            return MetalFormatFootprint{block->width, block->height, block->bytes, true};
+        }
         switch (format)
         {
         case Format::r8Uint:
@@ -1310,6 +1327,9 @@ namespace rachis::metal
         case Format::d32Float:
             footprint.bytesPerBlock = 4;
             break;
+        case Format::d16Unorm:
+            footprint.bytesPerBlock = 2;
+            break;
         case Format::d24UnormS8Uint:
         case Format::d32FloatS8Uint:
             footprint.bytesPerBlock = aspect == TextureAspect::stencil ? 1 : 4;
@@ -1354,11 +1374,11 @@ namespace rachis::metal
         switch (aspect)
         {
         case TextureAspect::depth:
-            return format == Format::d32Float || metalFormatHasStencil(format);
+            return detail::formatHasDepth(format);
         case TextureAspect::stencil:
             return metalFormatHasStencil(format);
         case TextureAspect::color:
-            return format != Format::d32Float && !metalFormatHasStencil(format);
+            return !detail::formatHasDepth(format);
         }
         return false;
     }

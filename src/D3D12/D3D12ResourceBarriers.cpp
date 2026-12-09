@@ -84,7 +84,7 @@ namespace rachis::d3d12
             return result;
         }
 
-        [[nodiscard]] D3D12_BARRIER_SYNC nativeSync(PipelineStage stages, Access access) noexcept
+        [[nodiscard]] D3D12_BARRIER_SYNC nativeSync(PipelineStage stages, Access access = Access::none) noexcept
         {
             return toNativeBarrierSync(translateEnhancedSync(stages, access));
         }
@@ -167,6 +167,11 @@ namespace rachis::d3d12
         [[nodiscard]] D3D12_BARRIER_ACCESS nativeAccess(Access access) noexcept
         {
             return toNativeBarrierAccess(translateEnhancedAccess(access));
+        }
+
+        [[nodiscard]] D3D12_BARRIER_ACCESS nativeTextureAccess(TextureLayout layout, Access access) noexcept
+        {
+            return toNativeBarrierAccess(translateEnhancedTextureAccess(layout, access));
         }
 
         [[nodiscard]] constexpr D3D12_BARRIER_LAYOUT toNativeBarrierLayout(EnhancedBarrierLayout layout) noexcept
@@ -422,7 +427,7 @@ namespace rachis::d3d12
                 D3D12_TEXTURE_BARRIER{
                     .SyncBefore = nativeSync(barrier.stagesBefore, barrier.accessBefore),
                     .SyncAfter = initializationSync,
-                    .AccessBefore = nativeAccess(barrier.accessBefore),
+                    .AccessBefore = nativeTextureAccess(barrier.layoutBefore, barrier.accessBefore),
                     .AccessAfter = initializationAccess,
                     .LayoutBefore = D3D12_BARRIER_LAYOUT_UNDEFINED,
                     .LayoutAfter = initializationLayout,
@@ -434,7 +439,7 @@ namespace rachis::d3d12
                     .SyncBefore = initializationSync,
                     .SyncAfter = nativeSync(barrier.stagesAfter, barrier.accessAfter),
                     .AccessBefore = initializationAccess,
-                    .AccessAfter = nativeAccess(barrier.accessAfter),
+                    .AccessAfter = nativeTextureAccess(barrier.layoutAfter, barrier.accessAfter),
                     .LayoutBefore = initializationLayout,
                     .LayoutAfter = nativeLayout(barrier.layoutAfter, QueueType::graphics),
                     .pResource = &resource,
@@ -588,6 +593,7 @@ namespace rachis::d3d12
             if (record && !sparseMappingLock.owns_lock() && (*record)->sparse)
             {
                 sparseMappingLock.lock();
+                test::noteSparseMappingsLock();
                 record = lookUp();
             }
             return record;
@@ -1033,8 +1039,8 @@ namespace rachis::d3d12
             return D3D12_TEXTURE_BARRIER{
                 .SyncBefore = nativeSync(barrier.stagesBefore, barrier.accessBefore),
                 .SyncAfter = nativeSync(barrier.stagesAfter, barrier.accessAfter),
-                .AccessBefore = nativeAccess(barrier.accessBefore),
-                .AccessAfter = nativeAccess(barrier.accessAfter),
+                .AccessBefore = nativeTextureAccess(barrier.layoutBefore, barrier.accessBefore),
+                .AccessAfter = nativeTextureAccess(barrier.layoutAfter, barrier.accessAfter),
                 .LayoutBefore = nativeLayout(barrier.layoutBefore, queueType),
                 .LayoutAfter = nativeLayout(barrier.layoutAfter, queueType),
                 .pResource = texture.resource.Get(),
@@ -1201,11 +1207,13 @@ namespace rachis::d3d12
             };
         }
 
-        void appendLegacyBufferBarrier(LegacyBarrierList& barriers,
-                                       const PreparedBufferBarrier& prepared,
-                                       QueueType queueType)
+        [[nodiscard]] LegacyBufferBarrierPlan appendLegacyBufferBarrier(LegacyBarrierList& barriers,
+                                                                        const PreparedBufferBarrier& prepared,
+                                                                        std::optional<LegacyResourceState> trackedState,
+                                                                        QueueType queueType)
         {
             const auto plan = planLegacyBufferBarrier(prepared.resource->desc.memoryType,
+                                                      trackedState,
                                                       prepared.barrier.accessBefore,
                                                       prepared.barrier.accessAfter,
                                                       queueType);
@@ -1219,6 +1227,7 @@ namespace rachis::d3d12
                                                            toNativeResourceStates(plan.stateBefore),
                                                            toNativeResourceStates(plan.stateAfter)));
             }
+            return plan;
         }
 
         inline constexpr std::size_t untrackedLegacyTexture = std::numeric_limits<std::size_t>::max();
@@ -1327,6 +1336,7 @@ namespace rachis::d3d12
         {
             LegacyBarrierList barriers;
             SmallVector<LegacyAttachmentInitialization, 1> attachmentInitializations;
+            SmallVector<LegacyResourceState, 2> bufferStates;
             SmallVector<LegacyStateChange, 2> textureChanges;
         };
 
@@ -1385,14 +1395,18 @@ namespace rachis::d3d12
             LegacyBarrierBatch native;
             native.barriers.reserve(prepared.global.size() + prepared.buffers.size() + prepared.textures.size() +
                                     prepared.samplerFeedbackMaps.size());
+            native.bufferStates.reserve(prepared.buffers.size());
             native.textureChanges.reserve(prepared.textures.size());
+            recording.reserveAdditionalBufferStates(prepared.buffers.size());
             for (std::size_t index = 0; index < prepared.global.size(); ++index)
             {
                 native.barriers.push_back(unorderedAccessBarrier(nullptr));
             }
             for (const auto& item : prepared.buffers)
             {
-                appendLegacyBufferBarrier(native.barriers, item, queueType);
+                const auto trackedState = recording.findBufferState(item.resource->resource.Get());
+                const auto plan = appendLegacyBufferBarrier(native.barriers, item, trackedState, queueType);
+                native.bufferStates.push_back(plan.stateAfter);
             }
             for (std::size_t index = 0; index < prepared.textures.size(); ++index)
             {
@@ -1436,6 +1450,20 @@ namespace rachis::d3d12
             if (!barriers.empty())
             {
                 commandList.ResourceBarrier(static_cast<std::uint32_t>(barriers.size()), barriers.data());
+            }
+        }
+
+        void trackLegacyBufferChanges(LegacyTextureStateRecording& recording,
+                                      const PreparedResourceBarrierBatch& prepared,
+                                      std::span<const LegacyResourceState> states) noexcept
+        {
+            for (std::size_t index = 0; index < states.size(); ++index)
+            {
+                const auto& buffer = *prepared.buffers[index].resource;
+                if (buffer.desc.memoryType == MemoryType::deviceLocal)
+                {
+                    recording.setBufferState(buffer.resource.Get(), states[index]);
+                }
             }
         }
 
@@ -1506,6 +1534,7 @@ namespace rachis::d3d12
                 discardTextureRange(commandList, *item.resource->resource.Get(), *item.resource, item.range);
                 recordLegacyBarriers(commandList, initialization.after);
             }
+            trackLegacyBufferChanges(**recording, prepared, native.bufferStates);
             trackLegacyTextureChanges(**recording, prepared, native.textureChanges);
             test::noteResourceCommandRecorded();
             return {};
@@ -2496,10 +2525,6 @@ namespace rachis::d3d12
         }
 
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto prepared = impl_->prepareResourceBarrierBatch(barriers, commandBuffer.queueType(), mappingLock);
         if (!prepared)
         {

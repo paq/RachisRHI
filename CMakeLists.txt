@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 4.0)
-set(RACHIS_PACKAGE_VERSION 0.6.0)
+set(RACHIS_PACKAGE_VERSION 0.7.0)
 project(RachisRHI VERSION ${RACHIS_PACKAGE_VERSION} LANGUAGES C CXX)
 if(PROJECT_IS_TOP_LEVEL)
     set(CMAKE_CXX_STANDARD 23)
@@ -2704,6 +2704,7 @@ if(rachis_build_tests)
         tests/metal/resources/MetalCopiesContractTests.cpp
         tests/metal/resources/MetalTextureContractTests.cpp
         tests/portable/PortableBackendContractTests.cpp
+        tests/portable/PortableCompressedAndDepth16ContractTests.cpp
         tests/portable/PortableViewFormatContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
         tests/portable/RuntimeShaderModuleTests.cpp
@@ -3021,6 +3022,7 @@ if(rachis_build_tests)
             tests/metal/resources/MetalCopiesContractTests.cpp
             tests/metal/resources/MetalTextureContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
+            tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/portable/RuntimeShaderModuleTests.cpp
@@ -3193,6 +3195,7 @@ if(rachis_build_tests)
             tests/metal/shaders/MetalShaderCookingContractTests.cpp
             tests/metal/shaders/MetalShaderModuleContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
+            tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/portable/RuntimeShaderModuleTests.cpp
@@ -3326,6 +3329,24 @@ if(rachis_build_tests)
                     REFLECT)
             endforeach()
         endif()
+        rachis_add_shader(RachisRHITests
+            NAME TexelLoad
+            SOURCE tests/shaders/TexelLoad.hlsl
+            ENTRY main
+            STAGE compute
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME DepthHalfVertex
+            SOURCE tests/shaders/DepthHalf.hlsl
+            ENTRY vertexMain
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME DepthHalfPixel
+            SOURCE tests/shaders/DepthHalf.hlsl
+            ENTRY pixelMain
+            STAGE pixel
+            REFLECT)
         rachis_add_shader(RachisRHITests
             NAME GeneratedBindingArray
             SOURCE tests/shaders/GeneratedBindingArray.hlsl

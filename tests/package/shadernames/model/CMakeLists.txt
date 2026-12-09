@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 4.0)
 project(RachisShaderModel LANGUAGES CXX)
 
-find_package(Rachis 0.6 CONFIG REQUIRED)
+find_package(Rachis 0.7 CONFIG REQUIRED)
 
 add_library(RachisShaderModel STATIC "${PROJECT_SOURCE_DIR}/../First.cpp")
 target_compile_features(RachisShaderModel PRIVATE cxx_std_23)

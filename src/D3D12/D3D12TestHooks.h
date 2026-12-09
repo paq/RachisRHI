@@ -33,8 +33,10 @@ namespace rachis::d3d12::test
     {
         bool debugLayerEnabled = false;
         bool gpuValidationEnabled = false;
+        bool dredForcedOn = false;
         std::uint64_t devicesWithoutDebugLayer = 0;
         std::uint64_t devicesWithoutGpuValidation = 0;
+        std::uint64_t activeDredDevices = 0;
     };
 
     [[nodiscard]] DebugLayerProcessSnapshot debugLayerProcessSnapshot() noexcept;
@@ -46,6 +48,36 @@ namespace rachis::d3d12::test
     [[nodiscard]] inline std::atomic<NativeDeviceCreationObserver>& nativeDeviceCreationObserver() noexcept
     {
         static std::atomic<NativeDeviceCreationObserver> s_value = nullptr;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& nativeFullDeviceCreationCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_bool& forceDxcoreUnavailable() noexcept
+    {
+        static std::atomic_bool s_value = false;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& lastAdapterEnumerationDxcoreHits() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& lastAdapterEnumerationFallbackProbes() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_bool& nextSparseBatchAllocationFailure() noexcept
+    {
+        static std::atomic_bool s_value = false;
         return s_value;
     }
 
@@ -145,7 +177,74 @@ namespace rachis::d3d12::test
 
     inline void notePostbuildQueryResetBarrier() noexcept
     {
+#ifdef RACHIS_TESTING
         postbuildQueryResetBarrierCount().fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& descriptorHeapBindCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteDescriptorHeapBind() noexcept
+    {
+#ifdef RACHIS_TESTING
+        descriptorHeapBindCount().fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& streamOutputClearCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteStreamOutputClear() noexcept
+    {
+#ifdef RACHIS_TESTING
+        streamOutputClearCount().fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& sparseUpdateTileMappingsCallCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteSparseUpdateTileMappingsCall() noexcept
+    {
+#ifdef RACHIS_TESTING
+        sparseUpdateTileMappingsCallCount().fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& sparseMappingsLockCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteSparseMappingsLock() noexcept
+    {
+#ifdef RACHIS_TESTING
+        sparseMappingsLockCount().fetch_add(1, std::memory_order_relaxed);
+#endif
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& idleBindingSetInPlaceUpdateCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteIdleBindingSetInPlaceUpdate() noexcept
+    {
+#ifdef RACHIS_TESTING
+        idleBindingSetInPlaceUpdateCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_bool& nextSwapchainWaitDeviceLoss() noexcept

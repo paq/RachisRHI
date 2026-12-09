@@ -4,6 +4,7 @@
 #include "Internal/DeviceIdentity.h"
 #include "Internal/FillAndClearValidation.h"
 #include "Internal/PortableValidation.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VertexInputValidation.h"
 
 #include <algorithm>
@@ -291,7 +292,8 @@ namespace rachis
 
     FormatProperties Device::queryFormatProperties(Format format) const noexcept
     {
-        return backend_ != nullptr ? backend_->queryFormatProperties(format) : FormatProperties{};
+        return backend_ != nullptr ? detail::withoutUnsupportedCapabilities(backend_->queryFormatProperties(format))
+                                   : FormatProperties{};
     }
 
     QueueProperties Device::queueProperties(QueueType queueType) const noexcept

@@ -836,3 +836,158 @@ TEST_CASE("D3D12 device removal rejects mapped-range flushes and still unmaps th
     REQUIRE(device.destroyBuffer(*upload).has_value());
     REQUIRE(device.destroyBuffer(*readback).has_value());
 }
+
+TEST_CASE("D3D12 isolates process-wide DRED, InfoQueue storage filters, and adapter enumeration device probes",
+          "[size:medium][rhi][diagnostics][dred][validation][warp]")
+{
+    SECTION("DRED remains forced on while any DRED-enabled device is alive and resets on last teardown")
+    {
+        const auto baseline = rachis::d3d12::test::debugLayerProcessSnapshot();
+        {
+            auto withDred = rachis::createDevice(rachis::DeviceDesc{
+                .backend = rachis::Backend::d3d12,
+                .adapterPreference = rachis::AdapterPreference::warp,
+                .validation = rachis::ValidationLevel::disabled,
+                .enableDred = true,
+            });
+            REQUIRE(withDred.has_value());
+            const auto afterFirst = rachis::d3d12::test::debugLayerProcessSnapshot();
+            CHECK(afterFirst.activeDredDevices == baseline.activeDredDevices + 1);
+            CHECK(afterFirst.dredForcedOn);
+
+            {
+                auto withoutDred = rachis::createDevice(rachis::DeviceDesc{
+                    .backend = rachis::Backend::d3d12,
+                    .adapterPreference = rachis::AdapterPreference::warp,
+                    .validation = rachis::ValidationLevel::disabled,
+                    .enableDred = false,
+                });
+                REQUIRE(withoutDred.has_value());
+                const auto whileBothAlive = rachis::d3d12::test::debugLayerProcessSnapshot();
+                CHECK(whileBothAlive.activeDredDevices == baseline.activeDredDevices + 1);
+                CHECK(whileBothAlive.dredForcedOn);
+            }
+
+            const auto afterSecondDestroyed = rachis::d3d12::test::debugLayerProcessSnapshot();
+            CHECK(afterSecondDestroyed.activeDredDevices == baseline.activeDredDevices + 1);
+            CHECK(afterSecondDestroyed.dredForcedOn);
+        }
+
+        const auto afterAllDestroyed = rachis::d3d12::test::debugLayerProcessSnapshot();
+        CHECK(afterAllDestroyed.activeDredDevices == baseline.activeDredDevices);
+        CHECK(afterAllDestroyed.dredForcedOn == (baseline.activeDredDevices != 0));
+    }
+
+    SECTION("InfoQueue storage filters remain untouched across device lifecycles and preserve external filters")
+    {
+        if (!d3d12DebugLayerInstalled())
+        {
+            SKIP("The D3D12 debug layer is not installed.");
+        }
+
+        auto first = rachis::createDevice(warpDeviceDesc(rachis::ValidationLevel::standard, false, nullptr));
+        REQUIRE(first.has_value());
+        if (!rachis::d3d12::test::debugLayerProcessSnapshot().debugLayerEnabled)
+        {
+            SKIP("The D3D12 debug layer could not be enabled in this process.");
+        }
+
+        ComPtr<IDXGIFactory4> factory;
+        REQUIRE(SUCCEEDED(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory))));
+        ComPtr<IDXGIAdapter> warpAdapter;
+        REQUIRE(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warpAdapter))));
+        ComPtr<ID3D12Device> nativeWarp;
+        REQUIRE(SUCCEEDED(D3D12CreateDevice(warpAdapter.Get(), D3D_FEATURE_LEVEL_12_0, IID_PPV_ARGS(&nativeWarp))));
+        ComPtr<ID3D12InfoQueue1> infoQueue;
+        REQUIRE(SUCCEEDED(nativeWarp.As(&infoQueue)));
+
+        const UINT baselineStackSize = infoQueue->GetStorageFilterStackSize();
+
+        D3D12_MESSAGE_ID externalDeniedId = D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE;
+        D3D12_INFO_QUEUE_FILTER externalFilter{};
+        externalFilter.DenyList.NumIDs = 1;
+        externalFilter.DenyList.pIDList = &externalDeniedId;
+        REQUIRE(SUCCEEDED(infoQueue->PushStorageFilter(&externalFilter)));
+        struct ExternalFilterGuard final
+        {
+            ID3D12InfoQueue1* queue = nullptr;
+            ~ExternalFilterGuard()
+            {
+                if (queue != nullptr)
+                {
+                    queue->PopStorageFilter();
+                }
+            }
+        } externalGuard{infoQueue.Get()};
+
+        const UINT withExternalStackSize = infoQueue->GetStorageFilterStackSize();
+        REQUIRE(withExternalStackSize == baselineStackSize + 1U);
+
+        {
+            auto second = rachis::createDevice(warpDeviceDesc(rachis::ValidationLevel::standard, false, nullptr));
+            auto third = rachis::createDevice(warpDeviceDesc(rachis::ValidationLevel::standard, false, nullptr));
+            REQUIRE(second.has_value());
+            REQUIRE(third.has_value());
+            CHECK(infoQueue->GetStorageFilterStackSize() == withExternalStackSize);
+            first = rachis::Device{};
+            CHECK(infoQueue->GetStorageFilterStackSize() == withExternalStackSize);
+        }
+
+        CHECK(infoQueue->GetStorageFilterStackSize() == withExternalStackSize);
+    }
+
+    SECTION("adapter enumeration uses DXCore when available and exercises the fallback probe when unavailable")
+    {
+        auto& log = nativeDeviceCreationLog();
+        log.observed.store(0);
+        log.unserialized.store(0);
+        const auto fullBefore = rachis::d3d12::test::nativeFullDeviceCreationCount().load(std::memory_order_relaxed);
+        std::vector<rachis::AdapterInfo> normalAdapters;
+        {
+            const NativeDeviceCreationObserverScope observer(&observeNativeDeviceCreation);
+            auto adapters = rachis::enumerateAdapters(rachis::Backend::d3d12);
+            REQUIRE(adapters.has_value());
+            normalAdapters = std::move(*adapters);
+        }
+        const auto fullAfter = rachis::d3d12::test::nativeFullDeviceCreationCount().load(std::memory_order_relaxed);
+        const auto dxcoreHits = rachis::d3d12::test::lastAdapterEnumerationDxcoreHits().load(std::memory_order_relaxed);
+        const auto fallbackProbes =
+            rachis::d3d12::test::lastAdapterEnumerationFallbackProbes().load(std::memory_order_relaxed);
+        const auto hardwareCount =
+            static_cast<std::uint64_t>(std::ranges::count_if(normalAdapters, [](const rachis::AdapterInfo& info) {
+                return info.type != rachis::AdapterType::software;
+            }));
+
+        CHECK(normalAdapters.size() >= 1);
+        CHECK(dxcoreHits + fallbackProbes == hardwareCount);
+        CHECK(fullAfter - fullBefore == fallbackProbes);
+        CHECK(log.observed.load() >= normalAdapters.size());
+        CHECK(log.unserialized.load() == 0);
+
+        struct ForceDxcoreUnavailableGuard final
+        {
+            bool previous = rachis::d3d12::test::forceDxcoreUnavailable().exchange(true, std::memory_order_relaxed);
+            ~ForceDxcoreUnavailableGuard()
+            {
+                rachis::d3d12::test::forceDxcoreUnavailable().store(previous, std::memory_order_relaxed);
+            }
+        } forceFallback;
+
+        const auto fallbackFullBefore =
+            rachis::d3d12::test::nativeFullDeviceCreationCount().load(std::memory_order_relaxed);
+        std::vector<rachis::AdapterInfo> fallbackAdapters;
+        {
+            const NativeDeviceCreationObserverScope observer(&observeNativeDeviceCreation);
+            auto adapters = rachis::enumerateAdapters(rachis::Backend::d3d12);
+            REQUIRE(adapters.has_value());
+            fallbackAdapters = std::move(*adapters);
+        }
+        const auto fallbackFullAfter =
+            rachis::d3d12::test::nativeFullDeviceCreationCount().load(std::memory_order_relaxed);
+        CHECK(fallbackAdapters.size() == normalAdapters.size());
+        CHECK(rachis::d3d12::test::lastAdapterEnumerationDxcoreHits().load(std::memory_order_relaxed) == 0U);
+        CHECK(rachis::d3d12::test::lastAdapterEnumerationFallbackProbes().load(std::memory_order_relaxed) ==
+              hardwareCount);
+        CHECK(fallbackFullAfter - fallbackFullBefore == hardwareCount);
+    }
+}

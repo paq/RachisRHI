@@ -256,6 +256,45 @@ namespace
     static_assert(bitsOf(RACHIS_FORMAT_BC6H_RGB_UFLOAT) == bitsOf(rachis::Format::bc6hRgbUfloat));
     static_assert(bitsOf(RACHIS_FORMAT_BC6H_RGB_SFLOAT) == bitsOf(rachis::Format::bc6hRgbSfloat));
     static_assert(bitsOf(RACHIS_FORMAT_D32_FLOAT_S8_UINT) == bitsOf(rachis::Format::d32FloatS8Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_D16_UNORM) == bitsOf(rachis::Format::d16Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ETC2_RGB8_UNORM) == bitsOf(rachis::Format::etc2Rgb8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ETC2_RGB8_UNORM_SRGB) == bitsOf(rachis::Format::etc2Rgb8UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ETC2_RGB8A1_UNORM) == bitsOf(rachis::Format::etc2Rgb8A1Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ETC2_RGB8A1_UNORM_SRGB) == bitsOf(rachis::Format::etc2Rgb8A1UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ETC2_RGBA8_UNORM) == bitsOf(rachis::Format::etc2Rgba8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ETC2_RGBA8_UNORM_SRGB) == bitsOf(rachis::Format::etc2Rgba8UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_EAC_R11_UNORM) == bitsOf(rachis::Format::eacR11Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_EAC_R11_SNORM) == bitsOf(rachis::Format::eacR11Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_EAC_RG11_UNORM) == bitsOf(rachis::Format::eacRg11Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_EAC_RG11_SNORM) == bitsOf(rachis::Format::eacRg11Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_4X4_UNORM) == bitsOf(rachis::Format::astc4x4Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_4X4_UNORM_SRGB) == bitsOf(rachis::Format::astc4x4UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_5X4_UNORM) == bitsOf(rachis::Format::astc5x4Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_5X4_UNORM_SRGB) == bitsOf(rachis::Format::astc5x4UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_5X5_UNORM) == bitsOf(rachis::Format::astc5x5Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_5X5_UNORM_SRGB) == bitsOf(rachis::Format::astc5x5UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_6X5_UNORM) == bitsOf(rachis::Format::astc6x5Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_6X5_UNORM_SRGB) == bitsOf(rachis::Format::astc6x5UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_6X6_UNORM) == bitsOf(rachis::Format::astc6x6Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_6X6_UNORM_SRGB) == bitsOf(rachis::Format::astc6x6UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_8X5_UNORM) == bitsOf(rachis::Format::astc8x5Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_8X5_UNORM_SRGB) == bitsOf(rachis::Format::astc8x5UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_8X6_UNORM) == bitsOf(rachis::Format::astc8x6Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_8X6_UNORM_SRGB) == bitsOf(rachis::Format::astc8x6UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_8X8_UNORM) == bitsOf(rachis::Format::astc8x8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_8X8_UNORM_SRGB) == bitsOf(rachis::Format::astc8x8UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X5_UNORM) == bitsOf(rachis::Format::astc10x5Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X5_UNORM_SRGB) == bitsOf(rachis::Format::astc10x5UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X6_UNORM) == bitsOf(rachis::Format::astc10x6Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X6_UNORM_SRGB) == bitsOf(rachis::Format::astc10x6UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X8_UNORM) == bitsOf(rachis::Format::astc10x8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X8_UNORM_SRGB) == bitsOf(rachis::Format::astc10x8UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X10_UNORM) == bitsOf(rachis::Format::astc10x10Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_10X10_UNORM_SRGB) == bitsOf(rachis::Format::astc10x10UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X10_UNORM) == bitsOf(rachis::Format::astc12x10Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X10_UNORM_SRGB) == bitsOf(rachis::Format::astc12x10UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X12_UNORM) == bitsOf(rachis::Format::astc12x12Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB) == bitsOf(rachis::Format::astc12x12UnormSrgb));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_1D) == bitsOf(rachis::FormatFeature::texture1D));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_2D) == bitsOf(rachis::FormatFeature::texture2D));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_3D) == bitsOf(rachis::FormatFeature::texture3D));
@@ -537,7 +576,7 @@ namespace
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
     {
-        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_D32_FLOAT_S8_UINT)
+        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB)
         {
             return std::nullopt;
         }
@@ -571,7 +610,7 @@ namespace
     [[nodiscard]] std::uint32_t formatOf(rachis::Format format) noexcept
     {
         const auto raw = static_cast<std::uint32_t>(format);
-        return raw <= RACHIS_FORMAT_D32_FLOAT_S8_UINT ? raw : RACHIS_FORMAT_UNKNOWN;
+        return raw <= RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB ? raw : RACHIS_FORMAT_UNKNOWN;
     }
 
     [[nodiscard]] bool validStages(std::uint32_t stages) noexcept
@@ -3472,7 +3511,7 @@ extern "C"
                     depth.format == RACHIS_FORMAT_D24_UNORM_S8_UINT || depth.format == RACHIS_FORMAT_D32_FLOAT_S8_UINT;
                 if (!format ||
                     (depth.format != RACHIS_FORMAT_UNKNOWN && depth.format != RACHIS_FORMAT_D32_FLOAT &&
-                     !hasStencilPlane) ||
+                     depth.format != RACHIS_FORMAT_D16_UNORM && !hasStencilPlane) ||
                     (depth.format == RACHIS_FORMAT_UNKNOWN &&
                      (depth.depth_test_enabled != 0 || depth.depth_write_enabled != 0 ||
                       depth.stencil_test_enabled != 0)) ||

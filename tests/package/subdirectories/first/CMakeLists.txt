@@ -1,4 +1,4 @@
 if(NOT TARGET Rachis::RHI)
-    find_package(Rachis 0.6 CONFIG REQUIRED)
+    find_package(Rachis 0.7 CONFIG REQUIRED)
 endif()
 add_fill_library(RachisShaderFirst)

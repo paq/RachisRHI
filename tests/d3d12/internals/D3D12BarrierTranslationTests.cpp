@@ -549,6 +549,173 @@ TEST_CASE("D3D12 enhanced texture alias planner sets DISCARD on activating trans
     }
 }
 
+TEST_CASE("D3D12 enhanced barriers translate vertexInput according to index vs vertex-buffer access",
+          "[size:small][rhi][d3d12][barrier]")
+{
+    CHECK(validResourceBarrierScope(PipelineStage::vertexInput, Access::vertexBuffer, QueueType::graphics));
+    CHECK(validResourceBarrierScope(PipelineStage::vertexShader, Access::vertexBuffer, QueueType::graphics));
+    CHECK(validResourceBarrierScope(
+        PipelineStage::vertexInput | PipelineStage::vertexShader, Access::vertexBuffer, QueueType::graphics));
+    CHECK(validResourceBarrierScope(PipelineStage::vertexInput, Access::indexBuffer, QueueType::graphics));
+    CHECK_FALSE(validResourceBarrierScope(PipelineStage::vertexShader, Access::indexBuffer, QueueType::graphics));
+    CHECK_FALSE(validResourceBarrierScope(PipelineStage::pixelShader, Access::vertexBuffer, QueueType::graphics));
+
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::vertexBuffer) ==
+          EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::vertexBuffer) ==
+          EnhancedBarrierSync::vertexShading);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer) == EnhancedBarrierSync::indexInput);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::indexBuffer) ==
+          EnhancedBarrierSync::draw);
+    CHECK(translateEnhancedSync(PipelineStage::vertexShader | PipelineStage::pixelShader, Access::vertexBuffer) ==
+          EnhancedBarrierSync::draw);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer | Access::vertexBuffer) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader,
+                                Access::indexBuffer | Access::vertexBuffer) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::constantBuffer) ==
+          EnhancedBarrierSync::draw);
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::none) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::common) ==
+          (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::copy | PipelineStage::computeShader, Access::shaderResource) ==
+          EnhancedBarrierSync::all);
+    CHECK(enhancedSyncCompatibleWithAccess(
+        translateEnhancedSync(PipelineStage::copy | PipelineStage::computeShader, Access::shaderResource),
+        translateEnhancedAccess(Access::shaderResource)));
+    CHECK(translateEnhancedSync(PipelineStage::computeShader, Access::unorderedAccess) ==
+          (EnhancedBarrierSync::computeShading | EnhancedBarrierSync::clearUnorderedAccessView));
+    CHECK(enhancedSyncCompatibleWithAccess(translateEnhancedSync(PipelineStage::computeShader, Access::unorderedAccess),
+                                           translateEnhancedAccess(Access::unorderedAccess)));
+    CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilWrite,
+                                         Access::depthStencilRead | Access::depthStencilWrite) ==
+          EnhancedBarrierAccess::depthStencilWrite);
+    CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilWrite, Access::depthStencilRead) ==
+          EnhancedBarrierAccess::depthStencilWrite);
+    CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilRead, Access::depthStencilRead) ==
+          EnhancedBarrierAccess::depthStencilRead);
+
+    constexpr std::array stages{
+        PipelineStage::none,
+        PipelineStage::all,
+        PipelineStage::draw,
+        PipelineStage::vertexInput,
+        PipelineStage::vertexShader,
+        PipelineStage::pixelShader,
+        PipelineStage::computeShader,
+        PipelineStage::copy,
+        PipelineStage::resolve,
+        PipelineStage::renderTarget,
+        PipelineStage::depthStencil,
+        PipelineStage::indirect,
+        PipelineStage::geometryShader,
+        PipelineStage::hullShader,
+        PipelineStage::domainShader,
+        PipelineStage::taskShader,
+        PipelineStage::meshShader,
+        PipelineStage::conditionalExecution,
+        PipelineStage::accelerationStructureBuild,
+        PipelineStage::rayTracingShader,
+        PipelineStage::accelerationStructureCopy,
+        PipelineStage::streamOutput,
+        PipelineStage::vertexInput | PipelineStage::vertexShader,
+    };
+    constexpr std::array accesses{
+        Access::none,
+        Access::common,
+        Access::vertexBuffer,
+        Access::constantBuffer,
+        Access::indexBuffer,
+        Access::shaderResource,
+        Access::unorderedAccess,
+        Access::copySource,
+        Access::copyDestination,
+        Access::indirectArgument,
+        Access::renderTarget,
+        Access::depthStencilRead,
+        Access::depthStencilWrite,
+        Access::resolveSource,
+        Access::resolveDestination,
+        Access::predicate,
+        Access::shadingRateSource,
+        Access::accelerationStructureBuildInput,
+        Access::accelerationStructureScratch,
+        Access::streamOutputWrite,
+        Access::vertexBuffer | Access::indexBuffer,
+        Access::vertexBuffer | Access::constantBuffer,
+        Access::depthStencilRead | Access::depthStencilWrite,
+    };
+
+    for (const auto queue : {QueueType::graphics, QueueType::compute, QueueType::copy})
+    {
+        for (const auto stage : stages)
+        {
+            for (const auto access : accesses)
+            {
+                if (!validResourceBarrierScope(stage, access, queue))
+                {
+                    continue;
+                }
+                const auto sync = translateEnhancedSync(stage, access);
+                const auto enhancedAccess = translateEnhancedAccess(access);
+                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(access));
+                CHECK(enhancedSyncCompatibleWithAccess(sync, enhancedAccess));
+            }
+        }
+    }
+}
+
+TEST_CASE("D3D12 legacy buffer barrier planner uses tracked non-common intra-command-list state",
+          "[size:small][rhi][d3d12][barrier]")
+{
+    const auto first = planLegacyBufferBarrier(
+        MemoryType::deviceLocal, std::nullopt, Access::common, Access::copyDestination, QueueType::graphics);
+    REQUIRE(first.kind == LegacyBufferBarrierKind::transition);
+    CHECK(first.stateBefore == LegacyResourceState::common);
+    CHECK(first.stateAfter == LegacyResourceState::copyDest);
+
+    const auto secondFromCommon = planLegacyBufferBarrier(
+        MemoryType::deviceLocal, first.stateAfter, Access::common, Access::unorderedAccess, QueueType::graphics);
+    REQUIRE(secondFromCommon.kind == LegacyBufferBarrierKind::transition);
+    CHECK(secondFromCommon.stateBefore == LegacyResourceState::copyDest);
+    CHECK(secondFromCommon.stateAfter == LegacyResourceState::unorderedAccess);
+
+    const auto repeatedUavFromNone = planLegacyBufferBarrier(MemoryType::deviceLocal,
+                                                             secondFromCommon.stateAfter,
+                                                             Access::none,
+                                                             Access::unorderedAccess,
+                                                             QueueType::graphics);
+    REQUIRE(repeatedUavFromNone.kind == LegacyBufferBarrierKind::uav);
+    CHECK(repeatedUavFromNone.stateBefore == LegacyResourceState::unorderedAccess);
+    CHECK(repeatedUavFromNone.stateAfter == LegacyResourceState::unorderedAccess);
+
+    const auto toIndirect = planLegacyBufferBarrier(MemoryType::deviceLocal,
+                                                    repeatedUavFromNone.stateAfter,
+                                                    Access::unorderedAccess,
+                                                    Access::indirectArgument,
+                                                    QueueType::graphics);
+    REQUIRE(toIndirect.kind == LegacyBufferBarrierKind::transition);
+    CHECK(toIndirect.stateAfter == (LegacyResourceState::indirectArgument | LegacyResourceState::copySource));
+
+    const auto fromIndirectCopyRead = planLegacyBufferBarrier(
+        MemoryType::deviceLocal, toIndirect.stateAfter, Access::copySource, Access::common, QueueType::graphics);
+    REQUIRE(fromIndirectCopyRead.kind == LegacyBufferBarrierKind::transition);
+    CHECK(fromIndirectCopyRead.stateBefore ==
+          (LegacyResourceState::indirectArgument | LegacyResourceState::copySource));
+    CHECK(fromIndirectCopyRead.stateAfter == LegacyResourceState::common);
+
+    const auto afterImplicitPromotion = planLegacyBufferBarrier(MemoryType::deviceLocal,
+                                                                fromIndirectCopyRead.stateAfter,
+                                                                Access::copyDestination,
+                                                                Access::copySource,
+                                                                QueueType::graphics);
+    REQUIRE(afterImplicitPromotion.kind == LegacyBufferBarrierKind::transition);
+    CHECK(afterImplicitPromotion.stateBefore == LegacyResourceState::copyDest);
+    CHECK(afterImplicitPromotion.stateAfter == LegacyResourceState::copySource);
+}
+
 TEST_CASE("D3D12 enhanced alias activations order a clear of the old resource before a clear of the new one",
           "[size:small][rhi][d3d12][barrier]")
 {

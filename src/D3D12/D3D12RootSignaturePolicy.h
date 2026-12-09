@@ -121,6 +121,30 @@ namespace rachis::d3d12
         return entry.type == BindingType::dynamicUniformBuffer && entry.count == 1 && entry.flags == BindingFlag::none;
     }
 
+    enum class DescriptorRangeVolatility : std::uint8_t
+    {
+        staticKeepingBufferBoundsChecks = 0,
+        staticSampler = 1,
+        volatileDescriptors = 2,
+    };
+
+    [[nodiscard]] constexpr bool usesVolatileDescriptors(BindingFlag flags) noexcept
+    {
+        return hasAny(
+            flags, BindingFlag::partiallyBound | BindingFlag::variableDescriptorCount | BindingFlag::updateAfterBind);
+    }
+
+    [[nodiscard]] constexpr DescriptorRangeVolatility selectDescriptorRangeVolatility(BindingType type,
+                                                                                      BindingFlag flags) noexcept
+    {
+        if (usesVolatileDescriptors(flags))
+        {
+            return DescriptorRangeVolatility::volatileDescriptors;
+        }
+        return type == BindingType::sampler ? DescriptorRangeVolatility::staticSampler
+                                            : DescriptorRangeVolatility::staticKeepingBufferBoundsChecks;
+    }
+
     namespace root_signature_detail
     {
 

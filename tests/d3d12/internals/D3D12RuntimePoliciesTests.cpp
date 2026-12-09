@@ -1987,3 +1987,55 @@ TEST_CASE("D3D12 pool-wide reset and acquisition preserve pool partition invaria
     CHECK(pool->recordingCount() == 1U);
     CHECK(pool->checkIdlePartition());
 }
+
+TEST_CASE("D3D12 descriptor range volatility marks partially-bound and variable-count ranges volatile",
+          "[size:small][rhi][d3d12][root-signature][binding]")
+{
+    constexpr std::array resourceTypes{
+        rachis::BindingType::uniformBuffer,
+        rachis::BindingType::readOnlyStorageBuffer,
+        rachis::BindingType::storageBuffer,
+        rachis::BindingType::sampledTexture,
+        rachis::BindingType::storageTexture,
+        rachis::BindingType::dynamicUniformBuffer,
+        rachis::BindingType::dynamicReadOnlyStorageBuffer,
+        rachis::BindingType::dynamicStorageBuffer,
+        rachis::BindingType::accelerationStructure,
+        rachis::BindingType::minMipFeedback,
+        rachis::BindingType::mipRegionUsedFeedback,
+    };
+
+    for (const auto type : resourceTypes)
+    {
+        CHECK(selectDescriptorRangeVolatility(type, rachis::BindingFlag::none) ==
+              DescriptorRangeVolatility::staticKeepingBufferBoundsChecks);
+        CHECK(selectDescriptorRangeVolatility(type, rachis::BindingFlag::partiallyBound) ==
+              DescriptorRangeVolatility::volatileDescriptors);
+        CHECK(selectDescriptorRangeVolatility(type, rachis::BindingFlag::variableDescriptorCount) ==
+              DescriptorRangeVolatility::volatileDescriptors);
+        CHECK(selectDescriptorRangeVolatility(
+                  type, rachis::BindingFlag::partiallyBound | rachis::BindingFlag::variableDescriptorCount) ==
+              DescriptorRangeVolatility::volatileDescriptors);
+    }
+
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::none) ==
+          DescriptorRangeVolatility::staticSampler);
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::partiallyBound) ==
+          DescriptorRangeVolatility::volatileDescriptors);
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler, rachis::BindingFlag::variableDescriptorCount) ==
+          DescriptorRangeVolatility::volatileDescriptors);
+    CHECK(selectDescriptorRangeVolatility(rachis::BindingType::sampler,
+                                          rachis::BindingFlag::partiallyBound |
+                                              rachis::BindingFlag::variableDescriptorCount) ==
+          DescriptorRangeVolatility::volatileDescriptors);
+}
+
+TEST_CASE("D3D12 process-wide DRED policy stays forced on while any DRED-enabled device remains active",
+          "[size:small][rhi][d3d12][dred]")
+{
+    CHECK(selectProcessDredEnablementPolicy(false, 0) == DredEnablementPolicy::systemControlled);
+    CHECK(selectProcessDredEnablementPolicy(true, 0) == DredEnablementPolicy::forcedOn);
+    CHECK(selectProcessDredEnablementPolicy(false, 1) == DredEnablementPolicy::forcedOn);
+    CHECK(selectProcessDredEnablementPolicy(false, 2) == DredEnablementPolicy::forcedOn);
+    CHECK(selectProcessDredEnablementPolicy(true, 1) == DredEnablementPolicy::forcedOn);
+}

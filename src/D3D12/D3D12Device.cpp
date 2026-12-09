@@ -20,6 +20,7 @@
 #include "Internal/TextureFormatRules.h"
 
 #include <d3d12.h>
+#include <dxcore.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
 
@@ -113,6 +114,12 @@ namespace rachis::d3d12
 
         [[nodiscard]] HRESULT createNativeDevice(IDXGIAdapter1* adapter, REFIID riid, void** device) noexcept
         {
+#ifdef RACHIS_TESTING
+            if (device != nullptr)
+            {
+                test::nativeFullDeviceCreationCount().fetch_add(1, std::memory_order_relaxed);
+            }
+#endif
             if (const auto observer = test::nativeDeviceCreationObserver().load(std::memory_order_acquire);
                 observer != nullptr)
             {
@@ -531,7 +538,7 @@ namespace rachis::d3d12
                 result.sampleCounts = format::attachmentSampleCounts(device, formats.attachment);
             }
             assignMultisampleResolveModes(device, format, formats, *support, result);
-            return result;
+            return detail::withoutUnsupportedCapabilities(result);
         }
 
         [[nodiscard]] DeviceLimits d3d12DeviceLimits(const AdapterInfo& adapter) noexcept
@@ -1036,12 +1043,12 @@ namespace rachis::d3d12
             }
         }
 
-        void configureDred(bool enableDred) noexcept
+        void configureDred(DredEnablementPolicy policy) noexcept
         {
             ComPtr<ID3D12DeviceRemovedExtendedDataSettings1> settings;
             if (SUCCEEDED(D3D12GetDebugInterface(IID_PPV_ARGS(&settings))))
             {
-                const auto enablement = selectDredEnablementPolicy(enableDred) == DredEnablementPolicy::forcedOn
+                const auto enablement = policy == DredEnablementPolicy::forcedOn
                                             ? D3D12_DRED_ENABLEMENT_FORCED_ON
                                             : D3D12_DRED_ENABLEMENT_SYSTEM_CONTROLLED;
                 settings->SetAutoBreadcrumbsEnablement(enablement);
@@ -1055,9 +1062,21 @@ namespace rachis::d3d12
             std::mutex mutex;
             bool debugLayerEnabled = false;
             bool gpuValidationEnabled = false;
+            DredEnablementPolicy appliedDredPolicy = DredEnablementPolicy::systemControlled;
             std::uint64_t devicesWithoutDebugLayer = 0;
             std::uint64_t devicesWithoutGpuValidation = 0;
+            std::uint64_t activeDredDevices = 0;
         };
+
+        void applyDredPolicyWhileLocked(DebugLayerProcessState& state, DredEnablementPolicy policy) noexcept
+        {
+            if (state.appliedDredPolicy == policy)
+            {
+                return;
+            }
+            configureDred(policy);
+            state.appliedDredPolicy = policy;
+        }
 
         [[nodiscard]] DebugLayerProcessState& debugLayerProcessState() noexcept
         {
@@ -1097,7 +1116,8 @@ namespace rachis::d3d12
             ProcessDeviceRegistration(ProcessDeviceRegistration&& other) noexcept
                 : state_(std::exchange(other.state_, nullptr)),
                   withoutDebugLayer_(std::exchange(other.withoutDebugLayer_, false)),
-                  withoutGpuValidation_(std::exchange(other.withoutGpuValidation_, false))
+                  withoutGpuValidation_(std::exchange(other.withoutGpuValidation_, false)),
+                  withDred_(std::exchange(other.withDred_, false))
             {
             }
 
@@ -1109,22 +1129,25 @@ namespace rachis::d3d12
                     state_ = std::exchange(other.state_, nullptr);
                     withoutDebugLayer_ = std::exchange(other.withoutDebugLayer_, false);
                     withoutGpuValidation_ = std::exchange(other.withoutGpuValidation_, false);
+                    withDred_ = std::exchange(other.withDred_, false);
                 }
                 return *this;
             }
 
             [[nodiscard]] static ProcessDeviceRegistration registerWhileLocked(DebugLayerProcessState& state,
                                                                                bool debugLayerActive,
-                                                                               bool gpuValidationActive) noexcept
+                                                                               bool gpuValidationActive,
+                                                                               bool enableDred) noexcept
             {
                 ProcessDeviceRegistration registration;
-                if (debugLayerActive && gpuValidationActive)
+                if (debugLayerActive && gpuValidationActive && !enableDred)
                 {
                     return registration;
                 }
                 registration.state_ = &state;
                 registration.withoutDebugLayer_ = !debugLayerActive;
                 registration.withoutGpuValidation_ = !gpuValidationActive;
+                registration.withDred_ = enableDred;
                 if (registration.withoutDebugLayer_)
                 {
                     ++state.devicesWithoutDebugLayer;
@@ -1132,6 +1155,10 @@ namespace rachis::d3d12
                 if (registration.withoutGpuValidation_)
                 {
                     ++state.devicesWithoutGpuValidation;
+                }
+                if (registration.withDred_)
+                {
+                    ++state.activeDredDevices;
                 }
                 return registration;
             }
@@ -1152,14 +1179,89 @@ namespace rachis::d3d12
                 {
                     --state_->devicesWithoutGpuValidation;
                 }
+                if (withDred_)
+                {
+                    --state_->activeDredDevices;
+                    applyDredPolicyWhileLocked(*state_,
+                                               selectProcessDredEnablementPolicy(false, state_->activeDredDevices));
+                }
                 state_ = nullptr;
                 withoutDebugLayer_ = false;
                 withoutGpuValidation_ = false;
+                withDred_ = false;
             }
 
             DebugLayerProcessState* state_ = nullptr;
             bool withoutDebugLayer_ = false;
             bool withoutGpuValidation_ = false;
+            bool withDred_ = false;
+        };
+
+        class DxcoreAdapterClassifier final
+        {
+        public:
+            DxcoreAdapterClassifier() noexcept
+            {
+#ifdef RACHIS_TESTING
+                if (test::forceDxcoreUnavailable().load(std::memory_order_relaxed))
+                {
+                    return;
+                }
+#endif
+                module_ = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+                if (module_ == nullptr)
+                {
+                    return;
+                }
+                using CreateFactoryFn = HRESULT(WINAPI*)(REFIID, void**);
+                const auto proc = GetProcAddress(module_, "DXCoreCreateAdapterFactory");
+                if (proc == nullptr)
+                {
+                    return;
+                }
+                // NOLINTNEXTLINE(clang-diagnostic-cast-function-type-strict)
+                const auto createFactory = reinterpret_cast<CreateFactoryFn>(proc);
+                static_cast<void>(createFactory(IID_PPV_ARGS(&factory_)));
+            }
+
+            ~DxcoreAdapterClassifier()
+            {
+                factory_.Reset();
+                if (module_ != nullptr)
+                {
+                    FreeLibrary(module_);
+                }
+            }
+
+            DxcoreAdapterClassifier(const DxcoreAdapterClassifier&) = delete;
+            DxcoreAdapterClassifier& operator=(const DxcoreAdapterClassifier&) = delete;
+            DxcoreAdapterClassifier(DxcoreAdapterClassifier&&) = delete;
+            DxcoreAdapterClassifier& operator=(DxcoreAdapterClassifier&&) = delete;
+
+            [[nodiscard]] std::optional<AdapterType> classify(LUID luid) const noexcept
+            {
+                if (factory_ == nullptr)
+                {
+                    return std::nullopt;
+                }
+                ComPtr<IDXCoreAdapter> adapter;
+                if (FAILED(factory_->GetAdapterByLuid(luid, IID_PPV_ARGS(&adapter))) ||
+                    !adapter->IsPropertySupported(DXCoreAdapterProperty::IsIntegrated))
+                {
+                    return std::nullopt;
+                }
+                bool isIntegrated = false;
+                if (FAILED(
+                        adapter->GetProperty(DXCoreAdapterProperty::IsIntegrated, sizeof(isIntegrated), &isIntegrated)))
+                {
+                    return std::nullopt;
+                }
+                return isIntegrated ? AdapterType::integrated : AdapterType::discrete;
+            }
+
+        private:
+            HMODULE module_ = nullptr;
+            ComPtr<IDXCoreAdapterFactory> factory_;
         };
 
         [[nodiscard]] AdapterType probeHardwareAdapterType(IDXGIAdapter1& adapter) noexcept
@@ -1321,20 +1423,6 @@ namespace rachis::d3d12
             if (FAILED(queryResult))
             {
                 return std::unexpected(nativeError(ErrorCode::validationError, queryResult, "ID3D12InfoQueue1 query"));
-            }
-
-            std::array ignoredMessages{
-                D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
-                D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
-            };
-            D3D12_INFO_QUEUE_FILTER filter{};
-            filter.DenyList.NumIDs = static_cast<UINT>(ignoredMessages.size());
-            filter.DenyList.pIDList = ignoredMessages.data();
-            const HRESULT filterResult = infoQueue_->AddStorageFilterEntries(&filter);
-            if (FAILED(filterResult))
-            {
-                return std::unexpected(
-                    nativeError(ErrorCode::validationError, filterResult, "ID3D12InfoQueue1::AddStorageFilterEntries"));
             }
 
             const HRESULT registerResult = infoQueue_->RegisterMessageCallback(
@@ -3178,6 +3266,11 @@ namespace rachis::d3d12
                                              LPCSTR description,
                                              void* context) noexcept
         {
+            if (id == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE ||
+                id == D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE)
+            {
+                return;
+            }
             auto& self = *static_cast<D3D12Device*>(context);
             const auto portableSeverity = diagnosticSeverity(severity);
             self.countDiagnostic(portableSeverity);
@@ -3258,18 +3351,89 @@ namespace rachis::d3d12
             return std::unexpected(std::move(hardware.error()));
         }
 
-        std::vector<AdapterInfo> result;
-        result.reserve(hardware->size() + 1);
+        struct PendingHardwareAdapter final
+        {
+            IDXGIAdapter1* adapter = nullptr;
+            DXGI_ADAPTER_DESC1 desc{};
+            std::optional<AdapterType> dxcoreType;
+        };
+
+        DxcoreAdapterClassifier dxcoreClassifier;
+        std::vector<PendingHardwareAdapter> pending;
+        pending.reserve(hardware->size());
         for (const auto& adapter : *hardware)
         {
             DXGI_ADAPTER_DESC1 desc{};
             if (SUCCEEDED(adapter->GetDesc1(&desc)))
             {
-                auto info = adapterInfo(desc);
-                info.type = probeHardwareAdapterType(*adapter.Get());
-                result.push_back(std::move(info));
+                pending.push_back(PendingHardwareAdapter{
+                    .adapter = adapter.Get(),
+                    .desc = desc,
+                    .dxcoreType = dxcoreClassifier.classify(desc.AdapterLuid),
+                });
             }
         }
+
+        const auto classifyByMatchingPciId = [&pending](UINT vendorId,
+                                                        UINT deviceId) noexcept -> std::optional<AdapterType> {
+            if (vendorId == 0 || deviceId == 0)
+            {
+                return std::nullopt;
+            }
+            std::optional<AdapterType> matched;
+            for (const auto& candidate : pending)
+            {
+                if (!candidate.dxcoreType.has_value() || candidate.desc.VendorId != vendorId ||
+                    candidate.desc.DeviceId != deviceId)
+                {
+                    continue;
+                }
+                if (matched.has_value() && *matched != *candidate.dxcoreType)
+                {
+                    return std::nullopt;
+                }
+                matched = candidate.dxcoreType;
+            }
+            return matched;
+        };
+
+        std::vector<AdapterInfo> result;
+        result.reserve(pending.size() + 1);
+#ifdef RACHIS_TESTING
+        std::uint64_t dxcoreHits = 0;
+        std::uint64_t fallbackProbes = 0;
+#endif
+        for (const auto& entry : pending)
+        {
+            auto info = adapterInfo(entry.desc);
+            if (entry.dxcoreType.has_value())
+            {
+                info.type = *entry.dxcoreType;
+#ifdef RACHIS_TESTING
+                ++dxcoreHits;
+#endif
+            }
+            else if (const auto pciMatched = classifyByMatchingPciId(entry.desc.VendorId, entry.desc.DeviceId);
+                     pciMatched.has_value())
+            {
+                info.type = *pciMatched;
+#ifdef RACHIS_TESTING
+                ++dxcoreHits;
+#endif
+            }
+            else
+            {
+                info.type = probeHardwareAdapterType(*entry.adapter);
+#ifdef RACHIS_TESTING
+                ++fallbackProbes;
+#endif
+            }
+            result.push_back(std::move(info));
+        }
+#ifdef RACHIS_TESTING
+        test::lastAdapterEnumerationDxcoreHits().store(dxcoreHits, std::memory_order_relaxed);
+        test::lastAdapterEnumerationFallbackProbes().store(fallbackProbes, std::memory_order_relaxed);
+#endif
 
         auto warp = warpAdapter(*factory->Get());
         if (warp)
@@ -3291,8 +3455,10 @@ namespace rachis::d3d12
         return {
             .debugLayerEnabled = state.debugLayerEnabled,
             .gpuValidationEnabled = state.gpuValidationEnabled,
+            .dredForcedOn = state.appliedDredPolicy == DredEnablementPolicy::forcedOn,
             .devicesWithoutDebugLayer = state.devicesWithoutDebugLayer,
             .devicesWithoutGpuValidation = state.devicesWithoutGpuValidation,
+            .activeDredDevices = state.activeDredDevices,
         };
     }
 
@@ -3347,10 +3513,13 @@ namespace rachis::d3d12
                 return std::unexpected(nativeError(ErrorCode::nativeFailure, descResult, "IDXGIAdapter1::GetDesc1"));
             }
 
-            configureDred(desc.enableDred);
+            applyDredPolicyWhileLocked(
+                debugLayer, selectProcessDredEnablementPolicy(desc.enableDred, debugLayer.activeDredDevices));
             const HRESULT deviceResult = createNativeDevice(adapter.Get(), IID_PPV_ARGS(&nativeDevice));
             if (FAILED(deviceResult))
             {
+                applyDredPolicyWhileLocked(debugLayer,
+                                           selectProcessDredEnablementPolicy(false, debugLayer.activeDredDevices));
                 return std::unexpected(nativeError(ErrorCode::deviceCreationFailed, deviceResult, "D3D12CreateDevice"));
             }
 
@@ -3360,7 +3529,7 @@ namespace rachis::d3d12
                 debugLayer.debugLayerEnabled = true;
             }
             debugLayerRegistration = ProcessDeviceRegistration::registerWhileLocked(
-                debugLayer, debugLayerActive, debugLayerActive && debugLayer.gpuValidationEnabled);
+                debugLayer, debugLayerActive, debugLayerActive && debugLayer.gpuValidationEnabled, desc.enableDred);
         }
 
         ComPtr<IDXGIAdapter3> budgetAdapter;

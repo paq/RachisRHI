@@ -121,6 +121,7 @@ namespace rachis::d3d12
         if (page == impl_->pages.end())
         {
             auto created = std::make_shared<CpuDescriptorPage>();
+            created->freeIndices.reserve(descriptorsPerPage);
             const D3D12_DESCRIPTOR_HEAP_DESC heapDesc{
                 .Type = impl_->type,
                 .NumDescriptors = descriptorsPerPage,

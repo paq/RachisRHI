@@ -182,17 +182,17 @@ cmake --install out/build/windows-x64-both-product --config Release --prefix out
 ```
 
 - Debug static libraries carry a `d` suffix (e.g., `RachisRHId.lib`, `Rachis/volkd.lib`, `libRachisRHId.a`), allowing side-by-side installation. `find_package(Rachis)` selects the matching configuration (`RelWithDebInfo` and `MinSizeRel` use Release).
-- The C ABI shared library has no configuration suffix (`rachis.dll`, `librachis.7.6.0.dylib`), so installing Release last ensures the redistributable DLL remains in the prefix. `Rachis::C` does not depend on the C runtime configuration and works with either.
+- The C ABI shared library has no configuration suffix (`rachis.dll`, `librachis.8.7.0.dylib`), so installing Release last ensures the redistributable DLL remains in the prefix. `Rachis::C` does not depend on the C runtime configuration and works with either.
 
 ### C ABI library version
 
-The C ABI shared library is versioned from `RACHIS_ABI_VERSION` in `rachis.h` (`<abi>.<package minor>.<package patch>`), not the package major version. For package `0.6.0` and C ABI `7`:
+The C ABI shared library is versioned from `RACHIS_ABI_VERSION` in `rachis.h` (`<abi>.<package minor>.<package patch>`), not the package major version. For package `0.7.0` and C ABI `8`:
 
 | Host | Library artifacts |
 | --- | --- |
-| **Linux** | `librachis.so.7.6.0`, `SONAME` `librachis.so.7`, symlinks `librachis.so.7` and `librachis.so` |
-| **macOS** | `librachis.7.6.0.dylib`, install name `@rpath/librachis.7.dylib`, compatibility `7.0.0`, current `7.6.0`, symlinks `librachis.7.dylib` and `librachis.dylib` |
-| **Windows** | `rachis.dll` with image version `7.6` |
+| **Linux** | `librachis.so.8.7.0`, `SONAME` `librachis.so.8`, symlinks `librachis.so.8` and `librachis.so` |
+| **macOS** | `librachis.8.7.0.dylib`, install name `@rpath/librachis.8.dylib`, compatibility `8.0.0`, current `8.7.0`, symlinks `librachis.8.dylib` and `librachis.dylib` |
+| **Windows** | `rachis.dll` with image version `8.7` |
 
 Different C ABI versions produce distinct `SONAME`s and install names so the dynamic loader never binds an incompatible version.
 
