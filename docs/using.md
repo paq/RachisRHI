@@ -305,17 +305,17 @@ Create a surface by populating `SurfaceDesc` (`Rachis/Presentation.h`):
 | `win32Composition` | `HWND` | Ignored | Windows Direct3D 12 only (`CreateSwapChainForComposition`, `PresentMode::fifo` only) |
 | `wayland` | `wl_surface*` | `wl_display*` | Both non-null |
 | `xcb` | `xcb_window_t` cast via `uintptr_t` (`void*`) | `xcb_connection_t*` | Window ID passed as pointer integer value, **not** `&window` |
-| `caMetalLayer` | `CAMetalLayer*` or `NSView*` | Ignored | Native Metal only; rejected by MoltenVK |
+| `caMetalLayer` | `CAMetalLayer*` | Hosting `NSView*` or null | Native Metal only; rejected by MoltenVK |
 
 Surface and swapchain lifecycle rules:
 - **Ownership & destruction:** RachisRHI does not take ownership of the window, display, or layer; keep native objects alive until `destroySurface` completes. Destroy all swapchains attached to a surface before calling `destroySurface` (`ErrorCode::invalidState` otherwise).
 - **One swapchain per native window:** RachisRHI allows at most one active swapchain per `HWND`, `(wl_display*, wl_surface*)`, `(xcb_connection_t*, xcb_window_t)`, or `CAMetalLayer*` within a `Device`. Cross-device swapchains on the same Wayland surface violate the Wayland protocol inside Mesa.
-- **Metal layer & `NSView` handling:** If passed an `NSView*`, RachisRHI expects a layer-backed view carrying a `CAMetalLayer` (reads occur on the main thread when needed). Occluded or unavailable drawables return `ErrorCode::notReady` on acquire or `PresentStatus::occluded` on present.
+- **Metal layer & `NSView` handling:** `windowHandle` must be a `CAMetalLayer*`; pass an optional hosting `NSView*` in `displayHandle` to report hidden views and non-visible windows (window state applies after the surface's first present). Occluded or unavailable drawables return `ErrorCode::notReady` on acquire or `PresentStatus::occluded` on present.
 - **Metal threads & shared-event limit:** Surface and swapchain calls drain an internal autorelease pool and may run on threads without an active `NSAutoreleasePool`. If the system-wide IOSurface shared-event table is exhausted, `createDevice` returns `ErrorCode::resourceExhausted` until the holding process exits.
 - **Surface usage flags:** Query `SurfaceCapabilities::usages` first. On Direct3D 12, requesting `TextureUsage::sampled` with `rgba8UnormSrgb` or `bgra8UnormSrgb` fails with `ErrorCode::unsupported` unless the adapter supports `CastingFullyTypedFormatSupported`.
 - **Acquired image & queue rules:**
   - On Vulkan, the `TimelinePoint` passed to `present` must come from a graphics queue and satisfy post-acquire ordering (`ErrorCode::invalidArgument` otherwise).
-  - `acquireNextImage` returns `ErrorCode::notReady` on transient timeout, hidden surfaces, or a pending present; `acquireNextImage(swapchain, timeout)` returns `ErrorCode::timeout` when `timeout` expires (`nanoseconds::max()` waits unboundedly).
+  - `acquireNextImage` returns `ErrorCode::notReady` on transient timeout, hidden surfaces, or a pending present; `acquireNextImage(swapchain, timeout)` returns `ErrorCode::timeout` when `timeout` expires (`nanoseconds::max()` waits unboundedly, except on Metal when the main thread cannot refresh host view visibility).
   - On Direct3D 12 and Vulkan, only one acquired image may be active at a time (`acquire` -> record/submit -> `present` or `cancelSwapchainImage`); out-of-order calls return `ErrorCode::invalidState`.
   - If Direct3D 12 `present` or `resizeSwapchain` fails, `querySwapchainPresentation` and `querySwapchainFrameTiming` still succeed and let you inspect state before recovering or recreating.
   - On Vulkan, a failed `resizeSwapchain` retires the old swapchain cleanly—call `resizeSwapchain` again to recover or `destroySwapchain` to tear down.

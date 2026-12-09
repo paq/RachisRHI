@@ -20,7 +20,9 @@ struct RxMetalTestLayerState final
 [[nodiscard]] RxMetalTestLayerState rxMetalTestQueryLayerState(void* layer);
 [[nodiscard]] void* rxMetalTestCreateProbeView(void* layer);
 [[nodiscard]] std::uint32_t rxMetalTestProbeViewOffMainAccesses();
-void rxMetalTestDrainMainQueue();
+[[nodiscard]] std::uint32_t rxMetalTestProbeViewAccesses();
+void rxMetalTestArmProbeViewWindowNotification(bool armed);
+bool rxMetalTestDrainMainQueue();
 [[nodiscard]] void* rxMetalTestCreateLayerOnOtherDevice(void* nativeMetalDevice,
                                                         std::uint32_t width,
                                                         std::uint32_t height);
