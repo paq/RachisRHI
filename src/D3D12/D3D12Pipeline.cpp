@@ -3434,8 +3434,8 @@ namespace rachis::d3d12
                 buffer.stepMode == VertexStepMode::vertex || buffer.stepMode == VertexStepMode::instance;
             const bool validStepRate = (buffer.stepMode == VertexStepMode::vertex && buffer.instanceStepRate == 1) ||
                                        (buffer.stepMode == VertexStepMode::instance && buffer.instanceStepRate != 0);
-            return buffer.stride <= D3D12_SO_BUFFER_MAX_STRIDE_IN_BYTES &&
-                   !buffer.attributes.empty() && validStepMode && validStepRate;
+            return buffer.stride <= D3D12_SO_BUFFER_MAX_STRIDE_IN_BYTES && !buffer.attributes.empty() &&
+                   validStepMode && validStepRate;
         }
 
         [[nodiscard]] bool supportsVertexBufferFormat(ID3D12Device& device, VertexFormat format) noexcept

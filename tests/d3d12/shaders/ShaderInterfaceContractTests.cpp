@@ -263,12 +263,13 @@ TEST_CASE("shader interfaces validate portable layouts before native pipeline cr
         .pushConstantRanges = extraPushConstants,
     });
     REQUIRE(extraPushPipelineLayout.has_value());
-    CHECK_FALSE(device
-                    .createComputePipeline({
-                        .layout = *extraPushPipelineLayout,
-                        .computeShader = *shader,
-                    })
-                    .has_value());
+    // A layout may cover push-constant bytes the shader does not read.
+    auto extraPushPipeline = device.createComputePipeline({
+        .layout = *extraPushPipelineLayout,
+        .computeShader = *shader,
+    });
+    REQUIRE(extraPushPipeline.has_value());
+    REQUIRE(device.destroyPipeline(*extraPushPipeline).has_value());
 
     auto pipeline = device.createComputePipeline({
         .layout = *pipelineLayout,

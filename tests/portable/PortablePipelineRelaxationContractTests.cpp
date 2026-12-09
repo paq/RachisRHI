@@ -573,7 +573,10 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
         const rachis::Extent3D extent{faceSize, faceSize, 1};
         auto transfer = device.queryTextureTransferLayout(*texture, {.extent = extent});
         REQUIRE(transfer.has_value());
-        const auto layerBytes = transfer->requiredBufferSize;
+        // Direct3D 12 places each copied subresource at a 512-byte aligned buffer offset.
+        constexpr std::uint64_t placementAlignment = 512;
+        const auto layerBytes =
+            (transfer->requiredBufferSize + placementAlignment - 1) / placementAlignment * placementAlignment;
         std::vector<std::byte> source(static_cast<std::size_t>(layerBytes * layerCount));
         for (std::uint32_t layer = 0; layer < layerCount; ++layer)
         {
