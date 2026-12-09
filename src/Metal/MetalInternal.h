@@ -90,6 +90,11 @@ namespace rachis::metal
     inline constexpr std::uint32_t metalMaxBufferArguments = 31;
     inline constexpr std::uint32_t metalMaxTextureArguments = 128;
     inline constexpr std::uint32_t metalMaxSamplerArguments = 16;
+    inline constexpr std::uint32_t metalMaxMeshPayloadBytes = 16384 - 32;
+    inline constexpr std::uint32_t metalMaxMeshOutputVertices = 256;
+    inline constexpr std::uint32_t metalMaxMeshOutputPrimitives = 512;
+    inline constexpr std::uint32_t metalMaxMeshOutputMemoryBytes = 16384;
+    inline constexpr std::uint32_t metalMaxMeshGridThreadgroups = 1048575;
 
     inline constexpr std::uint64_t metalStorageBufferOffsetAlignment = 16;
     inline constexpr std::uint64_t metalMaxStorageBufferViewElements = std::numeric_limits<std::uint32_t>::max();
@@ -156,6 +161,26 @@ namespace rachis::metal
             return true;
         }
 
+        [[nodiscard]] bool contains(const void* ptr) const noexcept
+        {
+            if (ptr == nullptr || slots_.empty())
+            {
+                return false;
+            }
+            const std::size_t mask = slots_.size() - 1U;
+            for (std::size_t index = hashPointer(ptr) & mask;; index = (index + 1U) & mask)
+            {
+                if (slots_[index] == ptr)
+                {
+                    return true;
+                }
+                if (slots_[index] == nullptr)
+                {
+                    return false;
+                }
+            }
+        }
+
         void clear() noexcept
         {
             if (size_ != 0)
@@ -212,9 +237,11 @@ namespace rachis::metal
         compute,
         vertex,
         fragment,
+        object,
+        mesh,
     };
 
-    inline constexpr std::size_t kMetalArgumentTableStageCount = 3;
+    inline constexpr std::size_t kMetalArgumentTableStageCount = 5;
 
     struct MetalStageArgumentTable final
     {
@@ -273,6 +300,7 @@ namespace rachis::metal
         __strong id<MTLTexture> texture;
         std::shared_ptr<MetalAllocationTelemetry> telemetry;
         std::shared_ptr<MetalPlacedLease> placement;
+        std::shared_ptr<MetalTextureOwner> parent;
     };
 
     struct MetalSamplerOwner final
@@ -449,6 +477,37 @@ namespace rachis::metal
         std::uint32_t metalIndex = 0;
     };
 
+    struct MetalArgumentBufferNative final
+    {
+        __strong id<MTLBuffer> buffer = nil;
+        __strong id<MTLResidencySet> residency = nil;
+    };
+
+    struct MetalArgumentEra final
+    {
+        std::vector<std::shared_ptr<void>> replaced;
+        std::shared_ptr<MetalArgumentEra> next;
+        std::shared_ptr<std::mutex> chainMutex;
+
+        explicit MetalArgumentEra(std::shared_ptr<std::mutex> mutex) noexcept : chainMutex(std::move(mutex))
+        {
+        }
+        MetalArgumentEra(const MetalArgumentEra&) = delete;
+        MetalArgumentEra& operator=(const MetalArgumentEra&) = delete;
+        MetalArgumentEra(MetalArgumentEra&&) = delete;
+        MetalArgumentEra& operator=(MetalArgumentEra&&) = delete;
+        ~MetalArgumentEra();
+    };
+
+    struct MetalArgumentBufferContents final
+    {
+        std::shared_ptr<std::mutex> mutex = std::make_shared<std::mutex>();
+        std::vector<MetalBindingSlot> elements;
+        std::unordered_map<const void*, std::uint32_t> residentElements;
+        std::weak_ptr<MetalArgumentEra> era;
+        std::uint64_t generation = 0;
+    };
+
     struct MetalBindingSetVersion final
     {
         std::shared_ptr<MetalBindingLayoutRecord> layout;
@@ -457,6 +516,8 @@ namespace rachis::metal
         std::vector<MetalBindingSlot> slots;
         __strong id<MTL4ArgumentTable> table;
         std::uint32_t variableDescriptorCount = 0;
+        std::shared_ptr<MetalArgumentBufferNative> argumentNative;
+        std::shared_ptr<MetalArgumentBufferContents> argumentContents;
     };
 
     struct MetalBindingSetRecord final
@@ -471,6 +532,8 @@ namespace rachis::metal
     {
         std::shared_ptr<MetalBindingPoolSetLease> poolSet;
         std::shared_ptr<MetalBindingPoolVersionLease> versionLease;
+        std::shared_ptr<MetalArgumentBufferNative> argumentNative;
+        __strong id<MTL4ArgumentTable> table = nil;
         MetalBindingSetCommandRetention() = default;
         MetalBindingSetCommandRetention(const MetalBindingSetCommandRetention&) = delete;
         MetalBindingSetCommandRetention& operator=(const MetalBindingSetCommandRetention&) = delete;
@@ -496,6 +559,7 @@ namespace rachis::metal
         std::uint32_t pushConstantMetalIndex = 0;
         std::uint32_t vertexStageBufferSlots = 0;
         bool reservePushConstantBuffer = false;
+        bool drawIndex = false;
         std::string label;
     };
 
@@ -544,12 +608,33 @@ namespace rachis::metal
         MetalResolvedStageBindings computeStageBindings{};
         MetalResolvedStageBindings vertexStageBindings{};
         MetalResolvedStageBindings pixelStageBindings{};
+        MetalResolvedStageBindings objectStageBindings{};
+        MetalResolvedStageBindings meshStageBindings{};
         bool hasPixelShader = false;
+        bool readsDrawIndex = false;
+        bool mesh = false;
+        bool hasObjectShader = false;
+        MTLSize objectThreadgroupSize{1, 1, 1};
+        MTLSize meshThreadgroupSize{1, 1, 1};
+        __strong id<MTLRenderPipelineState> meshRecordSeparator;
+        __strong id<MTLBuffer> meshRecordSeparatorHeader;
         std::uint32_t pushConstantBytes = 0;
         bool reservePushConstantBuffer = false;
         std::optional<MetalGraphicsPipelineState> graphicsState;
         std::string label;
     };
+
+    [[nodiscard]] inline bool metalStageReadsArgumentTable(const MetalResolvedStageBindings& stage) noexcept
+    {
+        return !stage.resources.empty() || stage.usesPushConstants || stage.usesDrawIndex;
+    }
+
+    [[nodiscard]] inline bool metalMeshRecordsNeedSeparator(const MetalPipelineRecord& pipeline) noexcept
+    {
+        return pipeline.mesh &&
+               (!metalStageReadsArgumentTable(pipeline.meshStageBindings) ||
+                (pipeline.hasObjectShader && !metalStageReadsArgumentTable(pipeline.objectStageBindings)));
+    }
 
     struct MetalBoundBuffer final
     {
@@ -707,6 +792,10 @@ namespace rachis::metal
         MetalDeferredStoreActions renderStoreActions{};
         __strong id<MTLResidencySet> residency;
         MetalPointerSet residentAllocations;
+        MetalPointerSet usedResidencySets;
+        std::size_t argumentResidencySetCount = 0;
+        MetalPointerSet foldedArgumentSets;
+        std::vector<std::shared_ptr<MetalArgumentBufferContents>> foldedArgumentContents;
         MetalCommandBuffer* lease = nullptr;
         bool inFlight = false;
         bool begun = false;
@@ -738,6 +827,11 @@ namespace rachis::metal
         MetalPushConstantSlice activeGraphicsPushSlice{};
 
         std::vector<id<MTLBuffer>> pushConstantPages;
+        std::vector<id<MTLBuffer>> indirectScratchBuffers;
+        std::uint32_t drawIndex = 0;
+        std::uint64_t drawIndexAddress = 0;
+        __strong id<MTLBuffer> drawIndexTable;
+        std::uint32_t drawIndexTableCapacity = 0;
         std::size_t pushConstantPageIndex = 0;
         std::uint32_t pushConstantPageOffset = 0;
         std::shared_ptr<MetalPipelineRecord> boundComputePipeline;
@@ -1076,6 +1170,11 @@ namespace rachis::metal
         detail::HandleTable<std::shared_ptr<MetalSwapchainRecord>, SwapchainHandle> swapchains;
         __strong id<MTLBuffer> mipmapEncodeOff;
         __strong id<MTLBuffer> mipmapEncodeOn;
+        __strong id<MTLComputePipelineState> indirectClampCompute;
+        __strong id<MTLRenderPipelineState> indirectClampRender;
+        __strong id<MTLBuffer> indirectClampIdleHeader;
+        __strong id<MTLComputePipelineState> fillBufferPipeline;
+        std::array<__strong id<MTLComputePipelineState>, 15> clearTexturePipelines{};
         std::uint64_t nextAllocationId = 1;
         mutable std::vector<std::weak_ptr<MetalAllocationTelemetry>> allocations;
         std::size_t nextAllocationPruneThreshold = 64;
@@ -1405,6 +1504,23 @@ namespace rachis::metal
         return type == BindingType::sampler ? metalMaxSamplerArguments : metalMaxTextureArguments;
     }
 
+    inline constexpr std::uint32_t metalMaxArgumentBufferResources = 500'000;
+    inline constexpr std::uint32_t metalMaxArgumentBufferSamplers = 1024;
+    inline constexpr std::uint32_t metalMaxArgumentBufferSamplersBeforeApple9 = 996;
+    inline constexpr std::uint64_t metalMaxArgumentBufferTexturesPerStage = 1'000'000;
+
+    [[nodiscard]] inline std::uint32_t metalArgumentBufferSamplerLimit(id<MTLDevice> device) noexcept
+    {
+        return device != nil && [device supportsFamily:MTLGPUFamilyApple9] ? metalMaxArgumentBufferSamplers
+                                                                           : metalMaxArgumentBufferSamplersBeforeApple9;
+    }
+
+    [[nodiscard]] constexpr std::uint32_t metalArgumentBufferLimit(BindingType type,
+                                                                   std::uint32_t samplerLimit) noexcept
+    {
+        return type == BindingType::sampler ? samplerLimit : metalMaxArgumentBufferResources;
+    }
+
     [[nodiscard]] constexpr BindingType metalStaticBufferType(BindingType type) noexcept
     {
         switch (type)
@@ -1530,6 +1646,10 @@ namespace rachis::metal
         bool failNextDrawable = false;
         bool failNextResidencySetCreate = false;
         bool failNextPipelineCacheSerialize = false;
+        bool failNextDrawIndexTableGrowth = false;
+        bool failNextBindingResidencyReserve = false;
+        bool failNextLayoutStaging = false;
+        std::int64_t failPushConstantSliceAfter = -1;
         std::string pipelineCacheTemporaryDirectory;
         std::atomic<std::uint64_t> residencyAddCount{0};
         std::atomic<std::uint64_t> residencyDeduplicatedSkipCount{0};
@@ -1542,7 +1662,14 @@ namespace rachis::metal
         std::atomic<std::uint64_t> teardownQueueDrainCount{0};
         std::atomic<std::uint64_t> renderTimestampVertexStageCount{0};
         std::atomic<std::uint64_t> renderTimestampFragmentStageCount{0};
+        std::atomic<std::uint64_t> indirectClampEncodeCount{0};
+        __strong id<MTLBuffer> lastIndirectClampScratch = nil;
+        std::size_t lastIndirectClampRecordsOffset = 0;
+        std::size_t lastIndirectClampRecordsBytes = 0;
         std::shared_ptr<MetalCommitFeedbackGate> nextCommandPoolResetGate;
+        std::shared_ptr<MetalCommitFeedbackGate> nextSubmitFoldGate;
+        bool holdNextSubmitOnGpu = false;
+        __strong id<MTLSharedEvent> heldSubmitEvent = nil;
         std::shared_ptr<MetalCommitFeedbackGate> nextDrawableAcquireGate;
     };
 
@@ -1560,7 +1687,17 @@ namespace rachis::metal
     void recordMetalPushConstantSliceSuballocate() noexcept;
     void recordMetalTeardownQueueDrain() noexcept;
     void recordMetalRenderTimestampStage(MTLRenderStages stage) noexcept;
+    void recordMetalIndirectClampEncode() noexcept;
+    void recordMetalIndirectClampScratch(id<MTLBuffer> scratch,
+                                         std::size_t recordsOffset,
+                                         std::size_t recordsBytes) noexcept;
     void holdMetalCommandPoolResetForTesting() noexcept;
+    [[nodiscard]] bool consumeInjectedMetalDrawIndexTableGrowthFailure() noexcept;
+    [[nodiscard]] bool consumeInjectedMetalPushConstantSliceFailure() noexcept;
+    [[nodiscard]] bool consumeInjectedMetalBindingResidencyReserveFailure() noexcept;
+    [[nodiscard]] bool consumeInjectedMetalLayoutStagingFailure() noexcept;
+    void waitAtMetalSubmitAfterResidencyFold() noexcept;
+    void encodeHeldMetalSubmitGpuWait(id<MTLDevice> device, id<MTL4CommandQueue> queue) noexcept;
 #endif
 
     [[nodiscard]] FormatProperties probeFormat(id<MTLDevice> device, Format format) noexcept;
@@ -1581,14 +1718,24 @@ namespace rachis::metal
         const MetalBindingSetRecord& record);
     [[nodiscard]] Status retainMetalBindingSetRetentions(
         MetalCommandBuffer& command, std::span<std::shared_ptr<MetalBindingSetCommandRetention>> retentions);
+    [[nodiscard]] Status retainMetalBindingSetElements(MetalCommandBuffer& command,
+                                                       const MetalBindingSetVersion& version);
     [[nodiscard]] Status metalRecordingReady(const MetalCommandBuffer& native);
     [[nodiscard]] Result<std::shared_ptr<MetalCommandPoolState>> metalRecordingPool(const MetalCommandBuffer& native);
 
     [[nodiscard]] std::shared_ptr<MetalTextureLayoutTable> metalTextureLayoutTable(MetalTextureRecord& record);
     [[nodiscard]] Status metalCheckLayoutTransitions(const MetalCommandLayoutState& state,
                                                      std::span<const MetalLayoutTransition> transitions);
-    void metalStageLayoutTransitions(MetalCommandLayoutState& state,
-                                     std::span<const MetalLayoutTransition> transitions);
+    struct MetalLayoutStaging final
+    {
+        std::unordered_map<MetalLayoutCell, std::size_t, MetalLayoutCellHash> added;
+        std::vector<MetalLayoutWrite> writes;
+        std::vector<MetalLayoutEntryRequirement> entries;
+        std::vector<std::pair<std::size_t, TextureLayout>> updates;
+    };
+    [[nodiscard]] Result<MetalLayoutStaging> metalPrepareLayoutTransitions(
+        MetalCommandLayoutState& state, std::span<const MetalLayoutTransition> transitions);
+    void metalCommitLayoutTransitions(MetalCommandLayoutState& state, MetalLayoutStaging& staging) noexcept;
 
     struct MetalBatchLayouts final
     {
@@ -1597,7 +1744,12 @@ namespace rachis::metal
     };
     [[nodiscard]] Result<MetalBatchLayouts> metalPlanBatchLayouts(std::span<MetalCommandBuffer* const> commands);
     void metalPublishBatchLayouts(MetalBatchLayouts& layouts) noexcept;
+    inline constexpr std::size_t kMetalMaxCommandArgumentResidencySets = 28;
+
     void metalRetainResidency(MetalCommandEntry& entry, id<MTLAllocation> allocation) noexcept;
+    [[nodiscard]] Status metalReserveBindingSetResidency(MetalCommandEntry& entry, std::size_t versionCount);
+    void metalRetainBindingSetResidency(MetalCommandEntry& entry, const MetalBindingSetVersion& version) noexcept;
+    void metalFoldArgumentResidency(MetalCommandEntry& entry) noexcept;
     [[nodiscard]] MetalWaitedDrawable metalSwapchainImageReference(const MetalDeviceNative& native,
                                                                    const MetalTextureRecord& texture);
     [[nodiscard]] Status metalReserveWaitedDrawableTracking(MetalCommandEntry* entry,
@@ -1674,5 +1826,47 @@ namespace rachis::metal
     [[nodiscard]] Result<std::uint32_t> metalValidatePushConstantRanges(std::span<const PushConstantRange> ranges);
     [[nodiscard]] Status metalApplyDynamicOffsets(std::vector<std::shared_ptr<MetalBindingSetVersion>>& versions,
                                                   std::span<const std::uint32_t> offsets);
+
+    struct MetalIndirectClampPipelines final
+    {
+        __strong id<MTLComputePipelineState> compute = nil;
+        __strong id<MTLRenderPipelineState> render = nil;
+        __strong id<MTLBuffer> idleHeader = nil;
+    };
+
+    struct MetalIndirectClampRequest final
+    {
+        std::uint64_t sourceAddress = 0;
+        std::uint64_t countAddress = 0;
+        std::uint32_t maxRecords = 0;
+        std::uint32_t strideBytes = 0;
+        std::uint32_t recordWords = 0;
+    };
+
+    struct MetalClampedRecords final
+    {
+        std::uint64_t headerAddress = 0;
+        std::uint64_t recordsAddress = 0;
+        std::uint32_t recordBytes = 0;
+    };
+
+    [[nodiscard]] Result<MetalIndirectClampPipelines> metalIndirectClampPipelines(
+        rachis::detail::TimedMutex& deviceMutex, const std::shared_ptr<MetalDeviceNative>& native);
+    [[nodiscard]] Result<MetalClampedRecords> metalPrepareClampedRecords(id<MTLDevice> device,
+                                                                         MetalCommandEntry& entry,
+                                                                         const MetalIndirectClampRequest& request);
+    [[nodiscard]] Status metalEncodeComputeRecordClamp(id<MTLDevice> device,
+                                                       MetalCommandEntry& entry,
+                                                       id<MTLComputePipelineState> pipeline,
+                                                       const MetalClampedRecords& records,
+                                                       std::uint32_t maxRecords);
+    [[nodiscard]] Status metalEncodeRenderRecordClamp(id<MTLDevice> device,
+                                                      MetalCommandEntry& entry,
+                                                      id<MTLRenderPipelineState> pipeline,
+                                                      const MetalClampedRecords& records,
+                                                      std::uint32_t maxRecords);
+    [[nodiscard]] Status metalEncodeMeshRecordSeparator(id<MTLDevice> device,
+                                                        MetalCommandEntry& entry,
+                                                        const MetalPipelineRecord& pipeline);
 
 } // namespace rachis::metal

@@ -5,6 +5,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <functional>
 
 namespace rachis::vulkan::test
 {
@@ -57,6 +58,18 @@ namespace rachis::vulkan::test
         return s_value;
     }
 
+    [[nodiscard]] inline std::atomic_size_t& liveAccelerationStructures() noexcept
+    {
+        static std::atomic_size_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::function<void()>& beforeTopLevelUpdatePublication() noexcept
+    {
+        thread_local std::function<void()> s_hook;
+        return s_hook;
+    }
+
     [[nodiscard]] inline std::atomic_bool& hideMaintenance5() noexcept
     {
         static std::atomic_bool s_value = false;
@@ -82,6 +95,12 @@ namespace rachis::vulkan::test
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& spirvReflectionTypeVisits() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& inPlaceSwapchainLeaseCopies() noexcept
     {
         static std::atomic_uint64_t s_value = 0;
         return s_value;

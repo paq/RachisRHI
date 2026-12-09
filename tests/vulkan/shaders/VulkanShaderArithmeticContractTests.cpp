@@ -1,5 +1,13 @@
 #include "Rachis/Device.h"
 #include "RhiTestSupport.h"
+#include "ShaderInt64AtomicStorageBuffer.h"
+#include "SubgroupSize128.h"
+#include "SubgroupSize16.h"
+#include "SubgroupSize32.h"
+#include "SubgroupSize4.h"
+#include "SubgroupSize64.h"
+#include "SubgroupSize8.h"
+#include "SubgroupSizeAny.h"
 
 #ifdef _WINDOWS_
 #error Public Rachis headers must not include Windows.h.
@@ -11,6 +19,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -18,14 +27,172 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <span>
+#include <utility>
 #include <vector>
 
 namespace
 {
 
     constexpr std::uint64_t atomicSum = (64U * 65U) / 2U;
+
+    constexpr std::array<std::uint32_t, 8> subgroupSizes{1, 2, 4, 8, 16, 32, 64, 128};
+    constexpr std::uint32_t narrowestSubgroupShaderWidth = 4;
+    constexpr std::uint32_t anySizeGroupWidth = 128;
+    constexpr std::uint32_t laneCountGroupCount = 2;
+
+    using LaneCounts = std::vector<std::array<std::uint32_t, 2>>;
+
+    [[nodiscard]] std::span<const std::byte> subgroupSizeShader(std::uint32_t size)
+    {
+        constexpr auto backend = rachis::Backend::vulkan;
+        switch (size)
+        {
+        case 4:
+            return rachis_shaders::SubgroupSize4(backend);
+        case 8:
+            return rachis_shaders::SubgroupSize8(backend);
+        case 16:
+            return rachis_shaders::SubgroupSize16(backend);
+        case 32:
+            return rachis_shaders::SubgroupSize32(backend);
+        case 64:
+            return rachis_shaders::SubgroupSize64(backend);
+        case 128:
+            return rachis_shaders::SubgroupSize128(backend);
+        default:
+            return rachis_shaders::SubgroupSizeAny(backend);
+        }
+    }
+
+    [[nodiscard]] rachis::Result<LaneCounts> runLaneCountKernel(rachis::Device& device,
+                                                                std::span<const std::byte> bytecode,
+                                                                std::uint32_t requiredSubgroupSize,
+                                                                std::uint32_t groupWidth)
+    {
+        REQUIRE_FALSE(bytecode.empty());
+        const std::uint32_t laneCountInvocations = groupWidth * laneCountGroupCount;
+        const std::uint64_t laneCountBytes = std::uint64_t{laneCountInvocations} * 2U * sizeof(std::uint32_t);
+        auto shader = device.createShaderModule({
+            .stage = rachis::ShaderStage::compute,
+            .bytecode = bytecode,
+            .entryPoint = "main",
+            .label = "Vulkan subgroup size shader",
+            .shaderInterface = rachis::test::computeShaderInterface(
+                {groupWidth, 1, 1},
+                std::array{rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 1}}),
+        });
+        if (!shader)
+        {
+            UNSCOPED_INFO(shader.error().message);
+        }
+        REQUIRE(shader);
+        const std::array entries{
+            rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute},
+        };
+        auto layout = device.createBindingLayout({.entries = entries});
+        REQUIRE(layout);
+        const std::array layouts{*layout};
+        auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
+        REQUIRE(pipelineLayout);
+        auto pipeline = device.createComputePipeline({
+            .layout = *pipelineLayout,
+            .computeShader = *shader,
+            .label = "Vulkan subgroup size pipeline",
+            .requiredSubgroupSize = requiredSubgroupSize,
+        });
+        if (!pipeline)
+        {
+            CHECK(device.destroyPipelineLayout(*pipelineLayout));
+            CHECK(device.destroyBindingLayout(*layout));
+            CHECK(device.destroyShaderModule(*shader));
+            return std::unexpected(std::move(pipeline.error()));
+        }
+
+        auto storage = device.createBuffer({
+            .size = laneCountBytes,
+            .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource,
+            .label = "Vulkan subgroup size output",
+        });
+        auto readback = device.createBuffer({
+            .size = laneCountBytes,
+            .usage = rachis::BufferUsage::copyDestination,
+            .memoryType = rachis::MemoryType::readback,
+            .label = "Vulkan subgroup size readback",
+        });
+        REQUIRE(storage);
+        REQUIRE(readback);
+        const std::array writes{
+            rachis::BindingWrite{0, 0, rachis::BufferBinding{*storage, 0, laneCountBytes, 2U * sizeof(std::uint32_t)}},
+        };
+        auto set = rachis::test::createBindingSet(device, {.layout = *layout, .writes = writes});
+        REQUIRE(set);
+
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+        REQUIRE(command);
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *storage,
+                                       .stagesBefore = rachis::PipelineStage::all,
+                                       .stagesAfter = rachis::PipelineStage::computeShader,
+                                       .accessBefore = rachis::Access::common,
+                                       .accessAfter = rachis::Access::unorderedAccess,
+                                   })
+                    .has_value());
+        REQUIRE(device.bindComputePipeline(*command, *pipeline));
+        REQUIRE(device.bindComputeBindingSet(*command, 0, *set));
+        REQUIRE(device.dispatch(*command, laneCountGroupCount));
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *storage,
+                                       .stagesBefore = rachis::PipelineStage::computeShader,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::unorderedAccess,
+                                       .accessAfter = rachis::Access::copySource,
+                                   })
+                    .has_value());
+        REQUIRE(device.copyBuffer(*command, {*storage, 0, *readback, 0, laneCountBytes}));
+        auto submitted = device.submit(std::move(*command));
+        REQUIRE(submitted);
+        REQUIRE(device.wait(*submitted));
+        LaneCounts lanes(laneCountInvocations);
+        REQUIRE(device.readBuffer(*readback, 0, std::as_writable_bytes(std::span(lanes))));
+
+        REQUIRE(device.destroyPipeline(*pipeline));
+        REQUIRE(device.destroyPipelineLayout(*pipelineLayout));
+        REQUIRE(device.destroyBindingSet(*set));
+        REQUIRE(device.destroyBindingLayout(*layout));
+        REQUIRE(device.destroyShaderModule(*shader));
+        REQUIRE(device.destroyBuffer(*storage));
+        REQUIRE(device.destroyBuffer(*readback));
+        return lanes;
+    }
+
+    constexpr std::uint32_t storageAtomicGroupSize = 64;
+    constexpr std::uint32_t storageAtomicGroupCount = 16;
+
+    [[nodiscard]] constexpr std::uint64_t storageAtomicKey(std::uint32_t lane) noexcept
+    {
+        const std::uint32_t high = ((lane >> 1U) + 1U) * 2654435761U;
+        const std::uint32_t low = lane * 2246822519U;
+        return (std::uint64_t{high} << 32U) | low;
+    }
+
+    [[nodiscard]] constexpr std::array<std::uint64_t, 2> expectedStorageAtomicExtremes() noexcept
+    {
+        std::array<std::uint64_t, 2> extremes{0, std::numeric_limits<std::uint64_t>::max()};
+        for (std::uint32_t lane = 0; lane < storageAtomicGroupSize * storageAtomicGroupCount; ++lane)
+        {
+            const auto key = storageAtomicKey(lane);
+            extremes[0] = key > extremes[0] ? key : extremes[0];
+            extremes[1] = key < extremes[1] ? key : extremes[1];
+        }
+        return extremes;
+    }
 
     [[nodiscard]] rachis::DeviceDesc vulkanDesc() noexcept
     {
@@ -55,6 +222,55 @@ namespace
     [[nodiscard]] std::vector<std::byte> loadSpirv(const char* name)
     {
         return loadBytes(std::filesystem::path(RACHIS_SPIRV_DIR) / name);
+    }
+
+    [[nodiscard]] rachis::Status createPipelineWithoutWaveOperations(rachis::Device& device,
+                                                                     std::uint32_t requiredSubgroupSize)
+    {
+        const auto bytecode = loadSpirv("VulkanComputeWrite.spv");
+        REQUIRE_FALSE(bytecode.empty());
+        auto shader = device.createShaderModule({
+            .stage = rachis::ShaderStage::compute,
+            .bytecode = bytecode,
+            .entryPoint = "main",
+            .label = "Vulkan required-size shader without wave operations",
+            .shaderInterface = rachis::test::computeWriteShaderInterface(),
+        });
+        if (!shader)
+        {
+            UNSCOPED_INFO(shader.error().message);
+        }
+        REQUIRE(shader);
+        const std::array entries{
+            rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute},
+        };
+        auto layout = device.createBindingLayout({.entries = entries});
+        REQUIRE(layout);
+        const std::array layouts{*layout};
+        const std::array pushConstantRanges{
+            rachis::PushConstantRange{rachis::ShaderStage::compute, 0, 2 * sizeof(std::uint32_t)},
+        };
+        auto pipelineLayout =
+            device.createPipelineLayout({.bindingLayouts = layouts, .pushConstantRanges = pushConstantRanges});
+        REQUIRE(pipelineLayout);
+        auto pipeline = device.createComputePipeline({
+            .layout = *pipelineLayout,
+            .computeShader = *shader,
+            .label = "Vulkan required-size pipeline without wave operations",
+            .requiredSubgroupSize = requiredSubgroupSize,
+        });
+        if (pipeline)
+        {
+            CHECK(device.destroyPipeline(*pipeline));
+        }
+        CHECK(device.destroyPipelineLayout(*pipelineLayout));
+        CHECK(device.destroyBindingLayout(*layout));
+        CHECK(device.destroyShaderModule(*shader));
+        if (!pipeline)
+        {
+            return std::unexpected(std::move(pipeline.error()));
+        }
+        return {};
     }
 
     constexpr std::uint32_t typeFeatureElementCount = 8;
@@ -455,12 +671,9 @@ TEST_CASE("Vulkan 16-bit and 64-bit shader arithmetic produce exact GPU results"
     REQUIRE(submitted);
     REQUIRE(device.wait(*submitted));
 
-    auto mapped16 = device.mapBuffer(*readback);
-    REQUIRE(mapped16);
     std::array<std::uint32_t, 2> result16{};
-    std::memcpy(result16.data(), mapped16->data, output16);
+    REQUIRE(device.readBuffer(*readback, 0, std::as_writable_bytes(std::span(result16)).first(output16)));
     CHECK(result16 == std::array<std::uint32_t, 2>{8, 364});
-    REQUIRE(device.unmapBuffer(*readback));
 
     auto command64 = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
     REQUIRE(command64);
@@ -499,12 +712,9 @@ TEST_CASE("Vulkan 16-bit and 64-bit shader arithmetic produce exact GPU results"
     REQUIRE(submitted64);
     REQUIRE(device.wait(*submitted64));
 
-    auto mapped64 = device.mapBuffer(*readback);
-    REQUIRE(mapped64);
     std::array<std::uint32_t, 4> result64{};
-    std::memcpy(result64.data(), mapped64->data, output64);
+    REQUIRE(device.readBuffer(*readback, 0, std::as_writable_bytes(std::span(result64)).first(output64)));
     CHECK(result64 == std::array<std::uint32_t, 4>{376, 768, 106, 128});
-    REQUIRE(device.unmapBuffer(*readback));
 
     REQUIRE(device.destroyPipeline(*pipeline16));
     REQUIRE(device.destroyPipeline(*pipeline64));
@@ -607,7 +817,7 @@ TEST_CASE("Vulkan 16-bit storage, 16-bit stage I/O, and 64-bit float shaders run
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
-TEST_CASE("Vulkan group-shared and typed 64-bit atomics stay independent and storage-buffer atomics fail",
+TEST_CASE("Vulkan group-shared and typed 64-bit atomics accumulate every compute lane",
           "[size:medium][requires:HardwareVulkan][rhi][vulkan][shader][atomic][compute]")
 {
     auto created = rachis::createDevice(vulkanDesc());
@@ -626,22 +836,8 @@ TEST_CASE("Vulkan group-shared and typed 64-bit atomics stay independent and sto
 
     const auto groupBytecode = loadSpirv("ShaderInt64AtomicGroupShared.spv");
     const auto typedBytecode = loadSpirv("ShaderInt64AtomicTypedResource.spv");
-    const auto storageBytecode = loadSpirv("ShaderInt64AtomicStorageBuffer.spv");
     REQUIRE_FALSE(groupBytecode.empty());
     REQUIRE_FALSE(typedBytecode.empty());
-    REQUIRE_FALSE(storageBytecode.empty());
-
-    auto storageShader = device.createShaderModule({
-        .stage = rachis::ShaderStage::compute,
-        .bytecode = storageBytecode,
-        .entryPoint = "main",
-        .label = "Vulkan storage-buffer int64 atomics",
-        .shaderInterface = rachis::test::computeShaderInterface(
-            {1, 1, 1},
-            std::array{rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 1}}),
-    });
-    REQUIRE_FALSE(storageShader);
-    CHECK(storageShader.error().code == rachis::ErrorCode::unsupported);
 
     auto groupShader = device.createShaderModule({
         .stage = rachis::ShaderStage::compute,
@@ -713,12 +909,9 @@ TEST_CASE("Vulkan group-shared and typed 64-bit atomics stay independent and sto
     auto groupSubmitted = device.submit(std::move(*groupCommand));
     REQUIRE(groupSubmitted);
     REQUIRE(device.wait(*groupSubmitted));
-    auto groupMapped = device.mapBuffer(*groupReadback);
-    REQUIRE(groupMapped);
     std::array<std::uint32_t, 2> groupResult{};
-    std::memcpy(groupResult.data(), groupMapped->data, groupBytes);
+    REQUIRE(device.readBuffer(*groupReadback, 0, std::as_writable_bytes(std::span(groupResult)).first(groupBytes)));
     CHECK(groupResult == std::array<std::uint32_t, 2>{static_cast<std::uint32_t>(atomicSum), 0});
-    REQUIRE(device.unmapBuffer(*groupReadback));
 
     auto typedShader = device.createShaderModule({
         .stage = rachis::ShaderStage::compute,
@@ -805,12 +998,9 @@ TEST_CASE("Vulkan group-shared and typed 64-bit atomics stay independent and sto
     auto typedSubmitted = device.submit(std::move(*typedCommand));
     REQUIRE(typedSubmitted);
     REQUIRE(device.wait(*typedSubmitted));
-    auto typedMapped = device.mapBuffer(*typedReadback);
-    REQUIRE(typedMapped);
     std::uint64_t typedResult = 0;
-    std::memcpy(&typedResult, typedMapped->data, sizeof(typedResult));
+    REQUIRE(device.readBuffer(*typedReadback, 0, std::as_writable_bytes(std::span(&typedResult, 1))));
     CHECK(typedResult == atomicSum);
-    REQUIRE(device.unmapBuffer(*typedReadback));
 
     REQUIRE(device.destroyPipeline(*typedPipeline));
     REQUIRE(device.destroyPipelineLayout(*typedPipelineLayout));
@@ -827,6 +1017,200 @@ TEST_CASE("Vulkan group-shared and typed 64-bit atomics stay independent and sto
     REQUIRE(device.destroyShaderModule(*groupShader));
     REQUIRE(device.destroyBuffer(*groupOutput));
     REQUIRE(device.destroyBuffer(*groupReadback));
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Vulkan storage-buffer 64-bit atomics keep the unsigned maximum and minimum of every compute lane",
+          "[size:medium][requires:HardwareVulkan][rhi][vulkan][shader][atomic][compute]")
+{
+    auto created = rachis::createDevice(vulkanDesc());
+    if (rachis::test::skipWithoutCreatedDevice(created))
+    {
+        return;
+    }
+    auto device = std::move(*created);
+    const auto capabilities = rachis::test::requireCapabilities(device);
+
+    const auto bytecode = rachis_shaders::ShaderInt64AtomicStorageBuffer(rachis::Backend::vulkan);
+    REQUIRE_FALSE(bytecode.empty());
+    auto shader = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = bytecode,
+        .entryPoint = "main",
+        .label = "Vulkan storage-buffer int64 atomics",
+        .shaderInterface = rachis::test::computeShaderInterface(
+            {storageAtomicGroupSize, 1, 1},
+            std::array{rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 1}}),
+    });
+    if (!capabilities.shaderInt64AtomicStorageBuffer)
+    {
+        REQUIRE_FALSE(shader);
+        CHECK(shader.error().code == rachis::ErrorCode::unsupported);
+        SKIP("This Vulkan device does not advertise shaderInt64AtomicStorageBuffer.");
+    }
+    if (!shader)
+    {
+        UNSCOPED_INFO(shader.error().message);
+    }
+    REQUIRE(shader);
+    CHECK(capabilities.shaderInt64);
+
+    constexpr std::array<std::uint64_t, 2> initial{0, std::numeric_limits<std::uint64_t>::max()};
+    constexpr std::uint64_t extremesBytes = sizeof(initial);
+    auto extremes = device.createBuffer({
+        .size = extremesBytes,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource | rachis::BufferUsage::copyDestination,
+        .label = "Vulkan storage-buffer atomic extremes",
+    });
+    auto upload = device.createBuffer({
+        .size = extremesBytes,
+        .usage = rachis::BufferUsage::copySource,
+        .memoryType = rachis::MemoryType::upload,
+        .label = "Vulkan storage-buffer atomic upload",
+    });
+    auto readback = device.createBuffer({
+        .size = extremesBytes,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+        .label = "Vulkan storage-buffer atomic readback",
+    });
+    REQUIRE(extremes);
+    REQUIRE(upload);
+    REQUIRE(readback);
+    REQUIRE(device.writeBuffer(*upload, 0, std::as_bytes(std::span(initial))));
+
+    const std::array entries{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute},
+    };
+    auto layout = device.createBindingLayout({.entries = entries});
+    REQUIRE(layout);
+    const std::array writes{
+        rachis::BindingWrite{0, 0, rachis::BufferBinding{*extremes, 0, extremesBytes, sizeof(std::uint64_t)}},
+    };
+    auto set = rachis::test::createBindingSet(device, {.layout = *layout, .writes = writes});
+    REQUIRE(set);
+    const std::array layouts{*layout};
+    auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
+    REQUIRE(pipelineLayout);
+    auto pipeline = device.createComputePipeline({.layout = *pipelineLayout, .computeShader = *shader});
+    REQUIRE(pipeline);
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+    REQUIRE(command);
+    REQUIRE(device.copyBuffer(*command, {*upload, 0, *extremes, 0, extremesBytes}));
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *extremes,
+                                   .stagesBefore = rachis::PipelineStage::copy,
+                                   .stagesAfter = rachis::PipelineStage::computeShader,
+                                   .accessBefore = rachis::Access::copyDestination,
+                                   .accessAfter = rachis::Access::unorderedAccess,
+                               })
+                .has_value());
+    REQUIRE(device.bindComputePipeline(*command, *pipeline));
+    REQUIRE(device.bindComputeBindingSet(*command, 0, *set));
+    REQUIRE(device.dispatch(*command, storageAtomicGroupCount));
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *extremes,
+                                   .stagesBefore = rachis::PipelineStage::computeShader,
+                                   .stagesAfter = rachis::PipelineStage::copy,
+                                   .accessBefore = rachis::Access::unorderedAccess,
+                                   .accessAfter = rachis::Access::copySource,
+                               })
+                .has_value());
+    REQUIRE(device.copyBuffer(*command, {*extremes, 0, *readback, 0, extremesBytes}));
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted);
+    REQUIRE(device.wait(*submitted));
+    std::array<std::uint64_t, 2> result{};
+    REQUIRE(device.readBuffer(*readback, 0, std::as_writable_bytes(std::span(result)).first(extremesBytes)));
+    CHECK(result == expectedStorageAtomicExtremes());
+
+    REQUIRE(device.destroyPipeline(*pipeline));
+    REQUIRE(device.destroyPipelineLayout(*pipelineLayout));
+    REQUIRE(device.destroyBindingSet(*set));
+    REQUIRE(device.destroyBindingLayout(*layout));
+    REQUIRE(device.destroyShaderModule(*shader));
+    REQUIRE(device.destroyBuffer(*extremes));
+    REQUIRE(device.destroyBuffer(*upload));
+    REQUIRE(device.destroyBuffer(*readback));
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Vulkan compute pipelines that require a subgroup size run full subgroups of that size",
+          "[size:medium][requires:HardwareVulkan][rhi][vulkan][shader][subgroup][compute]")
+{
+    auto created = rachis::createDevice(vulkanDesc());
+    if (rachis::test::skipWithoutCreatedDevice(created))
+    {
+        return;
+    }
+    auto device = std::move(*created);
+    const auto capabilities = rachis::test::requireCapabilities(device);
+    const auto subgroup = capabilities.subgroup;
+    if (!rachis::hasAny(subgroup.requiredSizeStages, rachis::ShaderStage::compute))
+    {
+        auto rejected = createPipelineWithoutWaveOperations(device, 32);
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+        SKIP("This Vulkan device does not accept a required subgroup size for compute pipelines.");
+    }
+    CHECK(subgroup.requiredSizeStages == rachis::ShaderStage::compute);
+    INFO("Subgroup sizes " << subgroup.minSize << ".." << subgroup.maxSize);
+    if (!capabilities.subgroupOperations)
+    {
+        if (subgroup.minSize <= rachis::test::computeWriteShaderInterface().workgroupSize->x)
+        {
+            const auto accepted = createPipelineWithoutWaveOperations(device, subgroup.minSize);
+            if (!accepted)
+            {
+                UNSCOPED_INFO(accepted.error().message);
+            }
+            CHECK(accepted.has_value());
+        }
+        SKIP("This Vulkan device lacks the subgroup operations that the lane-count shaders use.");
+    }
+
+    std::size_t testedSizes = 0;
+    for (const auto size : subgroupSizes)
+    {
+        CAPTURE(size);
+        const auto groupWidth = (std::max)(size, narrowestSubgroupShaderWidth);
+        auto lanes = runLaneCountKernel(device, subgroupSizeShader(groupWidth), size, groupWidth);
+        if (size < subgroup.minSize || size > subgroup.maxSize)
+        {
+            REQUIRE_FALSE(lanes.has_value());
+            CHECK(lanes.error().code == rachis::ErrorCode::unsupported);
+            continue;
+        }
+        if (!lanes)
+        {
+            UNSCOPED_INFO(lanes.error().message);
+        }
+        REQUIRE(lanes.has_value());
+        ++testedSizes;
+        for (const auto& lane : *lanes)
+        {
+            CHECK(lane == std::array<std::uint32_t, 2>{size, size});
+        }
+    }
+    CHECK(testedSizes > 0);
+
+    const auto anySize = std::min(subgroup.maxSize, anySizeGroupWidth);
+    auto anyShader = runLaneCountKernel(
+        device, rachis_shaders::SubgroupSizeAny(rachis::Backend::vulkan), anySize, anySizeGroupWidth);
+    if (!anyShader)
+    {
+        UNSCOPED_INFO(anyShader.error().message);
+    }
+    REQUIRE(anyShader.has_value());
+    for (const auto& lane : *anyShader)
+    {
+        CHECK(lane == std::array<std::uint32_t, 2>{anySize, anySize});
+    }
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
@@ -925,14 +1309,11 @@ TEST_CASE("Vulkan subgroup operations and specialization constants produce exact
     auto subgroupSubmitted = device.submit(std::move(*subgroupCommand));
     REQUIRE(subgroupSubmitted);
     REQUIRE(device.wait(*subgroupSubmitted));
-    auto subgroupMapped = device.mapBuffer(*subgroupReadback);
-    REQUIRE(subgroupMapped);
+    std::vector<std::array<std::uint32_t, valuesPerInvocation>> lanes(invocationCount);
+    REQUIRE(device.readBuffer(*subgroupReadback, 0, std::as_writable_bytes(std::span(lanes))));
     for (std::uint32_t invocation = 0; invocation < invocationCount; ++invocation)
     {
-        std::array<std::uint32_t, 4> lane{};
-        std::memcpy(lane.data(),
-                    subgroupMapped->data + std::size_t{invocation} * valuesPerInvocation * sizeof(std::uint32_t),
-                    sizeof(lane));
+        const auto& lane = lanes[invocation];
         CAPTURE(invocation, lane[0], lane[1], lane[2], lane[3]);
         CHECK(lane[0] >= subgroup.minSize);
         CHECK(lane[0] <= subgroup.maxSize);
@@ -941,7 +1322,6 @@ TEST_CASE("Vulkan subgroup operations and specialization constants produce exact
         CHECK(lane[2] <= lane[0]);
         CHECK(lane[3] == lane[2] * (lane[2] - 1) / 2);
     }
-    REQUIRE(device.unmapBuffer(*subgroupReadback));
 
     const auto spec13 = rachis::SpecializationConstant::makeUnsignedInt32(7, 13);
     std::array specValues{spec13};
@@ -1027,12 +1407,9 @@ TEST_CASE("Vulkan subgroup operations and specialization constants produce exact
     auto specSubmitted = device.submit(std::move(*specCommand));
     REQUIRE(specSubmitted);
     REQUIRE(device.wait(*specSubmitted));
-    auto specMapped = device.mapBuffer(*specReadback);
-    REQUIRE(specMapped);
     std::uint32_t specResult = 0;
-    std::memcpy(&specResult, specMapped->data, sizeof(specResult));
+    REQUIRE(device.readBuffer(*specReadback, 0, std::as_writable_bytes(std::span(&specResult, 1))));
     CHECK(specResult == 13);
-    REQUIRE(device.unmapBuffer(*specReadback));
 
     REQUIRE(device.destroyPipeline(*specPipeline));
     REQUIRE(device.destroyPipelineLayout(*specPipelineLayout));

@@ -8,6 +8,7 @@
 #include "Rachis/Resource.h"
 #include "Rachis/Sampler.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cstddef>
@@ -139,6 +140,34 @@ namespace rachis::vulkan
         count,
     };
 
+    inline constexpr auto externallyUnknownTextureLayout = static_cast<TextureLayout>(0xFFU);
+
+    inline constexpr VkDeviceSize accelerationStructureInstanceAddressAlignment = 16;
+
+    [[nodiscard]] constexpr VkDeviceSize bufferAddressAlignment(BufferUsage usage,
+                                                                VkDeviceSize shaderGroupBaseAlignment,
+                                                                VkDeviceSize scratchAlignment) noexcept
+    {
+        VkDeviceSize alignment = 1;
+        if (hasAny(usage, BufferUsage::shaderBindingTable))
+        {
+            alignment = std::max(alignment, shaderGroupBaseAlignment);
+        }
+        if (hasAny(usage, BufferUsage::accelerationStructureScratch))
+        {
+            alignment = std::max(alignment, scratchAlignment);
+        }
+        if (hasAny(usage, BufferUsage::accelerationStructureBuildInput))
+        {
+            alignment = std::max(alignment, accelerationStructureInstanceAddressAlignment);
+        }
+        if (hasAny(usage, BufferUsage::indirect))
+        {
+            alignment = std::max(alignment, VkDeviceSize{indirectArgumentAlignment});
+        }
+        return alignment;
+    }
+
     inline constexpr std::size_t explicitResidencyPriorityCount = 4;
     inline constexpr std::size_t residencyPoolClassCount = static_cast<std::size_t>(ResidencyPoolClass::count);
 
@@ -239,6 +268,8 @@ namespace rachis::vulkan
                                         std::uint32_t accelerationStructureScratchAlignment = 0,
                                         ShaderStage enabledShaderStages = coreShaderStages);
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
+        [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
+        void enableConditionalRendering(bool enabled) noexcept;
         void shutdown() noexcept;
 
         [[nodiscard]] Result<std::vector<MemoryBudget>> queryMemoryBudgets() const;
@@ -298,6 +329,7 @@ namespace rachis::vulkan
             VkImageView view = VK_NULL_HANDLE;
             TextureViewUsage usage = TextureViewUsage::sampled;
             std::shared_ptr<void> keepAlive;
+            std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
         };
 
         struct ResolvedBindingSampler final
@@ -334,6 +366,8 @@ namespace rachis::vulkan
         [[nodiscard]] Result<ResolvedRenderAttachment> resolveRenderAttachment(TextureViewHandle view) const;
         [[nodiscard]] Status retainSwapchainImages(VkCommandBuffer command,
                                                    std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases);
+        [[nodiscard]] std::size_t swapchainImageReferenceMark(VkCommandBuffer command) const;
+        void rollBackSwapchainImages(VkCommandBuffer command, std::size_t mark) noexcept;
         [[nodiscard]] Status bufferBarrier(VkCommandBuffer command,
                                            QueueType queueType,
                                            const BufferBarrier& barrier,
@@ -378,6 +412,16 @@ namespace rachis::vulkan
                                                 TextureHandle destination,
                                                 std::span<const TextureCopyRegion> regions,
                                                 std::vector<std::shared_ptr<void>>* retained = nullptr);
+        [[nodiscard]] Status fillBuffer(VkCommandBuffer command,
+                                        BufferHandle buffer,
+                                        std::uint64_t offset,
+                                        std::uint64_t size,
+                                        std::uint32_t value,
+                                        std::vector<std::shared_ptr<void>>* retained = nullptr);
+        [[nodiscard]] Status clearStorageTexture(VkCommandBuffer command,
+                                                 TextureViewHandle view,
+                                                 const StorageTextureClearValue& value,
+                                                 std::vector<std::shared_ptr<void>>* retained = nullptr);
 
         struct NativeTexture final
         {
@@ -452,7 +496,7 @@ namespace rachis::vulkan
                                               BufferHandle buffer,
                                               std::uint32_t value,
                                               std::vector<std::shared_ptr<void>>* retained = nullptr);
-        void markTextureSharedForTesting(TextureHandle texture) noexcept;
+        void markTextureSharedForTesting(TextureHandle texture, bool layoutUnknown) noexcept;
 #endif
 
     private:
@@ -571,6 +615,12 @@ namespace rachis::vulkan
                                                   std::uint64_t offset,
                                                   std::uint64_t size,
                                                   bool flush);
+        void recordFillBufferLocked(VkCommandBuffer command,
+                                    const BufferRecord& record,
+                                    std::uint64_t offset,
+                                    std::uint64_t size,
+                                    std::uint32_t value,
+                                    std::vector<std::shared_ptr<void>>* retained);
         [[nodiscard]] BufferRecord* findBuffer(BufferHandle buffer) noexcept;
         [[nodiscard]] const BufferRecord* findBuffer(BufferHandle buffer) const noexcept;
         [[nodiscard]] Result<std::uint32_t> findMemoryType(std::uint32_t typeBits,
@@ -655,7 +705,6 @@ namespace rachis::vulkan
             std::size_t index = 0;
             TextureLayout layout = TextureLayout::undefined;
             TextureSubresource subresource{};
-            bool entryLayoutUnknown = false;
         };
         struct LayoutRequirement final
         {
@@ -714,13 +763,28 @@ namespace rachis::vulkan
             std::unordered_map<LayoutCell, std::size_t, LayoutCellHash> transferIndex;
             std::vector<LayoutEntryRequirement> entries;
         };
+        struct CommandLayoutMark final
+        {
+            std::size_t writes = 0;
+            std::size_t transfers = 0;
+            std::size_t entries = 0;
+        };
         [[nodiscard]] const CommandLayoutState* commandLayoutState(VkCommandBuffer command) const noexcept;
+        [[nodiscard]] CommandLayoutMark markCommandLayoutsLocked(VkCommandBuffer command) const noexcept;
+        void rollBackCommandLayoutsLocked(VkCommandBuffer command, const CommandLayoutMark& mark) noexcept;
+        [[nodiscard]] static std::optional<VkImageLayout> nonGeneralTransferLayout(const CommandLayoutState& state,
+                                                                                   const LayoutCell& cell) noexcept;
+        void recordStorageClearEntryTransitionsLocked(VkCommandBuffer command,
+                                                      TextureRecord& texture,
+                                                      const VkImageSubresourceRange& range,
+                                                      const CommandLayoutMark& mark);
         [[nodiscard]] static std::optional<TextureLayout> commandPublicLayout(const CommandLayoutState* state,
                                                                               const LayoutCell& cell) noexcept;
         static void stageLayoutWrite(CommandLayoutState& state, const LayoutWrite& write);
         std::unordered_map<VkCommandBuffer, CommandLayoutState> commandLayouts_;
         [[nodiscard]] Status retainSwapchainImagesLocked(
             VkCommandBuffer command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases);
+        void rollBackSwapchainImagesLocked(VkCommandBuffer command, std::size_t mark) noexcept;
         void releaseSwapchainImagesLocked(VkCommandBuffer command) noexcept;
         std::unordered_map<VkCommandBuffer, std::vector<std::shared_ptr<VulkanSwapchainImageLease>>>
             recordedSwapchainImages_;
@@ -755,6 +819,7 @@ namespace rachis::vulkan
         bool rayTracingPipeline_ = false;
         PipelineStage barrierStages_ = corePipelineStages;
         bool allCommandsBarrierSources_ = false;
+        bool conditionalRendering_ = false;
         std::mutex residencyPoolsMutex_;
         std::array<std::array<std::array<VmaPool, explicitResidencyPriorityCount>, VK_MAX_MEMORY_TYPES>,
                    residencyPoolClassCount>
@@ -808,6 +873,7 @@ namespace rachis::vulkan
     struct VulkanCapturedBarrier final
     {
         bool image = false;
+        bool memory = false;
         VkSharingMode sharingMode = VK_SHARING_MODE_EXCLUSIVE;
         std::uint32_t recordingFamily = VK_QUEUE_FAMILY_IGNORED;
         std::uint32_t srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
@@ -816,18 +882,28 @@ namespace rachis::vulkan
         VkImageLayout newLayout = VK_IMAGE_LAYOUT_UNDEFINED;
         VkPipelineStageFlags2 srcStageMask = VK_PIPELINE_STAGE_2_NONE;
         VkPipelineStageFlags2 dstStageMask = VK_PIPELINE_STAGE_2_NONE;
+        VkAccessFlags2 srcAccessMask = VK_ACCESS_2_NONE;
+        VkAccessFlags2 dstAccessMask = VK_ACCESS_2_NONE;
     };
 
     void captureVulkanResourceBarriers(std::vector<VulkanCapturedBarrier>* sink) noexcept;
+    void captureAliasBarriers(const VkMemoryBarrier2& deactivate,
+                              VkPipelineStageFlags2 activateSrcStages,
+                              VkPipelineStageFlags2 activateDstStages,
+                              VkAccessFlags2 activateDstAccess);
 
     enum class VulkanBadAllocPoint : std::uint8_t
     {
         nativeKeepAlive,
         sharedExportRegistry,
         sharedImportRegistry,
+        indirectArgumentRetention,
+        accelerationStructureRecord,
+        commandUses,
     };
 
     void injectVulkanBadAlloc(VulkanBadAllocPoint point, bool armed) noexcept;
+    void throwInjectedVulkanBadAlloc(VulkanBadAllocPoint point);
 #endif
 
 } // namespace rachis::vulkan

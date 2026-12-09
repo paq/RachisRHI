@@ -402,6 +402,36 @@ namespace rachis::detail
         return {};
     }
 
+    [[nodiscard]] inline Status requireComputeCapableOutsideRendering(const BackendCommandBuffer& commandBuffer,
+                                                                      std::string_view message)
+    {
+        const auto queueType = commandBuffer.queueType();
+        if ((queueType != QueueType::graphics && queueType != QueueType::compute) ||
+            commandBuffer.graphicsState().renderingOwner != nullptr)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                std::string(message),
+            });
+        }
+        return {};
+    }
+
+    [[nodiscard]] inline Status requireOutsideConditionalExecution(const BackendCommandBuffer& commandBuffer,
+                                                                   std::string_view message)
+    {
+        if (commandBuffer.queryState().activeConditionalExecution.has_value())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                std::string(message),
+            });
+        }
+        return {};
+    }
+
     [[nodiscard]] inline Status validateRenderingEnd(const BackendCommandBuffer& commandBuffer)
     {
         if (commandBuffer.graphicsState().renderingOwner == nullptr)
@@ -507,14 +537,50 @@ namespace rachis::detail
         return {};
     }
 
+    [[nodiscard]] constexpr bool allowsUpdateAfterBind(BindingType type) noexcept
+    {
+        return type == BindingType::sampledTexture || type == BindingType::storageTexture ||
+               type == BindingType::readOnlyStorageBuffer || type == BindingType::storageBuffer;
+    }
+
+    [[nodiscard]] inline Status validateTopLevelInstanceBuffer(BufferHandle instanceBuffer,
+                                                               std::uint64_t instanceOffset,
+                                                               std::uint32_t instanceCount,
+                                                               const AccelerationStructureInstanceLayout& layout)
+    {
+        if (!instanceBuffer.isValid() || instanceCount == 0)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A top-level build from a buffer requires an instance buffer and a non-zero instance count.",
+            });
+        }
+        const std::uint64_t recordBytes = static_cast<std::uint64_t>(instanceCount) * layout.size;
+        if ((layout.alignment != 0 && instanceOffset % layout.alignment != 0) ||
+            instanceOffset > std::numeric_limits<std::uint64_t>::max() - recordBytes)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The instance offset must be a multiple of the instance record alignment, and the records must not "
+                "overflow 64-bit offsets.",
+            });
+        }
+        return {};
+    }
+
     [[nodiscard]] inline Status validateBindingLayoutDesc(const BindingLayoutDesc& desc)
     {
         constexpr auto allowedVisibility = static_cast<std::uint16_t>(ShaderStage::all);
         constexpr auto allowedFlags = static_cast<std::uint8_t>(BindingFlag::partiallyBound) |
-                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount);
+                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount) |
+                                      static_cast<std::uint8_t>(BindingFlag::updateAfterBind);
 
         std::optional<std::uint32_t> variableBinding;
         std::uint32_t maxBinding = 0;
+        bool hasUpdateAfterBind = false;
+        bool hasDynamicBuffer = false;
 
         for (std::size_t index = 0; index < desc.entries.size(); ++index)
         {
@@ -564,6 +630,16 @@ namespace rachis::detail
                     "Dynamic buffer bindings cannot carry partially-bound or variable-descriptor-count flags.",
                 });
             }
+            if (hasAny(entry.flags, BindingFlag::updateAfterBind) && !allowsUpdateAfterBind(entry.type))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Update-after-bind applies only to sampled-texture, storage-texture, and storage-buffer bindings.",
+                });
+            }
+            hasUpdateAfterBind = hasUpdateAfterBind || hasAny(entry.flags, BindingFlag::updateAfterBind);
+            hasDynamicBuffer = hasDynamicBuffer || isDynamicBuffer;
 
             for (std::size_t previous = 0; previous < index; ++previous)
             {
@@ -605,6 +681,32 @@ namespace rachis::detail
             });
         }
 
+        if (hasUpdateAfterBind && hasDynamicBuffer)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A binding layout with an update-after-bind entry cannot contain dynamic buffer bindings.",
+            });
+        }
+
+        return {};
+    }
+
+    [[nodiscard]] inline Status validateBindingLayoutSupport(const BindingLayoutDesc& desc,
+                                                             const DeviceCapabilities& capabilities)
+    {
+        const bool hasUpdateAfterBind = std::ranges::any_of(desc.entries, [](const BindingLayoutEntry& entry) {
+            return hasAny(entry.flags, BindingFlag::updateAfterBind);
+        });
+        if (hasUpdateAfterBind && !capabilities.updateAfterBindBindingArrays)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Update-after-bind binding entries require DeviceCapabilities::updateAfterBindBindingArrays.",
+            });
+        }
         return {};
     }
 
@@ -634,6 +736,48 @@ namespace rachis::detail
             seenTypes[typeIndex] = true;
         }
 
+        return {};
+    }
+
+    [[nodiscard]] constexpr bool canReadDrawIndex(ShaderStage stage) noexcept
+    {
+        return stage == ShaderStage::vertex || stage == ShaderStage::task || stage == ShaderStage::mesh;
+    }
+
+    [[nodiscard]] inline Status validateShaderDrawIndex(const ShaderModuleDesc& desc,
+                                                        const DeviceCapabilities& capabilities)
+    {
+        if (!desc.shaderInterface.drawIndex)
+        {
+            return {};
+        }
+        if (!canReadDrawIndex(desc.stage))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "Only vertex, task, and mesh shaders can read the draw index.",
+            });
+        }
+        if (!capabilities.shaderDrawIndex)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "The device does not support shaders that read the draw index.",
+            });
+        }
+        return {};
+    }
+
+    [[nodiscard]] inline Status validateDrawIndexSupport(bool requested,
+                                                         const DeviceCapabilities& capabilities,
+                                                         std::string_view message)
+    {
+        if (requested && !capabilities.shaderDrawIndex)
+        {
+            return std::unexpected(Error{ErrorCode::unsupported, 0, std::string(message)});
+        }
         return {};
     }
 

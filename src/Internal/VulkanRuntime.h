@@ -71,6 +71,11 @@ namespace rachis::vulkan
         bool storagePushConstant16 = false;
         bool storageInputOutput16 = false;
         bool shaderDrawParameters = false;
+        bool runtimeDescriptorArray = false;
+        bool uniformBufferArrayNonUniformIndexing = false;
+        bool sampledImageArrayNonUniformIndexing = false;
+        bool storageBufferArrayNonUniformIndexing = false;
+        bool storageImageArrayNonUniformIndexing = false;
     };
 
     struct VulkanQueueFamilyTraits final
@@ -129,6 +134,10 @@ namespace rachis::vulkan
         bool runtimeDescriptorArray = false;
         bool descriptorBindingPartiallyBound = false;
         bool descriptorBindingVariableDescriptorCount = false;
+        bool descriptorBindingUpdateUnusedWhilePending = false;
+        bool descriptorBindingSampledImageUpdateAfterBind = false;
+        bool descriptorBindingStorageImageUpdateAfterBind = false;
+        bool descriptorBindingStorageBufferUpdateAfterBind = false;
         bool shaderStorageBufferArrayNonUniformIndexing = false;
         bool shaderSampledImageArrayNonUniformIndexing = false;
         bool shaderStorageImageArrayNonUniformIndexing = false;
@@ -136,10 +145,13 @@ namespace rachis::vulkan
         bool shaderInt16 = false;
         bool shaderInt64 = false;
         bool shaderSharedInt64Atomics = false;
+        bool shaderBufferInt64Atomics = false;
         bool shaderImageInt64Atomics = false;
         bool subgroupOperations = false;
         std::uint32_t subgroupMinSize = 0;
         std::uint32_t subgroupMaxSize = 0;
+        bool subgroupSizeControl = false;
+        VkShaderStageFlags requiredSubgroupSizeStages = 0;
         bool geometryShaders = false;
         bool tessellationShaders = false;
         std::uint32_t tessellationMaxPatchControlPoints = 0;
@@ -181,6 +193,7 @@ namespace rachis::vulkan
         bool multiviewMeshShader = false;
         bool multiDrawIndirect = false;
         bool drawIndirectCount = false;
+        bool conditionalRendering = false;
         bool maintenance4 = false;
         bool maintenance5 = false;
         MeshShaderCapabilities meshShader{};
@@ -199,6 +212,21 @@ namespace rachis::vulkan
         std::uint32_t minAccelerationStructureScratchOffsetAlignment = 256;
         std::uint32_t maxPerStageDescriptorAccelerationStructures = 0;
         std::uint32_t maxDescriptorSetAccelerationStructures = 0;
+        std::uint32_t maxPerStageDescriptorUpdateAfterBindAccelerationStructures = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindAccelerationStructures = 0;
+        std::uint32_t maxPerStageDescriptorUpdateAfterBindSamplers = 0;
+        std::uint32_t maxPerStageDescriptorUpdateAfterBindUniformBuffers = 0;
+        std::uint32_t maxPerStageDescriptorUpdateAfterBindStorageBuffers = 0;
+        std::uint32_t maxPerStageDescriptorUpdateAfterBindSampledImages = 0;
+        std::uint32_t maxPerStageDescriptorUpdateAfterBindStorageImages = 0;
+        std::uint32_t maxPerStageUpdateAfterBindResources = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindSamplers = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindUniformBuffers = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindUniformBuffersDynamic = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindStorageBuffers = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindStorageBuffersDynamic = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindSampledImages = 0;
+        std::uint32_t maxDescriptorSetUpdateAfterBindStorageImages = 0;
     };
 
     [[nodiscard]] Status checkVulkanInstanceVersion(PFN_vkEnumerateInstanceVersion enumerateInstanceVersion);

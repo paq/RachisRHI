@@ -81,6 +81,12 @@ namespace rachis::metal
         [[nodiscard]] Status metalValidatePipelineShaderInterface(const ShaderInterfaceSnapshot& shader,
                                                                   const MetalPipelineLayoutRecord& layout)
         {
+            if (shader.drawIndex && !layout.drawIndex)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::validationError,
+                                        "A shader reads the draw index, but the pipeline layout does not reserve it."));
+            }
             for (const auto& binding : shader.bindings)
             {
                 if (binding.set >= layout.sets.size())
@@ -850,6 +856,21 @@ namespace rachis::metal
             return descriptor;
         }
 
+        [[nodiscard]] constexpr bool metalWorkgroupFits(const ShaderWorkgroupSize& workgroup,
+                                                        std::uint32_t maxInvocations) noexcept
+        {
+            if (workgroup.x == 0 || workgroup.y == 0 || workgroup.z == 0 || workgroup.x > maxInvocations)
+            {
+                return false;
+            }
+            const std::uint32_t afterX = maxInvocations / workgroup.x;
+            if (workgroup.y > afterX)
+            {
+                return false;
+            }
+            return workgroup.z <= afterX / workgroup.y;
+        }
+
         [[nodiscard]] Status metalValidateWorkgroupSize(const ShaderWorkgroupSize& workgroup,
                                                         const DeviceCapabilities& capabilities)
         {
@@ -859,9 +880,8 @@ namespace rachis::metal
                                                            "A compute pipeline requires a non-zero workgroup size."));
             }
             const auto& limit = capabilities.limits.maxComputeWorkgroupSize;
-            const auto invocations = static_cast<std::uint64_t>(workgroup.x) * workgroup.y * workgroup.z;
             if (workgroup.x > limit[0] || workgroup.y > limit[1] || workgroup.z > limit[2] ||
-                invocations > capabilities.limits.maxComputeWorkgroupInvocations)
+                !metalWorkgroupFits(workgroup, capabilities.limits.maxComputeWorkgroupInvocations))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::unsupported, "The compute workgroup exceeds the Metal device threadgroup limits."));
@@ -1018,7 +1038,8 @@ namespace rachis::metal
                    (desc.sampleMask & activeSampleMask) == 0 || (desc.alphaToCoverageEnabled && desc.sampleCount == 1);
         }
 
-        [[nodiscard]] Status metalValidateGraphicsShaderStages(const GraphicsPipelineDesc& desc)
+        [[nodiscard]] Status metalValidateGraphicsShaderStages(const GraphicsPipelineDesc& desc,
+                                                               const DeviceCapabilities& capabilities)
         {
             const bool hasTaskShader = desc.taskShader.isValid();
             const bool hasMeshShader = desc.meshShader.isValid();
@@ -1033,15 +1054,19 @@ namespace rachis::metal
                                                            "Mesh graphics requires a mesh module, an optional task "
                                                            "module, and no conventional input stages or state."));
             }
-            if (usesMeshPipeline)
+            if (usesMeshPipeline && !capabilities.meshShaders)
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::unsupported, "The device does not support mesh shaders."));
             }
-            if (hasTaskShader)
+            if (hasTaskShader && !capabilities.taskShaders)
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::unsupported, "The device does not support task shaders."));
+            }
+            if (usesMeshPipeline)
+            {
+                return {};
             }
             if (desc.geometryShader.isValid())
             {
@@ -1151,7 +1176,7 @@ namespace rachis::metal
             {
                 return cache;
             }
-            if (auto stages = metalValidateGraphicsShaderStages(desc); !stages)
+            if (auto stages = metalValidateGraphicsShaderStages(desc, capabilities); !stages)
             {
                 return stages;
             }
@@ -1389,7 +1414,8 @@ namespace rachis::metal
     namespace
     {
 
-        [[nodiscard]] Status metalValidateShaderInterfaceWorkgroupSize(const ShaderModuleDesc& desc)
+        [[nodiscard]] Status metalValidateShaderInterfaceWorkgroupSize(const ShaderModuleDesc& desc,
+                                                                       const DeviceCapabilities& capabilities)
         {
             const auto& workgroupSize = desc.shaderInterface.workgroupSize;
             const bool requiresWorkgroup = desc.stage == ShaderStage::compute || desc.stage == ShaderStage::task ||
@@ -1405,10 +1431,24 @@ namespace rachis::metal
                 return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                            "Shader-interface workgroup dimensions must be non-zero."));
             }
+            if (workgroupSize.has_value() && capabilities.meshShaders &&
+                (desc.stage == ShaderStage::task || desc.stage == ShaderStage::mesh))
+            {
+                const auto limit = desc.stage == ShaderStage::task
+                                       ? capabilities.meshShader.maxTaskWorkgroupInvocations
+                                       : capabilities.meshShader.maxMeshWorkgroupInvocations;
+                if (!metalWorkgroupFits(*workgroupSize, limit))
+                {
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::unsupported,
+                                            "The shader-interface workgroup size exceeds the device's stage limits."));
+                }
+            }
             return {};
         }
 
-        [[nodiscard]] Result<MetalSpecializationSet> metalValidateShaderModuleDesc(const ShaderModuleDesc& desc)
+        [[nodiscard]] Result<MetalSpecializationSet> metalValidateShaderModuleDesc(
+            const ShaderModuleDesc& desc, const DeviceCapabilities& capabilities)
         {
             const auto stageBits = static_cast<std::uint16_t>(desc.stage);
             const bool singleStage = stageBits != 0 && (stageBits & (stageBits - 1U)) == 0;
@@ -1420,7 +1460,7 @@ namespace rachis::metal
                                                            "A shader module requires exactly one stage and one "
                                                            "bytecode source: direct PNMS bytes or a live library."));
             }
-            if (auto workgroup = metalValidateShaderInterfaceWorkgroupSize(desc); !workgroup)
+            if (auto workgroup = metalValidateShaderInterfaceWorkgroupSize(desc, capabilities); !workgroup)
             {
                 return std::unexpected(std::move(workgroup.error()));
             }
@@ -1621,6 +1661,7 @@ namespace rachis::metal
                                                         desc.shaderInterface.vertexInputLocations.end());
             record.snapshot.workgroupSize = desc.shaderInterface.workgroupSize;
             record.snapshot.shaderRecordConstants = desc.shaderInterface.shaderRecordConstants;
+            record.snapshot.drawIndex = desc.shaderInterface.drawIndex;
             return record;
         }
 
@@ -1632,7 +1673,7 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        auto specializationConstants = metalValidateShaderModuleDesc(desc);
+        auto specializationConstants = metalValidateShaderModuleDesc(desc, capabilities_);
         if (!specializationConstants)
         {
             return std::unexpected(std::move(specializationConstants.error()));
@@ -1762,12 +1803,17 @@ namespace rachis::metal
         struct MetalStageArgumentUsage final
         {
             std::array<std::uint64_t, 3> slots{};
-            bool hasVariableVertexBuffer = false;
         };
+
+        [[nodiscard]] constexpr bool metalStageReadsDrawIndex(ShaderStage stage) noexcept
+        {
+            return stage == ShaderStage::vertex || stage == ShaderStage::task || stage == ShaderStage::mesh;
+        }
 
         [[nodiscard]] Result<MetalStageArgumentUsage> metalCountStageArguments(
             ShaderStage stage,
             std::span<const PushConstantRange> pushConstantRanges,
+            bool drawIndex,
             const std::vector<std::shared_ptr<MetalBindingLayoutRecord>>& sets)
         {
             constexpr std::array<std::uint64_t, 3> argumentLimits{
@@ -1779,6 +1825,10 @@ namespace rachis::metal
             auto& stageSlots = usage.slots;
             if (std::ranges::any_of(pushConstantRanges,
                                     [&](const PushConstantRange& range) { return hasAny(range.visibility, stage); }))
+            {
+                stageSlots[0] += 1;
+            }
+            if (drawIndex && metalStageReadsDrawIndex(stage))
             {
                 stageSlots[0] += 1;
             }
@@ -1794,19 +1844,11 @@ namespace rachis::metal
                     {
                         continue;
                     }
-                    const auto kind = metalRangeClassIndex(entry.type);
-                    if (entry.count == unboundedBindingCount)
-                    {
-                        if (stage == ShaderStage::vertex && kind == 0)
-                        {
-                            usage.hasVariableVertexBuffer = true;
-                        }
-                        continue;
-                    }
-                    stageSlots[kind] += entry.count;
+                    const auto kind = entry.count == unboundedBindingCount ? 0U : metalRangeClassIndex(entry.type);
+                    stageSlots[kind] += entry.count == unboundedBindingCount ? 1U : entry.count;
                     if (stageSlots[kind] > argumentLimits[kind])
                     {
-                        return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                        return std::unexpected(metalSelectionError(ErrorCode::unsupported,
                                                                    "Pipeline layout bindings and push constants exceed "
                                                                    "Metal's per-stage argument-table capacity."));
                     }
@@ -1816,26 +1858,31 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Status metalValidateStageArgumentCapacity(std::span<const PushConstantRange> pushConstantRanges,
+                                                                const DeviceCapabilities& capabilities,
                                                                 MetalPipelineLayoutRecord& record)
         {
-            constexpr std::array<ShaderStage, 3> checkedStages{
+            constexpr std::array<ShaderStage, 5> checkedStages{
                 ShaderStage::compute,
                 ShaderStage::vertex,
                 ShaderStage::pixel,
+                ShaderStage::task,
+                ShaderStage::mesh,
             };
-            bool hasVariableVertexBuffer = false;
             for (const ShaderStage stage : checkedStages)
             {
-                auto usage = metalCountStageArguments(stage, pushConstantRanges, record.sets);
+                if ((stage == ShaderStage::task && !capabilities.taskShaders) ||
+                    (stage == ShaderStage::mesh && !capabilities.meshShaders))
+                {
+                    continue;
+                }
+                auto usage = metalCountStageArguments(stage, pushConstantRanges, record.drawIndex, record.sets);
                 if (!usage)
                 {
                     return std::unexpected(std::move(usage.error()));
                 }
-                hasVariableVertexBuffer = hasVariableVertexBuffer || usage->hasVariableVertexBuffer;
                 if (stage == ShaderStage::vertex)
                 {
-                    record.vertexStageBufferSlots =
-                        hasVariableVertexBuffer ? metalMaxBufferArguments : static_cast<std::uint32_t>(usage->slots[0]);
+                    record.vertexStageBufferSlots = static_cast<std::uint32_t>(usage->slots[0]);
                 }
             }
             return {};
@@ -1853,11 +1900,9 @@ namespace rachis::metal
                 }
                 for (const auto& entry : set->entries)
                 {
-                    const auto kind = metalRangeClassIndex(entry.type);
-                    const auto count = entry.count == unboundedBindingCount
-                                           ? (metalArgumentLimit(entry.type) -
-                                              std::min(nextClassIndex[kind], metalArgumentLimit(entry.type)))
-                                           : entry.count;
+                    const bool unbounded = entry.count == unboundedBindingCount;
+                    const auto kind = unbounded ? 0U : metalRangeClassIndex(entry.type);
+                    const auto count = unbounded ? 1U : entry.count;
                     record.remappedBindings.push_back(MetalLayoutBindingSlotMap{
                         .set = setIndex,
                         .binding = entry.binding,
@@ -1893,6 +1938,7 @@ namespace rachis::metal
         record->pushConstantRanges.assign(desc.pushConstantRanges.begin(), desc.pushConstantRanges.end());
         record->pushConstantBytes = *pushConstantSize;
         record->reservePushConstantBuffer = record->pushConstantBytes > 0;
+        record->drawIndex = desc.drawIndex;
         std::scoped_lock const lock(mutex_);
         if (native_ == nullptr)
         {
@@ -1903,7 +1949,8 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(sets.error()));
         }
-        if (auto capacity = metalValidateStageArgumentCapacity(desc.pushConstantRanges, *record); !capacity)
+        if (auto capacity = metalValidateStageArgumentCapacity(desc.pushConstantRanges, capabilities_, *record);
+            !capacity)
         {
             return std::unexpected(std::move(capacity.error()));
         }
@@ -2444,6 +2491,13 @@ namespace rachis::metal
                 }
                 pso = *compiled;
             }
+            if (desc.requiredSubgroupSize != 0 && pso.threadExecutionWidth != desc.requiredSubgroupSize)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported,
+                    "Metal compiled this compute pipeline with a SIMD-group width other than the required subgroup "
+                    "size."));
+            }
             auto record = metalMakeComputePipelineRecord(*inputs, pso, *workgroup, desc.label);
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr)
@@ -2463,15 +2517,59 @@ namespace rachis::metal
             std::shared_ptr<MetalPipelineLayoutRecord> layout;
             MetalShaderModuleRecord vertex{};
             MetalShaderModuleRecord pixel{};
+            MetalShaderModuleRecord task{};
+            MetalShaderModuleRecord mesh{};
             std::shared_ptr<MetalPipelineCacheRecord> cache;
             __strong id<MTLDevice> mtlDevice = nil;
             bool hasPixel = false;
+            bool hasTask = false;
+            bool usesMesh = false;
         };
+
+        [[nodiscard]] Status metalAcquireMeshShaders(MetalDeviceNative& native,
+                                                     const GraphicsPipelineDesc& desc,
+                                                     MetalGraphicsPipelineInputs& inputs)
+        {
+            auto* foundLayout = native.pipelineLayouts.find(desc.layout);
+            auto* foundMesh = native.shaderModules.find(desc.meshShader);
+            auto* foundTask = inputs.hasTask ? native.shaderModules.find(desc.taskShader) : nullptr;
+            auto* foundPixel = inputs.hasPixel ? native.shaderModules.find(desc.pixelShader) : nullptr;
+            if (foundLayout == nullptr || foundMesh == nullptr || (inputs.hasTask && foundTask == nullptr) ||
+                (inputs.hasPixel && foundPixel == nullptr))
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "A graphics pipeline references an invalid or stale layout or shader module."));
+            }
+            if (!metalIsCompiledShaderOfStage(*foundMesh, ShaderStage::mesh) ||
+                (inputs.hasTask && !metalIsCompiledShaderOfStage(*foundTask, ShaderStage::task)) ||
+                (inputs.hasPixel && !metalIsCompiledShaderOfStage(*foundPixel, ShaderStage::pixel)))
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "A graphics pipeline requires correctly staged conventional or task/mesh shader modules."));
+            }
+            inputs.layout = *foundLayout;
+            inputs.mesh = *foundMesh;
+            if (inputs.hasTask)
+            {
+                inputs.task = *foundTask;
+            }
+            if (inputs.hasPixel)
+            {
+                inputs.pixel = *foundPixel;
+            }
+            return {};
+        }
 
         [[nodiscard]] Status metalAcquireGraphicsShaders(MetalDeviceNative& native,
                                                          const GraphicsPipelineDesc& desc,
                                                          MetalGraphicsPipelineInputs& inputs)
         {
+            if (inputs.usesMesh)
+            {
+                return metalAcquireMeshShaders(native, desc, inputs);
+            }
             auto* foundLayout = native.pipelineLayouts.find(desc.layout);
             auto* foundVertex = native.shaderModules.find(desc.vertexShader);
             if (foundLayout == nullptr || foundVertex == nullptr)
@@ -2516,6 +2614,8 @@ namespace rachis::metal
         {
             MetalGraphicsPipelineInputs inputs;
             inputs.hasPixel = desc.pixelShader.isValid();
+            inputs.usesMesh = desc.meshShader.isValid();
+            inputs.hasTask = desc.taskShader.isValid();
             std::scoped_lock const lock(deviceMutex);
             if (native == nullptr || native->compiler == nil)
             {
@@ -2550,9 +2650,39 @@ namespace rachis::metal
                 ShaderStage::vertex, vertex.stageInterface->outputs, pixel.stageInterface->inputs);
         }
 
+        [[nodiscard]] Status metalValidateMeshShaderInterfaces(const MetalGraphicsPipelineInputs& inputs)
+        {
+            if (inputs.hasTask)
+            {
+                if (auto taskInterface = metalValidatePipelineShaderInterface(inputs.task.snapshot, *inputs.layout);
+                    !taskInterface)
+                {
+                    return std::unexpected(std::move(taskInterface.error()));
+                }
+            }
+            if (auto meshInterface = metalValidatePipelineShaderInterface(inputs.mesh.snapshot, *inputs.layout);
+                !meshInterface)
+            {
+                return std::unexpected(std::move(meshInterface.error()));
+            }
+            if (inputs.hasPixel)
+            {
+                if (auto pixelInterface = metalValidatePipelineShaderInterface(inputs.pixel.snapshot, *inputs.layout);
+                    !pixelInterface)
+                {
+                    return std::unexpected(std::move(pixelInterface.error()));
+                }
+            }
+            return {};
+        }
+
         [[nodiscard]] Status metalValidateGraphicsShaderInterfaces(const MetalGraphicsPipelineInputs& inputs,
                                                                    const std::vector<std::uint32_t>& locations)
         {
+            if (inputs.usesMesh)
+            {
+                return metalValidateMeshShaderInterfaces(inputs);
+            }
             if (auto vertexInterface = metalValidatePipelineShaderInterface(inputs.vertex.snapshot, *inputs.layout);
                 !vertexInterface)
             {
@@ -2702,11 +2832,19 @@ namespace rachis::metal
             {
                 vertexBufferBaseIndex = std::max(vertexBufferBaseIndex, vertexBindings.pushConstantMetalIndex + 1U);
             }
+            if (vertexBindings.usesDrawIndex)
+            {
+                vertexBufferBaseIndex = std::max(vertexBufferBaseIndex, vertexBindings.drawIndexMetalIndex + 1U);
+            }
             for (const auto& res : vertexBindings.resources)
             {
-                if (res.type == ShaderResourceType::uniformBuffer ||
-                    res.type == ShaderResourceType::readOnlyStorageBuffer ||
-                    res.type == ShaderResourceType::storageBuffer)
+                if (res.argumentBuffer)
+                {
+                    vertexBufferBaseIndex = std::max(vertexBufferBaseIndex, res.metalIndex + 1U);
+                }
+                else if (res.type == ShaderResourceType::uniformBuffer ||
+                         res.type == ShaderResourceType::readOnlyStorageBuffer ||
+                         res.type == ShaderResourceType::storageBuffer)
                 {
                     vertexBufferBaseIndex = std::max(vertexBufferBaseIndex, res.metalIndex + res.count);
                 }
@@ -2738,6 +2876,13 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(depthStencil.error()));
             }
+            if (inputs.usesMesh)
+            {
+                return MetalGraphicsAttachmentLayout{
+                    .colorTargets = std::move(*colorTargets),
+                    .vertexBufferBaseIndex = 0,
+                };
+            }
             auto vertexBufferBaseIndex =
                 metalVertexBufferBaseIndex(*inputs.layout, inputs.vertex.stageBindings, desc.vertexBuffers.size());
             if (!vertexBufferBaseIndex)
@@ -2750,13 +2895,13 @@ namespace rachis::metal
             };
         }
 
-        void metalConfigureColorAttachments(MTL4RenderPipelineDescriptor* pipelineDesc,
+        void metalConfigureColorAttachments(MTL4RenderPipelineColorAttachmentDescriptorArray* attachments,
                                             std::span<const ColorTargetState> colorTargets)
         {
             for (NSUInteger index = 0; index < colorTargets.size(); ++index)
             {
                 const auto& target = colorTargets[index];
-                auto* const attachment = pipelineDesc.colorAttachments[index];
+                auto* const attachment = attachments[index];
                 attachment.pixelFormat = metalPixelFormat(target.format);
                 attachment.blendingState = target.blend.enabled ? MTL4BlendStateEnabled : MTL4BlendStateDisabled;
                 attachment.sourceRGBBlendFactor = metalBlendFactor(target.blend.color.sourceFactor);
@@ -2769,11 +2914,65 @@ namespace rachis::metal
             }
         }
 
-        [[nodiscard]] MTL4RenderPipelineDescriptor* metalMakeRenderPipelineDescriptor(
+        [[nodiscard]] NSUInteger metalWorkgroupThreads(const ShaderInterfaceSnapshot& snapshot) noexcept
+        {
+            if (!snapshot.workgroupSize.has_value())
+            {
+                return 1;
+            }
+            const auto& size = *snapshot.workgroupSize;
+            return static_cast<NSUInteger>(size.x) * size.y * size.z;
+        }
+
+        [[nodiscard]] MTLSize metalWorkgroupMtlSize(const ShaderInterfaceSnapshot& snapshot) noexcept
+        {
+            if (!snapshot.workgroupSize.has_value())
+            {
+                return MTLSizeMake(1, 1, 1);
+            }
+            const auto& size = *snapshot.workgroupSize;
+            return MTLSizeMake(size.x, size.y, size.z);
+        }
+
+        [[nodiscard]] MTL4MeshRenderPipelineDescriptor* metalMakeMeshRenderPipelineDescriptor(
+            const GraphicsPipelineDesc& desc, const MetalGraphicsPipelineInputs& inputs)
+        {
+            MTL4MeshRenderPipelineDescriptor* const pipelineDesc = [MTL4MeshRenderPipelineDescriptor new];
+            if (inputs.hasTask)
+            {
+                pipelineDesc.objectFunctionDescriptor =
+                    metalLibraryFunctionDescriptor(inputs.task.library, inputs.task.entryPoint);
+                pipelineDesc.maxTotalThreadsPerObjectThreadgroup = metalWorkgroupThreads(inputs.task.snapshot);
+            }
+            pipelineDesc.meshFunctionDescriptor =
+                metalLibraryFunctionDescriptor(inputs.mesh.library, inputs.mesh.entryPoint);
+            pipelineDesc.maxTotalThreadsPerMeshThreadgroup = metalWorkgroupThreads(inputs.mesh.snapshot);
+            if (inputs.hasPixel)
+            {
+                pipelineDesc.fragmentFunctionDescriptor =
+                    metalLibraryFunctionDescriptor(inputs.pixel.library, inputs.pixel.entryPoint);
+            }
+            pipelineDesc.rasterSampleCount = desc.sampleCount;
+            pipelineDesc.alphaToCoverageState =
+                desc.alphaToCoverageEnabled ? MTL4AlphaToCoverageStateEnabled : MTL4AlphaToCoverageStateDisabled;
+            pipelineDesc.rasterizationEnabled = desc.rasterizedStream.has_value();
+            if (!desc.label.empty())
+            {
+                pipelineDesc.label = metalNsString(desc.label);
+            }
+            metalConfigureColorAttachments(pipelineDesc.colorAttachments, desc.colorTargets);
+            return pipelineDesc;
+        }
+
+        [[nodiscard]] MTL4PipelineDescriptor* metalMakeRenderPipelineDescriptor(
             const GraphicsPipelineDesc& desc,
             const MetalGraphicsPipelineInputs& inputs,
             std::uint32_t vertexBufferBaseIndex)
         {
+            if (inputs.usesMesh)
+            {
+                return metalMakeMeshRenderPipelineDescriptor(desc, inputs);
+            }
             MTL4RenderPipelineDescriptor* const pipelineDesc = [MTL4RenderPipelineDescriptor new];
             pipelineDesc.vertexFunctionDescriptor =
                 metalLibraryFunctionDescriptor(inputs.vertex.library, inputs.vertex.entryPoint);
@@ -2792,7 +2991,7 @@ namespace rachis::metal
             {
                 pipelineDesc.label = metalNsString(desc.label);
             }
-            metalConfigureColorAttachments(pipelineDesc, desc.colorTargets);
+            metalConfigureColorAttachments(pipelineDesc.colorAttachments, desc.colorTargets);
             return pipelineDesc;
         }
 
@@ -2801,7 +3000,28 @@ namespace rachis::metal
                                                                               std::uint32_t vertexBufferBaseIndex)
         {
             MetalPipelineFingerprintWriter writer;
-            writer.writeShader(inputs.vertex);
+            writer.write(inputs.usesMesh);
+            if (inputs.usesMesh)
+            {
+                writer.write(inputs.hasTask);
+                if (inputs.hasTask)
+                {
+                    writer.writeShader(inputs.task);
+                    const auto task = metalWorkgroupMtlSize(inputs.task.snapshot);
+                    writer.write(static_cast<std::uint64_t>(task.width));
+                    writer.write(static_cast<std::uint64_t>(task.height));
+                    writer.write(static_cast<std::uint64_t>(task.depth));
+                }
+                writer.writeShader(inputs.mesh);
+                const auto mesh = metalWorkgroupMtlSize(inputs.mesh.snapshot);
+                writer.write(static_cast<std::uint64_t>(mesh.width));
+                writer.write(static_cast<std::uint64_t>(mesh.height));
+                writer.write(static_cast<std::uint64_t>(mesh.depth));
+            }
+            else
+            {
+                writer.writeShader(inputs.vertex);
+            }
             writer.write(inputs.hasPixel);
             if (inputs.hasPixel)
             {
@@ -2850,7 +3070,7 @@ namespace rachis::metal
             MetalPipelineCacheRecord& cache,
             const MetalPipelineCacheIdentity& identity,
             const std::vector<std::byte>& fingerprint,
-            MTL4RenderPipelineDescriptor* pipelineDesc)
+            MTL4PipelineDescriptor* pipelineDesc)
         {
             std::scoped_lock const cacheLock(cache.mutex);
             const auto found = cache.live.find(identity);
@@ -2894,7 +3114,7 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Result<id<MTLRenderPipelineState>> metalCompileGraphicsPipeline(
-            MTL4RenderPipelineDescriptor* pipelineDesc,
+            MTL4PipelineDescriptor* pipelineDesc,
             const std::shared_ptr<MetalPipelineCacheRecord>& cache,
             const MetalPipelineCacheIdentity& identity,
             const std::vector<std::byte>& fingerprint,
@@ -2999,12 +3219,30 @@ namespace rachis::metal
             record->setRequired = metalRequiredBindingSets(*record->layout);
             record->graphics = pso;
             record->depthStencil = depthStencil;
-            record->vertexStageBindings = inputs.vertex.stageBindings;
+            record->mesh = inputs.usesMesh;
+            if (inputs.usesMesh)
+            {
+                record->hasObjectShader = inputs.hasTask;
+                if (inputs.hasTask)
+                {
+                    record->objectStageBindings = inputs.task.stageBindings;
+                    record->objectThreadgroupSize = metalWorkgroupMtlSize(inputs.task.snapshot);
+                }
+                record->meshStageBindings = inputs.mesh.stageBindings;
+                record->meshThreadgroupSize = metalWorkgroupMtlSize(inputs.mesh.snapshot);
+            }
+            else
+            {
+                record->vertexStageBindings = inputs.vertex.stageBindings;
+            }
             record->hasPixelShader = inputs.hasPixel;
             if (inputs.hasPixel)
             {
                 record->pixelStageBindings = inputs.pixel.stageBindings;
             }
+            record->readsDrawIndex = record->vertexStageBindings.usesDrawIndex ||
+                                     record->objectStageBindings.usesDrawIndex ||
+                                     record->meshStageBindings.usesDrawIndex;
             record->pushConstantBytes = record->layout->pushConstantBytes;
             record->reservePushConstantBuffer = record->layout->reservePushConstantBuffer;
             record->graphicsState = metalMakeGraphicsPipelineState(
@@ -3054,7 +3292,7 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(depthStencil.error()));
             }
-            MTL4RenderPipelineDescriptor* const pipelineDesc =
+            MTL4PipelineDescriptor* const pipelineDesc =
                 metalMakeRenderPipelineDescriptor(desc, *inputs, attachments->vertexBufferBaseIndex);
             const MetalPipelineCacheIdentity identity{.key = desc.cacheKey, .kind = MetalPipelineCacheKind::graphics};
             const auto& cache = inputs->cache;
@@ -3081,6 +3319,16 @@ namespace rachis::metal
                 pso = *compiled;
             }
             auto record = metalMakeGraphicsPipelineRecord(*inputs, pso, *depthStencil, std::move(*attachments), desc);
+            if (metalMeshRecordsNeedSeparator(*record))
+            {
+                auto separator = metalIndirectClampPipelines(mutex_, native_);
+                if (!separator)
+                {
+                    return std::unexpected(std::move(separator.error()));
+                }
+                record->meshRecordSeparator = separator->render;
+                record->meshRecordSeparatorHeader = separator->idleHeader;
+            }
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr)
             {

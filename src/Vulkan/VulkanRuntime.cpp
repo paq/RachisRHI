@@ -487,6 +487,11 @@ namespace rachis::vulkan
                 return claimed_[family]++;
             }
 
+            [[nodiscard]] bool supports(std::uint32_t family, VkQueueFlags flags) const noexcept
+            {
+                return family < families_.size() && (families_[family].queueFlags & flags) == flags;
+            }
+
         private:
             std::span<const VkQueueFamilyProperties> families_;
             std::vector<std::uint32_t> claimed_;
@@ -494,7 +499,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] std::uint32_t computeQueueFamily(const QueueFamilyClaims& claims, std::uint32_t graphics) noexcept
         {
-            if (claims.hasUnclaimedQueue(graphics))
+            if (claims.supports(graphics, VK_QUEUE_COMPUTE_BIT) && claims.hasUnclaimedQueue(graphics))
             {
                 return graphics;
             }
@@ -554,8 +559,10 @@ namespace rachis::vulkan
     {
         QueueFamilyClaims claims(families);
         VulkanQueueFamilies selected{};
-        selected.graphics = claims.firstUnclaimed(
-            [](const VkQueueFamilyProperties& family) { return (family.queueFlags & VK_QUEUE_GRAPHICS_BIT) != 0; });
+        selected.graphics = claims.firstUnclaimed([](const VkQueueFamilyProperties& family) {
+            return (family.queueFlags & (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT)) ==
+                   (VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT);
+        });
         if (selected.graphics == VK_QUEUE_FAMILY_IGNORED)
         {
             return selected;
@@ -1263,11 +1270,42 @@ namespace rachis::vulkan
                                              std::string_view(driver.driverName).contains("Dozen");
         }
 
+        void recordUpdateAfterBindLimits(VulkanPhysicalDeviceRecord& record,
+                                         const VkPhysicalDeviceVulkan12Properties& properties) noexcept
+        {
+            record.maxPerStageDescriptorUpdateAfterBindSamplers =
+                properties.maxPerStageDescriptorUpdateAfterBindSamplers;
+            record.maxPerStageDescriptorUpdateAfterBindUniformBuffers =
+                properties.maxPerStageDescriptorUpdateAfterBindUniformBuffers;
+            record.maxPerStageDescriptorUpdateAfterBindStorageBuffers =
+                properties.maxPerStageDescriptorUpdateAfterBindStorageBuffers;
+            record.maxPerStageDescriptorUpdateAfterBindSampledImages =
+                properties.maxPerStageDescriptorUpdateAfterBindSampledImages;
+            record.maxPerStageDescriptorUpdateAfterBindStorageImages =
+                properties.maxPerStageDescriptorUpdateAfterBindStorageImages;
+            record.maxPerStageUpdateAfterBindResources = properties.maxPerStageUpdateAfterBindResources;
+            record.maxDescriptorSetUpdateAfterBindSamplers = properties.maxDescriptorSetUpdateAfterBindSamplers;
+            record.maxDescriptorSetUpdateAfterBindUniformBuffers =
+                properties.maxDescriptorSetUpdateAfterBindUniformBuffers;
+            record.maxDescriptorSetUpdateAfterBindUniformBuffersDynamic =
+                properties.maxDescriptorSetUpdateAfterBindUniformBuffersDynamic;
+            record.maxDescriptorSetUpdateAfterBindStorageBuffers =
+                properties.maxDescriptorSetUpdateAfterBindStorageBuffers;
+            record.maxDescriptorSetUpdateAfterBindStorageBuffersDynamic =
+                properties.maxDescriptorSetUpdateAfterBindStorageBuffersDynamic;
+            record.maxDescriptorSetUpdateAfterBindSampledImages =
+                properties.maxDescriptorSetUpdateAfterBindSampledImages;
+            record.maxDescriptorSetUpdateAfterBindStorageImages =
+                properties.maxDescriptorSetUpdateAfterBindStorageImages;
+        }
+
         void recordCoreFeatures(VulkanPhysicalDeviceRecord& record, const PhysicalDeviceFeatureChain& features) noexcept
         {
             record.report.dynamicRendering = features.v13.dynamicRendering == VK_TRUE;
             record.report.synchronization2 = features.v13.synchronization2 == VK_TRUE;
             record.maintenance4 = features.v13.maintenance4 == VK_TRUE;
+            record.subgroupSizeControl =
+                features.v13.subgroupSizeControl == VK_TRUE && features.v13.computeFullSubgroups == VK_TRUE;
             record.report.timelineSemaphore = features.v12.timelineSemaphore == VK_TRUE;
             record.report.independentBlend = features.base.independentBlend == VK_TRUE;
             record.report.samplerAnisotropy = features.base.samplerAnisotropy == VK_TRUE;
@@ -1278,6 +1316,14 @@ namespace rachis::vulkan
             record.descriptorBindingPartiallyBound = features.v12.descriptorBindingPartiallyBound == VK_TRUE;
             record.descriptorBindingVariableDescriptorCount =
                 features.v12.descriptorBindingVariableDescriptorCount == VK_TRUE;
+            record.descriptorBindingUpdateUnusedWhilePending =
+                features.v12.descriptorBindingUpdateUnusedWhilePending == VK_TRUE;
+            record.descriptorBindingSampledImageUpdateAfterBind =
+                features.v12.descriptorBindingSampledImageUpdateAfterBind == VK_TRUE;
+            record.descriptorBindingStorageImageUpdateAfterBind =
+                features.v12.descriptorBindingStorageImageUpdateAfterBind == VK_TRUE;
+            record.descriptorBindingStorageBufferUpdateAfterBind =
+                features.v12.descriptorBindingStorageBufferUpdateAfterBind == VK_TRUE;
             record.shaderStorageBufferArrayNonUniformIndexing =
                 features.v12.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE;
             record.shaderSampledImageArrayNonUniformIndexing =
@@ -1288,6 +1334,7 @@ namespace rachis::vulkan
             record.shaderInt16 = features.base.shaderInt16 == VK_TRUE;
             record.shaderInt64 = features.base.shaderInt64 == VK_TRUE;
             record.shaderSharedInt64Atomics = features.v12.shaderSharedInt64Atomics == VK_TRUE;
+            record.shaderBufferInt64Atomics = features.v12.shaderBufferInt64Atomics == VK_TRUE;
             record.geometryShaders = features.base.geometryShader == VK_TRUE;
             record.tessellationShaders = features.base.tessellationShader == VK_TRUE;
             record.tessellationMaxPatchControlPoints =
@@ -1360,6 +1407,17 @@ namespace rachis::vulkan
                     device.physical,
                     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MEMORY_PRIORITY_FEATURES_EXT);
                 record.memoryPriority = priority.memoryPriority == VK_TRUE;
+            }
+#endif
+            record.conditionalRendering = false;
+#ifdef VK_EXT_conditional_rendering
+            if (hasExtension(device.extensions, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME))
+            {
+                const auto conditional = queryExtensionFeatures<VkPhysicalDeviceConditionalRenderingFeaturesEXT>(
+                    device.instanceTable,
+                    device.physical,
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT);
+                record.conditionalRendering = conditional.conditionalRendering == VK_TRUE;
             }
 #endif
             record.fragmentShaderPixelInterlock = false;
@@ -1581,6 +1639,10 @@ namespace rachis::vulkan
                     : properties.minAccelerationStructureScratchOffsetAlignment;
             record.maxPerStageDescriptorAccelerationStructures = properties.maxPerStageDescriptorAccelerationStructures;
             record.maxDescriptorSetAccelerationStructures = properties.maxDescriptorSetAccelerationStructures;
+            record.maxPerStageDescriptorUpdateAfterBindAccelerationStructures =
+                properties.maxPerStageDescriptorUpdateAfterBindAccelerationStructures;
+            record.maxDescriptorSetUpdateAfterBindAccelerationStructures =
+                properties.maxDescriptorSetUpdateAfterBindAccelerationStructures;
             record.rayTracingLimits.maxGeometriesPerBottomLevel = static_cast<std::uint32_t>(
                 std::min<std::uint64_t>(properties.maxGeometryCount, std::numeric_limits<std::uint32_t>::max()));
             record.rayTracingLimits.maxInstancesPerTopLevel = static_cast<std::uint32_t>(
@@ -1663,12 +1725,13 @@ namespace rachis::vulkan
                 properties.v13.minSubgroupSize != 0 ? properties.v13.minSubgroupSize : properties.v11.subgroupSize;
             const auto maxSubgroup =
                 properties.v13.maxSubgroupSize != 0 ? properties.v13.maxSubgroupSize : properties.v11.subgroupSize;
-            record.subgroupOperations =
-                computeSubgroups && portableSubgroupOps && minSubgroup > 0 && maxSubgroup >= minSubgroup;
-            if (record.subgroupOperations)
+            const bool validSizes = minSubgroup > 0 && maxSubgroup >= minSubgroup;
+            record.subgroupOperations = computeSubgroups && portableSubgroupOps && validSizes;
+            if (validSizes)
             {
                 record.subgroupMinSize = minSubgroup;
                 record.subgroupMaxSize = maxSubgroup;
+                record.requiredSubgroupSizeStages = properties.v13.requiredSubgroupSizeStages;
             }
         }
 
@@ -1994,6 +2057,7 @@ namespace rachis::vulkan
             record.stencilResolveModes = properties.v12.supportedStencilResolveModes;
             record.independentResolveNone = properties.v12.independentResolveNone == VK_TRUE;
             record.independentResolve = properties.v12.independentResolve == VK_TRUE;
+            recordUpdateAfterBindLimits(record, properties.v12);
             recordCoreFeatures(record, features);
             record.maxMultiviewViewCount = record.multiview ? properties.v11.maxMultiviewViewCount : 0;
             recordOptionalExtensionSupport(record, device, features);
@@ -2158,8 +2222,8 @@ namespace rachis::vulkan
             {
                 return std::unexpected(
                     selectionError(VulkanSelectionFailure::requiredFeatureMissing,
-                                   "Vulkan adapter has no graphics queue family. Selection did not fall back "
-                                   "to D3D12."));
+                                   "Vulkan adapter has no queue family that supports both graphics and compute. "
+                                   "Selection did not fall back to D3D12."));
             }
             return {};
         }
@@ -2314,6 +2378,9 @@ namespace rachis::vulkan
 #ifdef VK_EXT_mesh_shader
             appendIf(names, record.meshShaders, VK_EXT_MESH_SHADER_EXTENSION_NAME);
 #endif
+#ifdef VK_EXT_conditional_rendering
+            appendIf(names, record.conditionalRendering, VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME);
+#endif
 #ifdef VK_KHR_fragment_shading_rate
             appendIf(names, record.variableRateShading, VK_KHR_FRAGMENT_SHADING_RATE_EXTENSION_NAME);
 #endif
@@ -2375,6 +2442,9 @@ namespace rachis::vulkan
 #endif
 #ifdef VK_EXT_mesh_shader
             VkPhysicalDeviceMeshShaderFeaturesEXT meshShader{};
+#endif
+#ifdef VK_EXT_conditional_rendering
+            VkPhysicalDeviceConditionalRenderingFeaturesEXT conditionalRendering{};
 #endif
 #ifdef VK_KHR_fragment_shading_rate
             VkPhysicalDeviceFragmentShadingRateFeaturesKHR shadingRate{};
@@ -2471,6 +2541,15 @@ namespace rachis::vulkan
                 chain.meshShader.meshShaderQueries = record.meshShaderQueries ? VK_TRUE : VK_FALSE;
                 prependToChain(
                     chain.features2, chain.meshShader, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MESH_SHADER_FEATURES_EXT);
+            }
+#endif
+#ifdef VK_EXT_conditional_rendering
+            if (record.conditionalRendering)
+            {
+                chain.conditionalRendering.conditionalRendering = VK_TRUE;
+                prependToChain(chain.features2,
+                               chain.conditionalRendering,
+                               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT);
             }
 #endif
 #ifdef VK_KHR_fragment_shading_rate
@@ -2629,6 +2708,8 @@ namespace rachis::vulkan
             chain.v13.synchronization2 = VK_TRUE;
             chain.v13.dynamicRendering = VK_TRUE;
             chain.v13.maintenance4 = available.v13.maintenance4 == VK_TRUE ? VK_TRUE : VK_FALSE;
+            chain.v13.subgroupSizeControl = record.subgroupSizeControl ? VK_TRUE : VK_FALSE;
+            chain.v13.computeFullSubgroups = record.subgroupSizeControl ? VK_TRUE : VK_FALSE;
             prependToChain(chain.features2, chain.v13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
 #ifdef VK_KHR_maintenance5
             if (record.maintenance5)
@@ -2644,6 +2725,14 @@ namespace rachis::vulkan
             chain.v12.runtimeDescriptorArray = available.v12.runtimeDescriptorArray;
             chain.v12.descriptorBindingPartiallyBound = available.v12.descriptorBindingPartiallyBound;
             chain.v12.descriptorBindingVariableDescriptorCount = available.v12.descriptorBindingVariableDescriptorCount;
+            chain.v12.descriptorBindingUpdateUnusedWhilePending =
+                available.v12.descriptorBindingUpdateUnusedWhilePending;
+            chain.v12.descriptorBindingSampledImageUpdateAfterBind =
+                available.v12.descriptorBindingSampledImageUpdateAfterBind;
+            chain.v12.descriptorBindingStorageImageUpdateAfterBind =
+                available.v12.descriptorBindingStorageImageUpdateAfterBind;
+            chain.v12.descriptorBindingStorageBufferUpdateAfterBind =
+                available.v12.descriptorBindingStorageBufferUpdateAfterBind;
             chain.v12.shaderUniformBufferArrayNonUniformIndexing =
                 available.v12.shaderUniformBufferArrayNonUniformIndexing;
             chain.v12.shaderSampledImageArrayNonUniformIndexing =
@@ -2655,6 +2744,7 @@ namespace rachis::vulkan
             chain.v12.descriptorIndexing = available.v12.descriptorIndexing;
             chain.v12.shaderFloat16 = available.v12.shaderFloat16;
             chain.v12.shaderSharedInt64Atomics = available.v12.shaderSharedInt64Atomics;
+            chain.v12.shaderBufferInt64Atomics = available.v12.shaderBufferInt64Atomics;
             chain.v12.shaderOutputLayer = available.v12.shaderOutputLayer;
             chain.v12.shaderOutputViewportIndex = available.v12.shaderOutputViewportIndex;
             chain.v12.samplerFilterMinmax = available.v12.samplerFilterMinmax;
@@ -2691,6 +2781,11 @@ namespace rachis::vulkan
                 .storagePushConstant16 = chain.v11.storagePushConstant16 == VK_TRUE,
                 .storageInputOutput16 = chain.v11.storageInputOutput16 == VK_TRUE,
                 .shaderDrawParameters = chain.v11.shaderDrawParameters == VK_TRUE,
+                .runtimeDescriptorArray = chain.v12.runtimeDescriptorArray == VK_TRUE,
+                .uniformBufferArrayNonUniformIndexing = chain.v12.shaderUniformBufferArrayNonUniformIndexing == VK_TRUE,
+                .sampledImageArrayNonUniformIndexing = chain.v12.shaderSampledImageArrayNonUniformIndexing == VK_TRUE,
+                .storageBufferArrayNonUniformIndexing = chain.v12.shaderStorageBufferArrayNonUniformIndexing == VK_TRUE,
+                .storageImageArrayNonUniformIndexing = chain.v12.shaderStorageImageArrayNonUniformIndexing == VK_TRUE,
             };
         }
 
@@ -2863,6 +2958,9 @@ namespace rachis::vulkan
             capabilities.limits.maxVertexAttributes = std::min(limits.maxVertexInputAttributes, maxVertexAttributes);
             capabilities.limits.maxBindingSets = std::min(limits.maxBoundDescriptorSets, maxBindingSets);
             capabilities.limits.maxPushConstantBytes = std::min(limits.maxPushConstantsSize, maxPushConstantBytes);
+            capabilities.limits.maxDrawIndirectCount = limits.maxDrawIndirectCount != 0
+                                                           ? limits.maxDrawIndirectCount
+                                                           : (record.multiDrawIndirect ? 65535U : 1U);
             if (record.shaderClipDistance)
             {
                 capabilities.limits.maxClipDistances = limits.maxClipDistances;
@@ -2960,6 +3058,11 @@ namespace rachis::vulkan
                 descriptorIndexingContract && record.descriptorBindingPartiallyBound;
             capabilities.variableDescriptorCountBindingArrays =
                 descriptorIndexingContract && record.descriptorBindingVariableDescriptorCount;
+            capabilities.updateAfterBindBindingArrays = record.descriptorBindingPartiallyBound &&
+                                                        record.descriptorBindingUpdateUnusedWhilePending &&
+                                                        record.descriptorBindingSampledImageUpdateAfterBind &&
+                                                        record.descriptorBindingStorageImageUpdateAfterBind &&
+                                                        record.descriptorBindingStorageBufferUpdateAfterBind;
             if (capabilities.variableDescriptorCountBindingArrays)
             {
                 const auto& limits = record.properties.limits;
@@ -2994,12 +3097,16 @@ namespace rachis::vulkan
             capabilities.shaderInt64 = record.shaderInt64;
             capabilities.shaderInt64AtomicGroupShared = record.shaderInt64 && record.shaderSharedInt64Atomics;
             capabilities.shaderInt64AtomicTypedResource = record.shaderInt64 && record.shaderImageInt64Atomics;
+            capabilities.shaderInt64AtomicStorageBuffer = record.shaderInt64 && record.shaderBufferInt64Atomics;
             capabilities.subgroupOperations = record.subgroupOperations;
-            if (capabilities.subgroupOperations)
+            const bool requiredComputeSize = record.subgroupSizeControl && record.subgroupMinSize > 0 &&
+                                             (record.requiredSubgroupSizeStages & VK_SHADER_STAGE_COMPUTE_BIT) != 0;
+            if (capabilities.subgroupOperations || requiredComputeSize)
             {
                 capabilities.subgroup = {
                     .minSize = record.subgroupMinSize,
                     .maxSize = record.subgroupMaxSize,
+                    .requiredSizeStages = requiredComputeSize ? ShaderStage::compute : ShaderStage::none,
                 };
             }
             capabilities.geometryShaders = record.geometryShaders;
@@ -3113,9 +3220,13 @@ namespace rachis::vulkan
         capabilities.pipelineCaches = true;
         capabilities.mipmapGeneration = true;
         capabilities.indirectDispatch = true;
+        capabilities.multiDispatchIndirect = true;
+        capabilities.dispatchIndirectCount = record.bufferDeviceAddress && record.shaderInt64;
         capabilities.indirectDraws = true;
         capabilities.multiDrawIndirect = record.multiDrawIndirect;
         capabilities.drawIndirectCount = record.drawIndirectCount;
+        capabilities.shaderDrawIndex = record.shaderDrawParameters;
+        capabilities.conditionalExecution = record.conditionalRendering;
         publishBindingArrayCapabilities(capabilities, record);
         publishShaderCapabilities(capabilities, record);
 

@@ -1,7 +1,10 @@
 #include "D3D12/D3D12Binding.h"
 
 #include "Common/HandleTable.h"
+#include "Common/VectorReserve.h"
 #include "D3D12/D3D12RuntimePolicies.h"
+#include "D3D12/D3D12TestHooks.h"
+#include "Internal/PortableValidation.h"
 
 #include <wrl/client.h>
 
@@ -15,7 +18,9 @@
 #include <mutex>
 #include <optional>
 #include <ranges>
+#include <shared_mutex>
 #include <string>
+#include <unordered_map>
 #include <utility>
 #include <variant>
 #include <vector>
@@ -42,6 +47,7 @@ namespace rachis::d3d12
             std::uint32_t samplerDescriptorCount = 0;
             std::uint32_t dynamicBufferCount = 0;
             std::optional<std::uint32_t> variableBinding;
+            bool updateAfterBind = false;
             std::string label;
         };
 
@@ -100,6 +106,15 @@ namespace rachis::d3d12
             std::vector<std::shared_ptr<void>> samplerOwners;
         };
 
+        struct InPlaceDescriptorRetention final
+        {
+            std::shared_ptr<InPlaceDescriptorPublication> publication =
+                std::make_shared<InPlaceDescriptorPublication>();
+            std::uint64_t writeGeneration = 0;
+        };
+
+        using DescriptorResidencies = std::vector<std::shared_ptr<ResidencyRecord>>;
+
         struct BindingSetRecord final
         {
             std::shared_ptr<BindingLayoutRecord> layout;
@@ -107,17 +122,20 @@ namespace rachis::d3d12
             std::shared_ptr<BindingPoolVersionLease> poolVersion;
             BindingDescriptorCounts descriptorCounts{};
             std::shared_ptr<GpuDescriptorLease> resources;
+            std::shared_ptr<InPlaceDescriptorRetention> inPlace;
             std::shared_ptr<SharedSamplerTable> samplers;
 
             std::vector<std::shared_ptr<CpuDescriptorLease>> resourceStagingDescriptors;
             std::vector<std::shared_ptr<CpuDescriptorLease>> samplerStagingDescriptors;
             std::vector<ResourceDescriptorSource> resourceSources;
             std::vector<SamplerDescriptorSourceVariant> samplerSources;
-            std::vector<std::shared_ptr<ResidencyRecord>> residencies;
+            std::shared_ptr<const DescriptorResidencies> residencies;
+            std::vector<std::uint64_t> sourceEpochs;
             std::array<std::uint32_t, maxDynamicBufferOffsetsPerBindingSet> dynamicResourceIndices{};
             std::uint32_t dynamicResourceCount = 0;
             std::uint32_t variableDescriptorCount = 0;
             bool hasSpecialResourceCaptures = false;
+            bool hasSamplerFeedback = false;
             std::string label;
         };
 
@@ -225,7 +243,8 @@ namespace rachis::d3d12
             const auto allowedVisibility = static_cast<std::uint16_t>(ShaderStage::all);
             const auto flags = static_cast<std::uint8_t>(entry.flags);
             const auto allowedFlags = static_cast<std::uint8_t>(BindingFlag::partiallyBound) |
-                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount);
+                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount) |
+                                      static_cast<std::uint8_t>(BindingFlag::updateAfterBind);
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
             const bool registerRangeOverflows =
@@ -299,6 +318,32 @@ namespace rachis::d3d12
                     ErrorCode::invalidArgument,
                     0,
                     "Dynamic buffer bindings cannot be partially bound or variable length.",
+                });
+            }
+            if (hasAny(entry.flags, BindingFlag::updateAfterBind) && !detail::allowsUpdateAfterBind(entry.type))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Update-after-bind applies only to sampled-texture, storage-texture, and storage-buffer bindings.",
+                });
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status validateUpdateAfterBindLayout(const BindingLayoutDesc& desc)
+        {
+            const bool updateAfterBind = std::ranges::any_of(desc.entries, [](const BindingLayoutEntry& entry) {
+                return hasAny(entry.flags, BindingFlag::updateAfterBind);
+            });
+            const bool dynamicBuffers = std::ranges::any_of(
+                desc.entries, [](const BindingLayoutEntry& entry) { return isDynamicBuffer(entry.type); });
+            if (updateAfterBind && dynamicBuffers)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A binding layout with an update-after-bind entry cannot contain dynamic buffer bindings.",
                 });
             }
             return {};
@@ -511,6 +556,14 @@ namespace rachis::d3d12
                     .rangeType = rangeType(entry.type),
                 });
             }
+            auto validUpdateAfterBind = validateUpdateAfterBindLayout(desc);
+            if (!validUpdateAfterBind)
+            {
+                return std::unexpected(std::move(validUpdateAfterBind.error()));
+            }
+            record->updateAfterBind = std::ranges::any_of(desc.entries, [](const BindingLayoutEntry& entry) {
+                return hasAny(entry.flags, BindingFlag::updateAfterBind);
+            });
 
             std::ranges::sort(record->entries, {}, [](const auto& entry) { return entry.entry.binding; });
             auto variableBinding = findVariableBinding(record->entries);
@@ -1027,45 +1080,45 @@ namespace rachis::d3d12
             SamplerManager& samplers;
         };
 
+        template<typename Source>
+        [[nodiscard]] Result<ResourceDescriptorSource> asResourceDescriptorSource(Result<Source>&& source)
+        {
+            if (!source)
+            {
+                return std::unexpected(std::move(source.error()));
+            }
+            return ResourceDescriptorSource{std::move(*source)};
+        }
+
+        [[nodiscard]] Result<ResourceDescriptorSource> resolveResourceDescriptorSource(
+            const BindingSourceManagers& managers, BindingType type, const BindingResource& resource)
+        {
+            if (isBuffer(type))
+            {
+                return asResourceDescriptorSource(resolveBufferDescriptorSource(managers.resources, type, resource));
+            }
+            if (type == BindingType::sampledTexture || type == BindingType::storageTexture)
+            {
+                return asResourceDescriptorSource(resolveTextureDescriptorSource(managers.views, type, resource));
+            }
+            if (type == BindingType::accelerationStructure)
+            {
+                return asResourceDescriptorSource(
+                    resolveAccelerationStructureDescriptorSource(managers.resources, resource));
+            }
+            return asResourceDescriptorSource(
+                resolveSamplerFeedbackDescriptorSource(managers.resources, type, resource));
+        }
+
         [[nodiscard]] Status storeDescriptorSource(const BindingSourceManagers& managers,
                                                    BindingType type,
                                                    const BindingResource& resource,
                                                    std::uint32_t descriptorOffset,
                                                    BindingSetRecord& record)
         {
-            if (isBuffer(type))
+            if (type != BindingType::sampler)
             {
-                auto source = resolveBufferDescriptorSource(managers.resources, type, resource);
-                if (!source)
-                {
-                    return std::unexpected(std::move(source.error()));
-                }
-                record.resourceSources[descriptorOffset] = std::move(*source);
-                return {};
-            }
-            if (type == BindingType::sampledTexture || type == BindingType::storageTexture)
-            {
-                auto source = resolveTextureDescriptorSource(managers.views, type, resource);
-                if (!source)
-                {
-                    return std::unexpected(std::move(source.error()));
-                }
-                record.resourceSources[descriptorOffset] = std::move(*source);
-                return {};
-            }
-            if (type == BindingType::accelerationStructure)
-            {
-                auto source = resolveAccelerationStructureDescriptorSource(managers.resources, resource);
-                if (!source)
-                {
-                    return std::unexpected(std::move(source.error()));
-                }
-                record.resourceSources[descriptorOffset] = std::move(*source);
-                return {};
-            }
-            if (isSamplerFeedback(type))
-            {
-                auto source = resolveSamplerFeedbackDescriptorSource(managers.resources, type, resource);
+                auto source = resolveResourceDescriptorSource(managers, type, resource);
                 if (!source)
                 {
                     return std::unexpected(std::move(source.error()));
@@ -1319,20 +1372,30 @@ namespace rachis::d3d12
             });
         }
 
-        void retainDescriptorResidencies(const ResourceDescriptorSource& source,
-                                         std::vector<std::shared_ptr<ResidencyRecord>>& residencies)
+        [[nodiscard]] const std::shared_ptr<ResidencyRecord>* descriptorResidency(
+            const ResourceDescriptorSource& source) noexcept
         {
             if (const auto* buffer = std::get_if<BufferDescriptorSource>(&source))
             {
-                residencies.push_back(buffer->source.residency);
+                return &buffer->source.residency;
             }
-            else if (const auto* texture = std::get_if<TextureDescriptorSource>(&source))
+            if (const auto* texture = std::get_if<TextureDescriptorSource>(&source))
             {
-                residencies.push_back(texture->source.texture.residency);
+                return &texture->source.texture.residency;
             }
-            else if (const auto* feedback = std::get_if<SamplerFeedbackDescriptorSource>(&source))
+            if (const auto* feedback = std::get_if<SamplerFeedbackDescriptorSource>(&source))
             {
-                residencies.push_back(feedback->source.targetedResidency);
+                return &feedback->source.targetedResidency;
+            }
+            return nullptr;
+        }
+
+        void retainDescriptorResidencies(const ResourceDescriptorSource& source,
+                                         std::vector<std::shared_ptr<ResidencyRecord>>& residencies)
+        {
+            if (const auto* residency = descriptorResidency(source))
+            {
+                residencies.push_back(*residency);
             }
         }
 
@@ -1365,10 +1428,10 @@ namespace rachis::d3d12
             return {};
         }
 
-        [[nodiscard]] std::vector<std::shared_ptr<ResidencyRecord>> collectUniqueDescriptorResidencies(
+        [[nodiscard]] DescriptorResidencies collectUniqueDescriptorResidencies(
             const std::vector<ResourceDescriptorSource>& sources)
         {
-            std::vector<std::shared_ptr<ResidencyRecord>> residencies;
+            DescriptorResidencies residencies;
             residencies.reserve(sources.size());
             for (const auto& source : sources)
             {
@@ -1376,6 +1439,68 @@ namespace rachis::d3d12
             }
             deduplicateSharedPointers(residencies);
             return residencies;
+        }
+
+        [[nodiscard]] ResidencyRecord* manualResidency(const ResourceDescriptorSource& source) noexcept
+        {
+            const auto* residency = descriptorResidency(source);
+            return residency != nullptr ? residency->get() : nullptr;
+        }
+
+        void addInPlaceResidencyUse(InPlaceResidencyUses& uses, const ResourceDescriptorSource& source)
+        {
+            const auto* residency = descriptorResidency(source);
+            if (residency != nullptr && *residency != nullptr)
+            {
+                auto& use = uses[residency->get()];
+                use.record = *residency;
+                ++use.count;
+            }
+        }
+
+        struct DescriptorResidencyPartition final
+        {
+            DescriptorResidencies fixed;
+            InPlaceResidencyUses inPlace;
+        };
+
+        [[nodiscard]] DescriptorResidencyPartition partitionDescriptorResidencies(const BindingSetRecord& record)
+        {
+            DescriptorResidencyPartition partition;
+            if (record.inPlace == nullptr)
+            {
+                partition.fixed = collectUniqueDescriptorResidencies(record.resourceSources);
+                return partition;
+            }
+            std::vector<std::uint8_t> inPlace(record.resourceSources.size(), 0);
+            for (const auto& entry : record.layout->entries)
+            {
+                if (entry.entry.type == BindingType::sampler ||
+                    !hasAny(entry.entry.flags, BindingFlag::updateAfterBind))
+                {
+                    continue;
+                }
+                const bool variable = hasAny(entry.entry.flags, BindingFlag::variableDescriptorCount);
+                const auto count = variable ? (std::max)(record.variableDescriptorCount, 1U) : entry.entry.count;
+                for (std::uint32_t element = 0; element < count; ++element)
+                {
+                    inPlace[entry.descriptorOffset + element] = 1;
+                }
+            }
+            partition.fixed.reserve(record.resourceSources.size());
+            for (std::size_t index = 0; index < record.resourceSources.size(); ++index)
+            {
+                if (inPlace[index] != 0)
+                {
+                    addInPlaceResidencyUse(partition.inPlace, record.resourceSources[index]);
+                }
+                else
+                {
+                    retainDescriptorResidencies(record.resourceSources[index], partition.fixed);
+                }
+            }
+            deduplicateSharedPointers(partition.fixed);
+            return partition;
         }
 
         struct StagedDescriptorHandles final
@@ -1396,6 +1521,7 @@ namespace rachis::d3d12
             std::optional<StagedDescriptorHandles> resources;
             std::optional<StagedDescriptorHandles> samplers;
             SamplerTableIdentity samplerIdentity;
+            InPlaceResidencyUses inPlaceResidencies;
         };
 
         [[nodiscard]] bool reusesPublishedDescriptorTable(const std::vector<std::uint8_t>& prepared,
@@ -1438,9 +1564,9 @@ namespace rachis::d3d12
             BindingSetRecord& record,
             const DescriptorPreparationMask* preparation)
         {
-            if (preparation != nullptr && reusesPublishedDescriptorTable(preparation->resources,
-                                                                         record.resources.get(),
-                                                                         record.resourceSources.size()))
+            if (preparation != nullptr && record.inPlace == nullptr &&
+                reusesPublishedDescriptorTable(
+                    preparation->resources, record.resources.get(), record.resourceSources.size()))
             {
                 return std::optional<StagedDescriptorHandles>{};
             }
@@ -1764,7 +1890,27 @@ namespace rachis::d3d12
                 return std::unexpected(std::move(stagingTablesReady.error()));
             }
 
-            auto residencies = collectUniqueDescriptorResidencies(record.resourceSources);
+            std::shared_ptr<const DescriptorResidencies> residencies;
+            InPlaceResidencyUses inPlaceResidencies;
+            std::vector<std::uint64_t> sourceEpochs;
+            try
+            {
+                auto partition = partitionDescriptorResidencies(record);
+                residencies = std::make_shared<const DescriptorResidencies>(std::move(partition.fixed));
+                inPlaceResidencies = std::move(partition.inPlace);
+                if (record.inPlace != nullptr)
+                {
+                    sourceEpochs.resize(record.resourceSources.size(), 0);
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "Failed to collect the residency of binding set descriptors.",
+                });
+            }
             auto resourceHandles = stageResourceDescriptorHandles(device, resourceStagingHeap, record, preparation);
             if (!resourceHandles)
             {
@@ -1779,6 +1925,7 @@ namespace rachis::d3d12
             StagedBindingSetDescriptors staged{
                 .resources = std::move(*resourceHandles),
                 .samplers = std::move(*samplerHandles),
+                .inPlaceResidencies = std::move(inPlaceResidencies),
             };
             if (staged.samplers.has_value())
             {
@@ -1787,7 +1934,12 @@ namespace rachis::d3d12
             indexDynamicBufferSources(record);
             record.hasSpecialResourceCaptures =
                 std::ranges::any_of(record.resourceSources, needsSpecialResourceCapture);
+            record.hasSamplerFeedback =
+                std::ranges::any_of(record.resourceSources, [](const ResourceDescriptorSource& source) {
+                    return std::holds_alternative<SamplerFeedbackDescriptorSource>(source);
+                });
             record.residencies = std::move(residencies);
+            record.sourceEpochs = std::move(sourceEpochs);
             return staged;
         }
 
@@ -2160,6 +2312,361 @@ namespace rachis::d3d12
             return {};
         }
 
+        [[nodiscard]] bool writesOnlyUpdateAfterBindEntries(const BindingLayoutRecord& layout,
+                                                            std::span<const BindingWrite> writes) noexcept
+        {
+            return std::ranges::all_of(writes, [&](const BindingWrite& write) {
+                const auto* entry = findEntry(layout, write.binding);
+                return entry != nullptr && hasAny(entry->entry.flags, BindingFlag::updateAfterBind);
+            });
+        }
+
+        [[nodiscard]] Error specialResourceInPlaceWriteError()
+        {
+            return Error{
+                ErrorCode::unsupported,
+                0,
+                "On Direct3D 12, updateBindingSet cannot write a sparse resource or a swapchain texture to an "
+                "update-after-bind entry; name it in createBindingSet instead.",
+            };
+        }
+
+        [[nodiscard]] Status validateUpdateAfterBindSources(const BindingLayoutRecord& layout,
+                                                            std::span<const BindingWrite> writes,
+                                                            const BindingSetRecord& record)
+        {
+            for (const auto& write : writes)
+            {
+                const auto* entry = findEntry(layout, write.binding);
+                if (entry == nullptr || !hasAny(entry->entry.flags, BindingFlag::updateAfterBind) ||
+                    entry->entry.type == BindingType::sampler)
+                {
+                    continue;
+                }
+                if (needsSpecialResourceCapture(record.resourceSources[entry->descriptorOffset + write.arrayElement]))
+                {
+                    return std::unexpected(specialResourceInPlaceWriteError());
+                }
+            }
+            return {};
+        }
+
+        struct InPlaceWrite final
+        {
+            std::uint32_t offset = 0;
+            ResourceDescriptorSource source;
+            std::shared_ptr<CpuDescriptorLease> staging;
+            D3D12_CPU_DESCRIPTOR_HANDLE handle{};
+            std::shared_ptr<ResourceDescriptorSource> replaced;
+            std::uint64_t replacedEpoch = 0;
+        };
+
+        [[nodiscard]] Result<InPlaceWrite> prepareInPlaceWrite(const BindingSourceManagers& managers,
+                                                               ID3D12Device& device,
+                                                               CpuDescriptorPool& stagingHeap,
+                                                               const BindingLayoutRecord& layout,
+                                                               const BindingSetRecord& record,
+                                                               const BindingWrite& write)
+        {
+            const auto* entry = findEntry(layout, write.binding);
+            if (entry == nullptr || write.arrayElement >= entryLogicalCount(*entry, record))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A binding write references an unknown binding or out-of-range array element.",
+                });
+            }
+            InPlaceWrite prepared{.offset = entry->descriptorOffset + write.arrayElement};
+            if (std::holds_alternative<std::monostate>(write.resource))
+            {
+                if (!hasAny(entry->entry.flags, BindingFlag::partiallyBound))
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "Only a partially-bound layout entry may be cleared.",
+                    });
+                }
+                prepared.source = NullResourceDescriptorSource{.type = entry->entry.type};
+            }
+            else
+            {
+                auto source = resolveResourceDescriptorSource(managers, entry->entry.type, write.resource);
+                if (!source)
+                {
+                    return std::unexpected(std::move(source.error()));
+                }
+                prepared.source = std::move(*source);
+            }
+            if (needsSpecialResourceCapture(prepared.source))
+            {
+                return std::unexpected(specialResourceInPlaceWriteError());
+            }
+            auto handle = resourceDescriptorHandle(device, stagingHeap, prepared.source, prepared.staging, true);
+            if (!handle)
+            {
+                return std::unexpected(std::move(handle.error()));
+            }
+            prepared.handle = *handle;
+            return prepared;
+        }
+
+        [[nodiscard]] Result<std::vector<InPlaceWrite>> prepareInPlaceWrites(const BindingSourceManagers& managers,
+                                                                             ID3D12Device& device,
+                                                                             CpuDescriptorPool& stagingHeap,
+                                                                             const BindingSetRecord& record,
+                                                                             std::span<const BindingWrite> writes)
+        {
+            try
+            {
+                std::vector<InPlaceWrite> prepared;
+                prepared.reserve(writes.size());
+                for (const auto& write : writes)
+                {
+                    auto staged = prepareInPlaceWrite(managers, device, stagingHeap, *record.layout, record, write);
+                    if (!staged)
+                    {
+                        return std::unexpected(std::move(staged.error()));
+                    }
+                    prepared.push_back(std::move(*staged));
+                }
+                std::ranges::sort(prepared, {}, &InPlaceWrite::offset);
+                if (std::ranges::adjacent_find(prepared, {}, &InPlaceWrite::offset) != prepared.end())
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A binding update cannot write the same descriptor element more than once.",
+                    });
+                }
+                return prepared;
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "Failed to prepare update-after-bind descriptor writes.",
+                });
+            }
+        }
+
+        [[nodiscard]] const ResourceDescriptorSource& proposedSource(const BindingSetRecord& record,
+                                                                     std::span<const InPlaceWrite> writes,
+                                                                     std::size_t index) noexcept
+        {
+            const auto found = std::ranges::lower_bound(writes, index, {}, &InPlaceWrite::offset);
+            return found != writes.end() && found->offset == index ? found->source : record.resourceSources[index];
+        }
+
+        [[nodiscard]] Status validateProposedSamplerFeedbackPairing(const BindingSetRecord& record,
+                                                                    std::span<const InPlaceWrite> writes)
+        {
+            const auto count = record.resourceSources.size();
+            for (std::size_t index = 0; index < count; ++index)
+            {
+                const auto* feedback =
+                    std::get_if<SamplerFeedbackDescriptorSource>(&proposedSource(record, writes, index));
+                if (feedback == nullptr)
+                {
+                    continue;
+                }
+                bool paired = false;
+                for (std::size_t candidate = 0; candidate < count && !paired; ++candidate)
+                {
+                    const auto* texture =
+                        std::get_if<TextureDescriptorSource>(&proposedSource(record, writes, candidate));
+                    paired = texture != nullptr && texture->source.usage == TextureViewUsage::sampled &&
+                             texture->source.texture.resource == feedback->source.targetedResource;
+                }
+                if (!paired)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A sampler-feedback binding requires a sampled view of its immutable paired texture in the "
+                        "same binding set.",
+                    });
+                }
+            }
+            return {};
+        }
+
+        struct RetainingInPlaceEpoch final
+        {
+            std::uint64_t index = 0;
+            std::shared_ptr<InPlaceDescriptorEpoch> epoch;
+            std::size_t additions = 0;
+        };
+
+        struct StagedInPlaceRetention final
+        {
+            InPlaceResidencyUses residencyAdditions;
+            std::shared_ptr<InPlaceDescriptorEpoch> nextEpoch;
+            SmallVector<RetainingInPlaceEpoch, 2> retainingEpochs;
+        };
+
+        [[nodiscard]] Result<StagedInPlaceRetention> stageInPlaceRetention(const BindingSetRecord& record,
+                                                                           std::span<InPlaceWrite> writes)
+        {
+            auto& publication = *record.inPlace->publication;
+            StagedInPlaceRetention staged;
+            const bool advance = publication.epoch->observed.load(std::memory_order_acquire);
+            const auto writeEpoch = advance ? publication.epochIndex + 1 : publication.epochIndex;
+            try
+            {
+                if (advance)
+                {
+                    staged.nextEpoch = std::make_shared<InPlaceDescriptorEpoch>();
+                    detail::reserveAdditional(publication.observedEpochs, 1);
+                }
+                for (const auto& observed : publication.observedEpochs)
+                {
+                    if (auto epoch = observed.epoch.lock(); epoch != nullptr)
+                    {
+                        staged.retainingEpochs.push_back({.index = observed.index, .epoch = std::move(epoch)});
+                    }
+                }
+                if (advance)
+                {
+                    staged.retainingEpochs.push_back({.index = publication.epochIndex, .epoch = publication.epoch});
+                }
+                for (auto& write : writes)
+                {
+                    const auto sourceEpoch = record.sourceEpochs[write.offset];
+                    bool retained = false;
+                    for (auto& retaining : staged.retainingEpochs)
+                    {
+                        if (sourceEpoch < writeEpoch && retaining.index >= sourceEpoch)
+                        {
+                            ++retaining.additions;
+                            retained = true;
+                        }
+                    }
+                    if (retained)
+                    {
+                        write.replaced = std::make_shared<ResourceDescriptorSource>();
+                        write.replacedEpoch = sourceEpoch;
+                    }
+                }
+                for (auto& retaining : staged.retainingEpochs)
+                {
+                    detail::reserveAdditional(retaining.epoch->replaced, retaining.additions);
+                }
+                for (const auto& write : writes)
+                {
+                    const auto* residency = descriptorResidency(write.source);
+                    if (residency != nullptr && *residency != nullptr &&
+                        !publication.residencies.contains(residency->get()))
+                    {
+                        auto& addition = staged.residencyAdditions[residency->get()];
+                        addition.record = *residency;
+                    }
+                }
+                publication.residencies.reserve(publication.residencies.size() + staged.residencyAdditions.size());
+            }
+            catch (const std::bad_alloc&)
+            {
+                for (auto& write : writes)
+                {
+                    write.replaced.reset();
+                }
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "Failed to prepare update-after-bind binding retention.",
+                });
+            }
+            return staged;
+        }
+
+        void releaseInPlaceResidency(InPlaceResidencyUses& uses, const ResourceDescriptorSource& source) noexcept
+        {
+            const auto* residency = manualResidency(source);
+            if (residency == nullptr)
+            {
+                return;
+            }
+            const auto found = uses.find(residency);
+            if (found != uses.end() && --found->second.count == 0)
+            {
+                uses.erase(found);
+            }
+        }
+
+        void acquireInPlaceResidency(InPlaceResidencyUses& uses,
+                                     InPlaceResidencyUses& additions,
+                                     const ResourceDescriptorSource& source) noexcept
+        {
+            const auto* residency = manualResidency(source);
+            if (residency == nullptr)
+            {
+                return;
+            }
+            if (const auto found = uses.find(residency); found != uses.end())
+            {
+                ++found->second.count;
+                return;
+            }
+            auto node = additions.extract(residency);
+            if (node.empty())
+            {
+                return;
+            }
+            node.mapped().count = 1;
+            static_cast<void>(uses.insert(std::move(node)));
+        }
+
+        void commitInPlaceWrites(BindingSetRecord& record,
+                                 std::span<InPlaceWrite> writes,
+                                 StagedInPlaceRetention& staged) noexcept
+        {
+            auto& inPlace = *record.inPlace;
+            auto& publication = *inPlace.publication;
+            if (staged.nextEpoch != nullptr)
+            {
+                std::erase_if(publication.observedEpochs,
+                              [](const ObservedInPlaceDescriptorEpoch& observed) { return observed.epoch.expired(); });
+                publication.observedEpochs.push_back({.index = publication.epochIndex, .epoch = publication.epoch});
+                publication.epoch = std::move(staged.nextEpoch);
+                ++publication.epochIndex;
+            }
+            for (auto& write : writes)
+            {
+                std::swap(record.resourceSources[write.offset], write.source);
+                record.resourceStagingDescriptors[write.offset] = std::move(write.staging);
+                record.sourceEpochs[write.offset] = publication.epochIndex;
+                acquireInPlaceResidency(
+                    publication.residencies, staged.residencyAdditions, record.resourceSources[write.offset]);
+            }
+            for (auto& write : writes)
+            {
+                releaseInPlaceResidency(publication.residencies, write.source);
+                if (write.replaced != nullptr)
+                {
+                    *write.replaced = std::move(write.source);
+                    for (auto& retaining : staged.retainingEpochs)
+                    {
+                        if (retaining.index >= write.replacedEpoch)
+                        {
+                            retaining.epoch->replaced.push_back(write.replaced);
+                        }
+                    }
+                    write.replaced.reset();
+                }
+            }
+            if (!staged.retainingEpochs.empty())
+            {
+                const auto& replaced = staged.retainingEpochs.back().epoch->replaced;
+                test::lastInPlaceReplacedStorage() = {
+                    .count = replaced.size(),
+                    .capacity = replaced.capacity(),
+                };
+            }
+            ++inPlace.writeGeneration;
+        }
+
     } // namespace
 
     struct DynamicDescriptorArena::Impl final
@@ -2254,7 +2761,8 @@ namespace rachis::d3d12
                                                       const std::shared_ptr<BindingSetRecord>& current,
                                                       std::shared_ptr<BindingSetRecord>&& candidate,
                                                       StagedBindingSetDescriptors& staged,
-                                                      std::shared_ptr<BindingPoolVersionLease>&& nextPoolVersion)
+                                                      std::shared_ptr<BindingPoolVersionLease>&& nextPoolVersion,
+                                                      std::shared_ptr<InPlaceDescriptorRetention>&& nextInPlace)
         {
             std::shared_ptr<BindingSetRecord> retired;
             const std::scoped_lock lock(mutex);
@@ -2299,7 +2807,68 @@ namespace rachis::d3d12
             {
                 candidate->poolVersion = std::move(nextPoolVersion);
             }
+            if (nextInPlace != nullptr)
+            {
+                nextInPlace->publication->residencies = std::move(staged.inPlaceResidencies);
+                candidate->inPlace = std::move(nextInPlace);
+            }
             retired = std::exchange(*stored, std::move(candidate));
+            return {};
+        }
+
+        [[nodiscard]] Status publishInPlaceWrites(BindingSetHandle handle,
+                                                  const std::shared_ptr<BindingSetRecord>& current,
+                                                  std::vector<InPlaceWrite>& writes)
+        {
+            std::unique_lock publicationLock(current->inPlace->publication->mutex, std::try_to_lock);
+            if (!publicationLock.owns_lock())
+            {
+                test::inPlacePublicationContentionCount().fetch_add(1, std::memory_order_relaxed);
+                publicationLock.lock();
+            }
+            {
+                const std::scoped_lock lock(mutex);
+                const auto* stored = sets.find(handle);
+                if (stored == nullptr)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "The binding set was destroyed while an update was being prepared.",
+                    });
+                }
+                if (*stored != current)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidState,
+                        0,
+                        "A concurrent binding set update published a newer version.",
+                    });
+                }
+            }
+            if (current->hasSamplerFeedback)
+            {
+                if (auto paired = validateProposedSamplerFeedbackPairing(*current, writes); !paired)
+                {
+                    return paired;
+                }
+            }
+            auto staged = stageInPlaceRetention(*current, writes);
+            if (!staged)
+            {
+                return std::unexpected(std::move(staged.error()));
+            }
+            for (const auto& write : writes)
+            {
+                device->CopyDescriptorsSimple(1,
+                                              current->resources->cpuHandle(write.offset),
+                                              write.handle,
+                                              D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            }
+            commitInPlaceWrites(*current, writes, *staged);
+            counters.resourceDescriptorsPrepared.fetch_add(writes.size(), std::memory_order_relaxed);
+            counters.resourceTablePublishCount.fetch_add(1, std::memory_order_relaxed);
+            counters.resourceDescriptorsPublished.fetch_add(writes.size(), std::memory_order_relaxed);
             return {};
         }
 
@@ -2344,7 +2913,10 @@ namespace rachis::d3d12
             {
                 copyPreparedDescriptors(
                     *device, *candidate.resources, *staged.resources, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-                countResourceTablePublish(counters, *staged.resources, staged.resources->preparedIndices.size());
+                if (!staged.resources->preparedIndices.empty())
+                {
+                    countResourceTablePublish(counters, *staged.resources, staged.resources->preparedIndices.size());
+                }
             }
             else if (staged.resources.has_value())
             {
@@ -2645,6 +3217,10 @@ namespace rachis::d3d12
 
         auto record = std::make_shared<BindingSetRecord>();
         record->layout = *layout;
+        if ((*layout)->updateAfterBind)
+        {
+            record->inPlace = std::make_shared<InPlaceDescriptorRetention>();
+        }
         auto validVariableCount = validateVariableDescriptorCount(**layout, desc.variableDescriptorCount);
         if (!validVariableCount)
         {
@@ -2697,6 +3273,10 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(published.error()));
         }
+        if (record->inPlace != nullptr)
+        {
+            record->inPlace->publication->residencies = std::move(staged->inPlaceResidencies);
+        }
 
         const std::scoped_lock lock(impl_->mutex);
         return impl_->sets.emplace(std::move(record));
@@ -2728,18 +3308,46 @@ namespace rachis::d3d12
         {
             return poolAlive;
         }
+        const BindingSourceManagers sourceManagers{.resources = resources, .views = views, .samplers = samplers};
 
+        if (current->inPlace != nullptr && current->resources != nullptr &&
+            writesOnlyUpdateAfterBindEntries(*current->layout, writes))
+        {
+            auto prepared =
+                prepareInPlaceWrites(sourceManagers, *impl_->device, impl_->resourceStagingHeap, *current, writes);
+            if (!prepared)
+            {
+                return std::unexpected(std::move(prepared.error()));
+            }
+            return impl_->publishInPlaceWrites(set, current, *prepared);
+        }
+
+        std::shared_lock<std::shared_mutex> copyLock;
+        std::uint64_t copiedGeneration = 0;
+        if (current->inPlace != nullptr)
+        {
+            copyLock = std::shared_lock(current->inPlace->publication->mutex);
+            copiedGeneration = current->inPlace->writeGeneration;
+        }
         auto candidate = std::make_shared<BindingSetRecord>(*current);
+        test::bindingSetVersionCopyCount().fetch_add(1, std::memory_order_relaxed);
+        if (copyLock.owns_lock())
+        {
+            copyLock.unlock();
+        }
         candidate->poolVersion.reset();
         DescriptorPreparationMask preparation{
             .resources = std::vector<std::uint8_t>(candidate->resourceSources.size()),
             .samplers = std::vector<std::uint8_t>(candidate->samplerSources.size()),
         };
-        const BindingSourceManagers sourceManagers{.resources = resources, .views = views, .samplers = samplers};
         auto applied = applyBindingWrites(sourceManagers, *current->layout, writes, *candidate, &preparation);
         if (!applied)
         {
             return applied;
+        }
+        if (auto validSources = validateUpdateAfterBindSources(*current->layout, writes, *candidate); !validSources)
+        {
+            return validSources;
         }
         auto validPairing = validateSamplerFeedbackPairing(*candidate);
         if (!validPairing)
@@ -2758,8 +3366,24 @@ namespace rachis::d3d12
             nextPoolVersion = std::make_shared<BindingPoolVersionLease>(
                 current->poolSet->state, current->poolSet, candidate->descriptorCounts);
         }
+        std::shared_ptr<InPlaceDescriptorRetention> nextInPlace;
+        std::unique_lock<std::shared_mutex> publicationLock;
+        if (current->inPlace != nullptr)
+        {
+            nextInPlace = std::make_shared<InPlaceDescriptorRetention>();
+            publicationLock = std::unique_lock(current->inPlace->publication->mutex);
+            if (current->inPlace->writeGeneration != copiedGeneration)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidState,
+                    0,
+                    "A concurrent binding set update published a newer version.",
+                });
+            }
+        }
 
-        return impl_->publishBindingSetVersion(set, current, std::move(candidate), *staged, std::move(nextPoolVersion));
+        return impl_->publishBindingSetVersion(
+            set, current, std::move(candidate), *staged, std::move(nextPoolVersion), std::move(nextInPlace));
     }
 
     Status BindingManager::destroyBindingSet(BindingSetHandle set)
@@ -2824,6 +3448,14 @@ namespace rachis::d3d12
                 return std::unexpected(std::move(retained.error()));
             }
             const auto& found = retained->record;
+            std::shared_lock<std::shared_mutex> publicationLock;
+            std::shared_ptr<const InPlaceDescriptorPublication> inPlacePublication;
+            if (found->inPlace != nullptr)
+            {
+                publicationLock = std::shared_lock(found->inPlace->publication->mutex);
+                inPlacePublication = found->inPlace->publication;
+            }
+            const auto staticResidencies = found->residencies;
 
             DynamicBufferResolution dynamicBuffers{.offsets = dynamicOffsets, .slotPlan = slotPlan};
             DynamicTableDescriptors dynamicTable;
@@ -2877,8 +3509,12 @@ namespace rachis::d3d12
                 .bindingPoolRetention = std::move(retained->commandRetention),
                 .resourceDescriptorOwner = found->resources,
                 .samplerDescriptorOwner = std::move(samplerDescriptors),
-                .staticResidencies = found->residencies,
+                .staticResidencies = staticResidencies != nullptr
+                                         ? std::span<const std::shared_ptr<ResidencyRecord>>(*staticResidencies)
+                                         : std::span<const std::shared_ptr<ResidencyRecord>>{},
+                .staticResidencyOwner = staticResidencies,
                 .extraResidencies = std::move(captures.extraResidencies),
+                .inPlacePublication = std::move(inPlacePublication),
                 .swapchainImageLeases = std::move(captures.swapchainImageLeases),
                 .sparseMappingOwners = std::move(captures.sparseMappingOwners),
                 .sparseMappingDependencies = std::move(captures.sparseMappingDependencies),

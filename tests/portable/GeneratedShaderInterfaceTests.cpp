@@ -1,6 +1,10 @@
 #include "Rachis/Device.h"
 
 #include "GeneratedComputePush.h"
+#include "GeneratedDrawIndexPixel.h"
+#include "GeneratedDrawIndexVertex.h"
+#include "GeneratedDrawIndexVertexSlang.h"
+#include "GeneratedEntryBindingArray.h"
 #include "GeneratedLayouts.h"
 #include "GeneratedLayoutsSlang.h"
 #include "GeneratedSlang.h"
@@ -22,6 +26,7 @@
 #include <cstdint>
 #include <optional>
 #include <span>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -771,3 +776,138 @@ TEST_CASE("rachis_add_shader compiles GLSL for Vulkan only", RACHIS_GENERATED_IN
 }
 
 #endif
+
+TEST_CASE("rachis_add_shader interfaces declare the draw index a shader reads on every backend",
+          RACHIS_GENERATED_INTERFACE_TAGS "[draw-index]")
+{
+    namespace drawIndexPixel = rachis_shaders::reflection::GeneratedDrawIndexPixel;
+    struct DrawIndexShader final
+    {
+        std::string_view name;
+        rachis::ShaderModuleDesc (*moduleDesc)(rachis::Backend, std::string_view) noexcept;
+        rachis::ShaderInterfaceDesc (*shaderInterface)(rachis::Backend) noexcept;
+        bool (*drawIndex)(rachis::Backend) noexcept;
+    };
+    const std::array vertexShaders{
+        DrawIndexShader{
+            "HLSL",
+            &rachis_shaders::reflection::GeneratedDrawIndexVertex::moduleDesc,
+            &rachis_shaders::reflection::GeneratedDrawIndexVertex::shaderInterface,
+            &rachis_shaders::reflection::GeneratedDrawIndexVertex::drawIndex,
+        },
+        DrawIndexShader{
+            "Slang",
+            &rachis_shaders::reflection::GeneratedDrawIndexVertexSlang::moduleDesc,
+            &rachis_shaders::reflection::GeneratedDrawIndexVertexSlang::shaderInterface,
+            &rachis_shaders::reflection::GeneratedDrawIndexVertexSlang::drawIndex,
+        },
+    };
+    for (const auto& spec : generatedBackends())
+    {
+        CAPTURE(spec.name);
+        auto created = rachis::createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable && rachis::test::skipWithoutCreatedDevice(created))
+        {
+            continue;
+        }
+        REQUIRE(created.has_value());
+        auto device = std::move(*created);
+        const auto backend = spec.desc.backend;
+        const auto capabilities = rachis::test::requireCapabilities(device);
+
+        CHECK_FALSE(drawIndexPixel::drawIndex(backend));
+        CHECK_FALSE(drawIndexPixel::shaderInterface(backend).drawIndex);
+        auto pixelModule = device.createShaderModule(drawIndexPixel::moduleDesc(backend, "Generated draw-index pixel"));
+        REQUIRE(pixelModule.has_value());
+        for (const auto& shader : vertexShaders)
+        {
+            CAPTURE(shader.name);
+            const auto vertexInterface = shader.shaderInterface(backend);
+            CHECK(vertexInterface.drawIndex);
+            CHECK(shader.drawIndex(backend));
+            CHECK(vertexInterface.bindings.empty());
+            CHECK(vertexInterface.pushConstants.empty());
+            auto vertexModule = device.createShaderModule(shader.moduleDesc(backend, "Generated draw-index vertex"));
+            if (!capabilities.shaderDrawIndex)
+            {
+                REQUIRE_FALSE(vertexModule.has_value());
+                CHECK(vertexModule.error().code == rachis::ErrorCode::unsupported);
+                continue;
+            }
+            REQUIRE(vertexModule.has_value());
+            auto layout = device.createPipelineLayout({.drawIndex = shader.drawIndex(backend)});
+            REQUIRE(layout.has_value());
+            const std::array attributes{
+                rachis::VertexAttribute{.format = rachis::VertexFormat::float32x2, .shaderLocation = 0},
+            };
+            const std::array vertexBuffers{rachis::VertexBufferLayout{.stride = 8, .attributes = attributes}};
+            const std::array colorTargets{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
+            auto pipeline = device.createGraphicsPipeline({
+                .layout = *layout,
+                .vertexShader = *vertexModule,
+                .pixelShader = *pixelModule,
+                .vertexBuffers = vertexBuffers,
+                .colorTargets = colorTargets,
+                .label = "Generated draw-index pipeline",
+            });
+            REQUIRE(pipeline.has_value());
+            CHECK(device.destroyPipeline(*pipeline).has_value());
+            CHECK(device.destroyPipelineLayout(*layout).has_value());
+            CHECK(device.destroyShaderModule(*vertexModule).has_value());
+        }
+        CHECK(device.destroyShaderModule(*pixelModule).has_value());
+        const auto counts = device.diagnosticCounts();
+        CHECK(counts.errors == 0);
+        CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("rachis_add_shader interfaces hold the resource arrays of entry-point parameters on every backend",
+          RACHIS_GENERATED_INTERFACE_TAGS)
+{
+    namespace entryArray = rachis_shaders::reflection::GeneratedEntryBindingArray;
+    for (const auto& spec : generatedBackends())
+    {
+        CAPTURE(spec.name);
+        auto created = rachis::createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable && rachis::test::skipWithoutCreatedDevice(created))
+        {
+            continue;
+        }
+        REQUIRE(created.has_value());
+        auto device = std::move(*created);
+        const auto backend = spec.desc.backend;
+        const auto capabilities = rachis::test::requireCapabilities(device);
+        if (!capabilities.variableDescriptorCountBindingArrays)
+        {
+            continue;
+        }
+
+        auto module = device.createShaderModule(entryArray::moduleDesc(backend, "Generated entry binding array"));
+        INFO((module ? std::string{} : module.error().message));
+        REQUIRE(module.has_value());
+        std::vector<rachis::BindingLayoutHandle> layouts;
+        auto layout = createGeneratedPipelineLayout(
+            device,
+            entryArray::bindingSetCount(backend),
+            [&](std::uint32_t set) { return entryArray::bindingLayout(backend, set); },
+            entryArray::pushConstantRanges(backend),
+            layouts);
+        INFO((layout ? std::string{} : layout.error().message));
+        REQUIRE(layout.has_value());
+        auto pipeline = device.createComputePipeline({.layout = *layout, .computeShader = *module});
+        INFO((pipeline ? std::string{} : pipeline.error().message));
+        REQUIRE(pipeline.has_value());
+
+        CHECK(device.destroyPipeline(*pipeline).has_value());
+        CHECK(device.destroyPipelineLayout(*layout).has_value());
+        for (const auto handle : layouts)
+        {
+            CHECK(device.destroyBindingLayout(handle).has_value());
+        }
+        CHECK(device.destroyShaderModule(*module).has_value());
+        const auto counts = device.diagnosticCounts();
+        CHECK(counts.errors == 0);
+        CHECK(counts.corruptions == 0);
+    }
+}

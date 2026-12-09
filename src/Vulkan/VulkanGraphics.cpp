@@ -21,6 +21,7 @@
 #include <memory>
 #include <optional>
 #include <ranges>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -401,10 +402,91 @@ namespace rachis::vulkan
             return expectedDynamicOffsets;
         }
 
-        [[nodiscard]] Status retainBindingSetUses(VulkanCommandBuffer& commandBuffer,
-                                                  std::span<VulkanNativeBindingSet> resolvedSets)
+        [[nodiscard]] Status retainAccelerationStructureConsumers(VulkanCommandBuffer& commandBuffer,
+                                                                  std::span<const VulkanNativeBindingSet> resolvedSets)
         {
-            auto uses = commandBuffer.reserveCommandUses(resolvedSets.size());
+            std::size_t useCount = 0;
+            const VulkanNativeBindingSet* onlySet = nullptr;
+            for (const auto& set : resolvedSets)
+            {
+                if (!set.accelerationStructureUses.empty())
+                {
+                    useCount += set.accelerationStructureUses.size();
+                    onlySet = onlySet == nullptr ? &set : onlySet;
+                }
+            }
+            if (useCount == 0)
+            {
+                return {};
+            }
+            if (useCount == onlySet->accelerationStructureUses.size())
+            {
+                return retainVulkanAccelerationStructureConsumers(commandBuffer, onlySet->accelerationStructureUses);
+            }
+            std::vector<VulkanAccelerationStructureUse> uses;
+            try
+            {
+                uses.reserve(useCount);
+                for (const auto& set : resolvedSets)
+                {
+                    uses.insert(uses.end(), set.accelerationStructureUses.begin(), set.accelerationStructureUses.end());
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "Acceleration-structure binding leases could not be retained.",
+                });
+            }
+            return retainVulkanAccelerationStructureConsumers(commandBuffer, uses);
+        }
+
+        [[nodiscard]] Status retainSwapchainImageLeases(VulkanResourceAllocator& resources,
+                                                        VulkanCommandBuffer& commandBuffer,
+                                                        std::span<const VulkanNativeBindingSet> resolvedSets)
+        {
+            for (const auto& set : resolvedSets)
+            {
+                if (set.swapchainLeases.empty())
+                {
+                    continue;
+                }
+                if (auto referenced = resources.retainSwapchainImages(commandBuffer.native(), set.swapchainLeases);
+                    !referenced)
+                {
+                    return referenced;
+                }
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status retainBindingSetLeases(VulkanResourceAllocator& resources,
+                                                    VulkanCommandBuffer& commandBuffer,
+                                                    std::span<const VulkanNativeBindingSet> resolvedSets)
+        {
+            if (std::ranges::all_of(resolvedSets, [](const auto& set) noexcept { return set.swapchainLeases.empty(); }))
+            {
+                return retainAccelerationStructureConsumers(commandBuffer, resolvedSets);
+            }
+            const auto mark = resources.swapchainImageReferenceMark(commandBuffer.native());
+            auto retained = retainSwapchainImageLeases(resources, commandBuffer, resolvedSets);
+            if (retained)
+            {
+                retained = retainAccelerationStructureConsumers(commandBuffer, resolvedSets);
+            }
+            if (!retained)
+            {
+                resources.rollBackSwapchainImages(commandBuffer.native(), mark);
+            }
+            return retained;
+        }
+
+        [[nodiscard]] Result<VulkanCommandUses*> reserveBindingSetUses(VulkanCommandBuffer& commandBuffer,
+                                                                       std::size_t setCount)
+        {
+            auto uses = commandBuffer.reserveCommandUses(setCount);
             if (!uses)
             {
                 return std::unexpected(Error{
@@ -413,14 +495,19 @@ namespace rachis::vulkan
                     "Binding-set dependencies could not be retained.",
                 });
             }
+            return *uses;
+        }
+
+        void retainBindingSetUses(VulkanCommandUses& uses, std::span<VulkanNativeBindingSet> resolvedSets) noexcept
+        {
             for (auto& set : resolvedSets)
             {
-                (*uses)->add(std::move(set.commandUse));
+                uses.add(std::move(set.commandUse));
             }
-            return {};
         }
 
         [[nodiscard]] Status bindDescriptorSetBatch(VulkanBindingManager* bindings,
+                                                    VulkanResourceAllocator* resources,
                                                     const VolkDeviceTable* table,
                                                     VulkanCommandBuffer& commandBuffer,
                                                     std::vector<std::shared_ptr<void>>* retained,
@@ -444,7 +531,7 @@ namespace rachis::vulkan
                     emptyOrExceedsMessage,
                 });
             }
-            if (bindings == nullptr || table == nullptr)
+            if (bindings == nullptr || resources == nullptr || table == nullptr)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidState,
@@ -477,10 +564,16 @@ namespace rachis::vulkan
             {
                 return validOffsets;
             }
-            if (auto usesRetained = retainBindingSetUses(commandBuffer, scratch.resolvedSets); !usesRetained)
+            auto uses = reserveBindingSetUses(commandBuffer, scratch.resolvedSets.size());
+            if (!uses)
             {
-                return usesRetained;
+                return std::unexpected(std::move(uses.error()));
             }
+            if (auto leases = retainBindingSetLeases(*resources, commandBuffer, scratch.resolvedSets); !leases)
+            {
+                return leases;
+            }
+            retainBindingSetUses(**uses, scratch.resolvedSets);
 
             table->vkCmdBindDescriptorSets(commandBuffer.native(),
                                            bindPoint,
@@ -503,10 +596,51 @@ namespace rachis::vulkan
             VkBuffer countBuffer = VK_NULL_HANDLE;
             std::shared_ptr<void> keepAlive = {};
             std::shared_ptr<void> countKeepAlive = {};
+            VkDeviceAddress argumentAddress = 0;
+            VkDeviceAddress countAddress = 0;
             std::uint32_t stride = 0;
             bool recordWork = false;
             bool counted = false;
         };
+
+        [[nodiscard]] Status reserveIndirectArgumentRetention(std::vector<std::shared_ptr<void>>* retained,
+                                                              const ValidatedIndirectArguments& arguments)
+        {
+            if (retained == nullptr)
+            {
+                return {};
+            }
+            try
+            {
+#ifdef RACHIS_TESTING
+                throwInjectedVulkanBadAlloc(VulkanBadAllocPoint::indirectArgumentRetention);
+#endif
+                detail::reserveAdditional(*retained, arguments.countKeepAlive != nullptr ? 2U : 1U);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "The indirect argument and count buffers could not be retained.",
+                });
+            }
+            return {};
+        }
+
+        void retainIndirectArguments(std::vector<std::shared_ptr<void>>* retained,
+                                     ValidatedIndirectArguments& arguments) noexcept
+        {
+            if (retained == nullptr)
+            {
+                return;
+            }
+            retained->push_back(std::move(arguments.keepAlive));
+            if (arguments.countKeepAlive != nullptr)
+            {
+                retained->push_back(std::move(arguments.countKeepAlive));
+            }
+        }
 
         [[nodiscard]] Result<VulkanResourceAllocator::ResolvedBindingBuffer> resolveIndirectArgumentBuffer(
             const VulkanResourceAllocator& resources, BufferHandle argumentBuffer, std::uint64_t argumentOffset)
@@ -580,7 +714,8 @@ namespace rachis::vulkan
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "The indirect draw count exceeds the device's maxDrawIndirectCount limit.",
+                    "The indirect record count " + std::to_string(maxCount) +
+                        " exceeds the device's maxDrawIndirectCount limit of " + std::to_string(maxIndirectCount) + ".",
                 });
             }
             return {};
@@ -671,6 +806,8 @@ namespace rachis::vulkan
                     .countBuffer = count->buffer,
                     .keepAlive = std::move(arguments->keepAlive),
                     .countKeepAlive = std::move(count->keepAlive),
+                    .argumentAddress = arguments->deviceAddress,
+                    .countAddress = count->deviceAddress,
                     .stride = resolvedStride,
                     .recordWork = maxCount != 0,
                     .counted = true,
@@ -684,9 +821,38 @@ namespace rachis::vulkan
             return ValidatedIndirectArguments{
                 .buffer = arguments->buffer,
                 .keepAlive = std::move(arguments->keepAlive),
+                .argumentAddress = arguments->deviceAddress,
                 .stride = resolvedStride,
                 .recordWork = maxCount != 0,
             };
+        }
+
+        [[nodiscard]] Status validateDrawIndexPrefix(const VulkanNativePipeline& pipeline,
+                                                     bool drawIndexPrefix,
+                                                     std::uint32_t maxCount)
+        {
+            if (!drawIndexPrefix && maxCount > 1 && pipeline.readsDrawIndex)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The bound pipeline reads the draw index, so an indirect call with more than one record needs "
+                    "drawIndexPrefix.",
+                });
+            }
+            return {};
+        }
+
+        [[nodiscard]] constexpr std::uint32_t prefixedRecordSize(std::uint32_t argumentSize,
+                                                                 bool drawIndexPrefix) noexcept
+        {
+            return argumentSize + (drawIndexPrefix ? drawIndexPrefixSize : 0U);
+        }
+
+        [[nodiscard]] constexpr std::uint64_t nativeArgumentOffset(std::uint64_t argumentOffset,
+                                                                   bool drawIndexPrefix) noexcept
+        {
+            return argumentOffset + (drawIndexPrefix ? drawIndexPrefixSize : 0U);
         }
 
         [[nodiscard]] bool requestsMultiviewOrTimestampsWithoutAttachments(const RenderingDesc& desc) noexcept
@@ -1380,6 +1546,7 @@ namespace rachis::vulkan
         auto* const pipeline =
             static_cast<const VulkanNativePipeline*>(commandBuffer.graphicsState().pipelineOwner.get());
         return bindDescriptorSetBatch(bindings_,
+                                      resources_,
                                       table_,
                                       commandBuffer,
                                       retainSink(commandBuffer),
@@ -1914,17 +2081,22 @@ namespace rachis::vulkan
                 "Indirect draw requires a conventional graphics pipeline and complete rendering state.",
             });
         }
-        auto arguments = validateIndirectArguments(resources_,
-                                                   desc.argumentBuffer,
-                                                   desc.argumentOffset,
-                                                   desc.maxDrawCount,
-                                                   desc.stride,
-                                                   desc.countBuffer,
-                                                   desc.countOffset,
-                                                   sizeof(DrawIndirectArguments),
-                                                   capabilities_ != nullptr && capabilities_->drawIndirectCount,
-                                                   capabilities_ != nullptr && capabilities_->multiDrawIndirect,
-                                                   maxDrawIndirectCount_);
+        if (auto prefix = validateDrawIndexPrefix(*pipeline, desc.drawIndexPrefix, desc.maxDrawCount); !prefix)
+        {
+            return prefix;
+        }
+        auto arguments =
+            validateIndirectArguments(resources_,
+                                      desc.argumentBuffer,
+                                      desc.argumentOffset,
+                                      desc.maxDrawCount,
+                                      desc.stride,
+                                      desc.countBuffer,
+                                      desc.countOffset,
+                                      prefixedRecordSize(sizeof(DrawIndirectArguments), desc.drawIndexPrefix),
+                                      capabilities_ != nullptr && capabilities_->drawIndirectCount,
+                                      capabilities_ != nullptr && capabilities_->multiDrawIndirect,
+                                      maxDrawIndirectCount_);
         if (!arguments)
         {
             return std::unexpected(std::move(arguments.error()));
@@ -1945,11 +2117,16 @@ namespace rachis::vulkan
         {
             return {};
         }
+        auto* const retained = retainSink(commandBuffer);
+        if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
+        {
+            return reserved;
+        }
         if (arguments->counted)
         {
             table_->vkCmdDrawIndirectCount(commandBuffer.native(),
                                            arguments->buffer,
-                                           desc.argumentOffset,
+                                           nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
                                            arguments->countBuffer,
                                            desc.countOffset,
                                            desc.maxDrawCount,
@@ -1957,17 +2134,13 @@ namespace rachis::vulkan
         }
         else
         {
-            table_->vkCmdDrawIndirect(
-                commandBuffer.native(), arguments->buffer, desc.argumentOffset, desc.maxDrawCount, arguments->stride);
+            table_->vkCmdDrawIndirect(commandBuffer.native(),
+                                      arguments->buffer,
+                                      nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                      desc.maxDrawCount,
+                                      arguments->stride);
         }
-        if (auto* retained = retainSink(commandBuffer); retained != nullptr)
-        {
-            retained->push_back(std::move(arguments->keepAlive));
-            if (arguments->countKeepAlive)
-            {
-                retained->push_back(std::move(arguments->countKeepAlive));
-            }
-        }
+        retainIndirectArguments(retained, *arguments);
         return {};
     }
 
@@ -1992,17 +2165,22 @@ namespace rachis::vulkan
                 "Indexed indirect draw requires complete graphics state and a bound index buffer.",
             });
         }
-        auto arguments = validateIndirectArguments(resources_,
-                                                   desc.argumentBuffer,
-                                                   desc.argumentOffset,
-                                                   desc.maxDrawCount,
-                                                   desc.stride,
-                                                   desc.countBuffer,
-                                                   desc.countOffset,
-                                                   sizeof(DrawIndexedIndirectArguments),
-                                                   capabilities_ != nullptr && capabilities_->drawIndirectCount,
-                                                   capabilities_ != nullptr && capabilities_->multiDrawIndirect,
-                                                   maxDrawIndirectCount_);
+        if (auto prefix = validateDrawIndexPrefix(*pipeline, desc.drawIndexPrefix, desc.maxDrawCount); !prefix)
+        {
+            return prefix;
+        }
+        auto arguments =
+            validateIndirectArguments(resources_,
+                                      desc.argumentBuffer,
+                                      desc.argumentOffset,
+                                      desc.maxDrawCount,
+                                      desc.stride,
+                                      desc.countBuffer,
+                                      desc.countOffset,
+                                      prefixedRecordSize(sizeof(DrawIndexedIndirectArguments), desc.drawIndexPrefix),
+                                      capabilities_ != nullptr && capabilities_->drawIndirectCount,
+                                      capabilities_ != nullptr && capabilities_->multiDrawIndirect,
+                                      maxDrawIndirectCount_);
         if (!arguments)
         {
             return std::unexpected(std::move(arguments.error()));
@@ -2023,11 +2201,16 @@ namespace rachis::vulkan
         {
             return {};
         }
+        auto* const retained = retainSink(commandBuffer);
+        if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
+        {
+            return reserved;
+        }
         if (arguments->counted)
         {
             table_->vkCmdDrawIndexedIndirectCount(commandBuffer.native(),
                                                   arguments->buffer,
-                                                  desc.argumentOffset,
+                                                  nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
                                                   arguments->countBuffer,
                                                   desc.countOffset,
                                                   desc.maxDrawCount,
@@ -2035,17 +2218,13 @@ namespace rachis::vulkan
         }
         else
         {
-            table_->vkCmdDrawIndexedIndirect(
-                commandBuffer.native(), arguments->buffer, desc.argumentOffset, desc.maxDrawCount, arguments->stride);
+            table_->vkCmdDrawIndexedIndirect(commandBuffer.native(),
+                                             arguments->buffer,
+                                             nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                             desc.maxDrawCount,
+                                             arguments->stride);
         }
-        if (auto* retained = retainSink(commandBuffer); retained != nullptr)
-        {
-            retained->push_back(std::move(arguments->keepAlive));
-            if (arguments->countKeepAlive)
-            {
-                retained->push_back(std::move(arguments->countKeepAlive));
-            }
-        }
+        retainIndirectArguments(retained, *arguments);
         return {};
     }
 
@@ -2122,6 +2301,7 @@ namespace rachis::vulkan
         }
         auto* const pipeline = static_cast<const VulkanNativePipeline*>(state.pipelineOwner.get());
         return bindDescriptorSetBatch(bindings_,
+                                      resources_,
                                       table_,
                                       commandBuffer,
                                       retainSink(commandBuffer),
@@ -2166,6 +2346,138 @@ namespace rachis::vulkan
                                        subrange.size,
                                        data.data() + (subrange.offset - offset));
         }
+        return {};
+    }
+
+    void VulkanGraphicsEncoder::restoreComputePipeline(VulkanCommandBuffer& commandBuffer) const noexcept
+    {
+        auto* const pipeline =
+            static_cast<const VulkanNativePipeline*>(commandBuffer.computeState().pipelineOwner.get());
+        if (pipeline == nullptr)
+        {
+            return;
+        }
+        table_->vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
+    }
+
+    void VulkanGraphicsEncoder::suspendConditionalRendering(VulkanCommandBuffer& commandBuffer) const noexcept
+    {
+        if (commandBuffer.conditionalRendering().has_value() && table_->vkCmdEndConditionalRenderingEXT != nullptr)
+        {
+            table_->vkCmdEndConditionalRenderingEXT(commandBuffer.native());
+        }
+    }
+
+    void VulkanGraphicsEncoder::resumeConditionalRendering(VulkanCommandBuffer& commandBuffer) const noexcept
+    {
+        const auto& active = commandBuffer.conditionalRendering();
+        if (!active.has_value() || table_->vkCmdBeginConditionalRenderingEXT == nullptr)
+        {
+            return;
+        }
+        const VkConditionalRenderingBeginInfoEXT info{
+            .sType = VK_STRUCTURE_TYPE_CONDITIONAL_RENDERING_BEGIN_INFO_EXT,
+            .pNext = {},
+            .buffer = active->buffer,
+            .offset = active->offset,
+            .flags = active->inverted
+                         ? static_cast<VkConditionalRenderingFlagsEXT>(VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT)
+                         : static_cast<VkConditionalRenderingFlagsEXT>(0),
+        };
+        table_->vkCmdBeginConditionalRenderingEXT(commandBuffer.native(), &info);
+    }
+
+    void VulkanGraphicsEncoder::setCountedDispatchPass(VulkanCountedDispatchPass* pass) noexcept
+    {
+        countedDispatch_ = pass;
+    }
+
+    Status VulkanGraphicsEncoder::beginConditionalExecution(VulkanCommandBuffer& commandBuffer,
+                                                            const ConditionalExecutionDesc& desc)
+    {
+        if (capabilities_ == nullptr || !capabilities_->conditionalExecution || table_ == nullptr ||
+            table_->vkCmdBeginConditionalRenderingEXT == nullptr || table_->vkCmdEndConditionalRenderingEXT == nullptr)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Conditional execution requires VK_EXT_conditional_rendering.",
+            });
+        }
+        const bool validOperation =
+            desc.operation == PredicateOperation::equalZero || desc.operation == PredicateOperation::notEqualZero;
+        if (commandBuffer.queueType() == QueueType::copy || !validOperation)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "Conditional execution requires a graphics or compute command buffer and a valid predicate operation.",
+            });
+        }
+        auto& active = commandBuffer.queryState().activeConditionalExecution;
+        if (active.has_value())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "Conditional execution scopes cannot be nested.",
+            });
+        }
+        auto source = resources_->resolveBindingBuffer(desc.buffer);
+        if (!source)
+        {
+            return std::unexpected(std::move(source.error()));
+        }
+        if (!hasAny(source->desc.usage, BufferUsage::predicate) || desc.offset % predicateValueAlignment != 0 ||
+            desc.offset > source->desc.size || predicateValueSize > source->desc.size - desc.offset)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "Conditional execution requires an aligned in-bounds uint64 value in a predicate buffer.",
+            });
+        }
+        auto* retained = retainSink(commandBuffer);
+        if (retained != nullptr)
+        {
+            try
+            {
+                detail::reserveAdditional(*retained, 1U);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "The conditional-execution predicate could not be retained.",
+                });
+            }
+            retained->push_back(source->keepAlive);
+        }
+        commandBuffer.conditionalRendering() = VulkanConditionalRendering{
+            .buffer = source->buffer,
+            .offset = desc.offset,
+            .inverted = desc.operation == PredicateOperation::equalZero,
+        };
+        resumeConditionalRendering(commandBuffer);
+        active = detail::ActiveConditionalExecution{.owner = std::move(source->keepAlive)};
+        return {};
+    }
+
+    Status VulkanGraphicsEncoder::endConditionalExecution(VulkanCommandBuffer& commandBuffer)
+    {
+        auto& active = commandBuffer.queryState().activeConditionalExecution;
+        if (commandBuffer.queueType() == QueueType::copy || !active.has_value())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "Ending conditional execution requires an active scope on a graphics or compute command buffer.",
+            });
+        }
+        suspendConditionalRendering(commandBuffer);
+        commandBuffer.conditionalRendering().reset();
+        active.reset();
         return {};
     }
 
@@ -2231,7 +2543,10 @@ namespace rachis::vulkan
                                                    desc.stride,
                                                    desc.countBuffer,
                                                    desc.countOffset,
-                                                   sizeof(DispatchIndirectArguments));
+                                                   sizeof(DispatchIndirectArguments),
+                                                   capabilities_ != nullptr && capabilities_->dispatchIndirectCount &&
+                                                       countedDispatch_ != nullptr,
+                                                   capabilities_ != nullptr && capabilities_->multiDispatchIndirect);
         if (!arguments)
         {
             return std::unexpected(std::move(arguments.error()));
@@ -2240,10 +2555,82 @@ namespace rachis::vulkan
         {
             return {};
         }
-        table_->vkCmdDispatchIndirect(commandBuffer.native(), arguments->buffer, desc.argumentOffset);
-        if (auto* retained = retainSink(commandBuffer); retained != nullptr)
+        if (!arguments->counted)
+        {
+            auto* const retained = retainSink(commandBuffer);
+            if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
+            {
+                return reserved;
+            }
+            for (std::uint32_t index = 0; index < desc.maxDispatchCount; ++index)
+            {
+                table_->vkCmdDispatchIndirect(commandBuffer.native(),
+                                              arguments->buffer,
+                                              desc.argumentOffset +
+                                                  static_cast<VkDeviceSize>(index) * arguments->stride);
+            }
+            retainIndirectArguments(retained, *arguments);
+            return {};
+        }
+
+        if (arguments->argumentAddress == 0 || arguments->countAddress == 0 ||
+            (arguments->argumentAddress + desc.argumentOffset) % indirectArgumentAlignment != 0 ||
+            (arguments->countAddress + desc.countOffset) % indirectArgumentAlignment != 0)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "GPU-counted indirect dispatch requires device-addressable argument and count buffers whose "
+                "records start at 4-byte aligned device addresses.",
+            });
+        }
+        const auto queueType = commandBuffer.queueType();
+        if (auto prepared = countedDispatch_->prepare(queueType); !prepared)
+        {
+            return prepared;
+        }
+        auto records = countedDispatch_->allocateRecords(queueType, desc.maxDispatchCount);
+        if (!records)
+        {
+            return std::unexpected(std::move(records.error()));
+        }
+        auto* retained = retainSink(commandBuffer);
+        try
+        {
+            detail::reserveAdditional(commandBuffer.retained(), retained != nullptr ? 4U : 2U);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "GPU-counted indirect dispatch dependencies could not be retained.",
+            });
+        }
+
+        suspendConditionalRendering(commandBuffer);
+        countedDispatch_->record(commandBuffer.native(),
+                                 queueType,
+                                 VulkanCountedDispatchSource{
+                                     .arguments = arguments->argumentAddress + desc.argumentOffset,
+                                     .count = arguments->countAddress + desc.countOffset,
+                                     .stride = arguments->stride,
+                                     .maxCount = desc.maxDispatchCount,
+                                 },
+                                 *records);
+        restoreComputePipeline(commandBuffer);
+        resumeConditionalRendering(commandBuffer);
+        for (std::uint32_t index = 0; index < desc.maxDispatchCount; ++index)
+        {
+            table_->vkCmdDispatchIndirect(
+                commandBuffer.native(), records->buffer, static_cast<VkDeviceSize>(index) * countedDispatchRecordSize);
+        }
+        commandBuffer.retained().push_back(std::move(records->keepAlive));
+        commandBuffer.retained().push_back(std::move(records->parametersKeepAlive));
+        if (retained != nullptr)
         {
             retained->push_back(std::move(arguments->keepAlive));
+            retained->push_back(std::move(arguments->countKeepAlive));
         }
         return {};
     }
@@ -2721,17 +3108,24 @@ namespace rachis::vulkan
                 "The device does not support mesh shaders.",
             });
         }
-        auto arguments = validateIndirectArguments(resources_,
-                                                   desc.argumentBuffer,
-                                                   desc.argumentOffset,
-                                                   desc.maxDispatchCount,
-                                                   desc.stride,
-                                                   desc.countBuffer,
-                                                   desc.countOffset,
-                                                   sizeof(DispatchIndirectArguments),
-                                                   capabilities_->drawIndirectCount,
-                                                   capabilities_->multiDrawIndirect,
-                                                   maxDrawIndirectCount_);
+        const auto* const meshPipeline =
+            static_cast<const VulkanNativePipeline*>(commandBuffer.graphicsState().pipelineOwner.get());
+        if (auto prefix = validateDrawIndexPrefix(*meshPipeline, desc.drawIndexPrefix, desc.maxDispatchCount); !prefix)
+        {
+            return prefix;
+        }
+        auto arguments =
+            validateIndirectArguments(resources_,
+                                      desc.argumentBuffer,
+                                      desc.argumentOffset,
+                                      desc.maxDispatchCount,
+                                      desc.stride,
+                                      desc.countBuffer,
+                                      desc.countOffset,
+                                      prefixedRecordSize(sizeof(DispatchIndirectArguments), desc.drawIndexPrefix),
+                                      capabilities_->drawIndirectCount,
+                                      capabilities_->multiDrawIndirect,
+                                      maxDrawIndirectCount_);
         if (!arguments)
         {
             return std::unexpected(std::move(arguments.error()));
@@ -2755,11 +3149,16 @@ namespace rachis::vulkan
         {
             return {};
         }
+        auto* const retained = retainSink(commandBuffer);
+        if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
+        {
+            return reserved;
+        }
         if (arguments->counted)
         {
             table_->vkCmdDrawMeshTasksIndirectCountEXT(commandBuffer.native(),
                                                        arguments->buffer,
-                                                       desc.argumentOffset,
+                                                       nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
                                                        arguments->countBuffer,
                                                        desc.countOffset,
                                                        desc.maxDispatchCount,
@@ -2769,18 +3168,11 @@ namespace rachis::vulkan
         {
             table_->vkCmdDrawMeshTasksIndirectEXT(commandBuffer.native(),
                                                   arguments->buffer,
-                                                  desc.argumentOffset,
+                                                  nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
                                                   desc.maxDispatchCount,
                                                   arguments->stride);
         }
-        if (auto* retained = retainSink(commandBuffer); retained != nullptr)
-        {
-            retained->push_back(std::move(arguments->keepAlive));
-            if (arguments->countKeepAlive)
-            {
-                retained->push_back(std::move(arguments->countKeepAlive));
-            }
-        }
+        retainIndirectArguments(retained, *arguments);
         return {};
     }
 
@@ -2857,6 +3249,7 @@ namespace rachis::vulkan
         }
         auto* const pipeline = static_cast<const VulkanNativePipeline*>(state.pipelineOwner.get());
         return bindDescriptorSetBatch(bindings_,
+                                      resources_,
                                       table_,
                                       commandBuffer,
                                       retainSink(commandBuffer),
@@ -3082,7 +3475,8 @@ namespace rachis::vulkan
         }
         auto arguments = resources_->resolveBindingBuffer(desc.argumentBuffer);
         if (!arguments || !hasAny(arguments->desc.usage, BufferUsage::indirect) || arguments->deviceAddress == 0 ||
-            desc.argumentOffset % 4 != 0 || desc.argumentOffset > arguments->desc.size ||
+            desc.argumentOffset % 4 != 0 || (arguments->deviceAddress + desc.argumentOffset) % 4 != 0 ||
+            desc.argumentOffset > arguments->desc.size ||
             sizeof(DispatchIndirectArguments) > arguments->desc.size - desc.argumentOffset)
         {
             return std::unexpected(Error{

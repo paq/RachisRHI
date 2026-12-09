@@ -452,6 +452,22 @@ namespace rachis::metal
         metalTestingState().residencyCommitCount.fetch_add(1, std::memory_order_relaxed);
     }
 
+    void recordMetalIndirectClampEncode() noexcept
+    {
+        metalTestingState().indirectClampEncodeCount.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    void recordMetalIndirectClampScratch(id<MTLBuffer> scratch,
+                                         std::size_t recordsOffset,
+                                         std::size_t recordsBytes) noexcept
+    {
+        auto& state = metalTestingState();
+        std::scoped_lock const lock(state.mutex);
+        state.lastIndirectClampScratch = scratch;
+        state.lastIndirectClampRecordsOffset = recordsOffset;
+        state.lastIndirectClampRecordsBytes = recordsBytes;
+    }
+
     void recordMetalArgumentTableCreate() noexcept
     {
         metalTestingState().argumentTableCreateCount.fetch_add(1, std::memory_order_relaxed);
@@ -1313,6 +1329,65 @@ void rachis::metal::setFailNextPipelineCacheSerialize(bool fail) noexcept
     metalTestingState().failNextPipelineCacheSerialize = fail;
 }
 
+void rachis::metal::setFailNextDrawIndexTableGrowth(bool fail) noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    metalTestingState().failNextDrawIndexTableGrowth = fail;
+}
+
+void rachis::metal::setFailPushConstantSliceAfter(std::int64_t successes) noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    metalTestingState().failPushConstantSliceAfter = successes;
+}
+
+void rachis::metal::setFailNextBindingResidencyReserve(bool fail) noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    metalTestingState().failNextBindingResidencyReserve = fail;
+}
+
+bool rachis::metal::consumeInjectedMetalBindingResidencyReserveFailure() noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    return std::exchange(metalTestingState().failNextBindingResidencyReserve, false);
+}
+
+void rachis::metal::setFailNextLayoutStaging(bool fail) noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    metalTestingState().failNextLayoutStaging = fail;
+}
+
+bool rachis::metal::consumeInjectedMetalLayoutStagingFailure() noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    return std::exchange(metalTestingState().failNextLayoutStaging, false);
+}
+
+bool rachis::metal::consumeInjectedMetalDrawIndexTableGrowthFailure() noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    return std::exchange(metalTestingState().failNextDrawIndexTableGrowth, false);
+}
+
+bool rachis::metal::consumeInjectedMetalPushConstantSliceFailure() noexcept
+{
+    std::scoped_lock const lock(metalTestingState().mutex);
+    auto& remaining = metalTestingState().failPushConstantSliceAfter;
+    if (remaining < 0)
+    {
+        return false;
+    }
+    if (remaining == 0)
+    {
+        remaining = -1;
+        return true;
+    }
+    --remaining;
+    return false;
+}
+
 void rachis::metal::setPipelineCacheTemporaryDirectory(std::string_view directory)
 {
     std::scoped_lock const lock(metalTestingState().mutex);
@@ -1721,6 +1796,65 @@ void rachis::metal::holdNextCommitFeedback(std::shared_ptr<rachis::metal::MetalC
     }
 }
 
+void rachis::metal::holdNextSubmitAfterResidencyFold(std::shared_ptr<rachis::metal::MetalCommitFeedbackGate> gate)
+{
+    const std::scoped_lock lock(metalTestingState().mutex);
+    metalTestingState().nextSubmitFoldGate = std::move(gate);
+}
+
+void rachis::metal::waitAtMetalSubmitAfterResidencyFold() noexcept
+{
+    std::shared_ptr<rachis::metal::MetalCommitFeedbackGate> gate;
+    {
+        const std::scoped_lock lock(metalTestingState().mutex);
+        gate = std::move(metalTestingState().nextSubmitFoldGate);
+    }
+    if (gate != nullptr)
+    {
+        gate->waitUntilReleased();
+    }
+}
+
+void rachis::metal::holdNextSubmitOnGpu() noexcept
+{
+    const std::scoped_lock lock(metalTestingState().mutex);
+    metalTestingState().holdNextSubmitOnGpu = true;
+}
+
+void rachis::metal::releaseSubmitHeldOnGpu() noexcept
+{
+    id<MTLSharedEvent> event = nil;
+    {
+        const std::scoped_lock lock(metalTestingState().mutex);
+        metalTestingState().holdNextSubmitOnGpu = false;
+        event = metalTestingState().heldSubmitEvent;
+        metalTestingState().heldSubmitEvent = nil;
+    }
+    if (event != nil)
+    {
+        event.signaledValue = 1;
+    }
+}
+
+void rachis::metal::encodeHeldMetalSubmitGpuWait(id<MTLDevice> device, id<MTL4CommandQueue> queue) noexcept
+{
+    id<MTLSharedEvent> event = nil;
+    {
+        const std::scoped_lock lock(metalTestingState().mutex);
+        if (!metalTestingState().holdNextSubmitOnGpu)
+        {
+            return;
+        }
+        metalTestingState().holdNextSubmitOnGpu = false;
+        event = [device newSharedEvent];
+        metalTestingState().heldSubmitEvent = event;
+    }
+    if (event != nil)
+    {
+        [queue waitForEvent:event value:1];
+    }
+}
+
 void rachis::metal::holdNextCommandPoolReset(std::shared_ptr<rachis::metal::MetalCommitFeedbackGate> gate)
 {
     const std::scoped_lock lock(metalTestingState().mutex);
@@ -1775,6 +1909,31 @@ void* rachis::metal::boundNativeMetalDeviceHandle() noexcept
     return device != nullptr ? device->nativeMetalDeviceHandle() : nullptr;
 }
 
+rachis::metal::MetalBindingSetStorage rachis::metal::boundBindingSetStorage(rachis::BindingSetHandle set)
+{
+    const auto* device = boundMetalTestDevice();
+    return device != nullptr ? device->bindingSetStorageForTesting(set) : MetalBindingSetStorage{};
+}
+
+std::uint32_t rachis::metal::boundAppleGpuFamily() noexcept
+{
+    void* const handle = boundNativeMetalDeviceHandle();
+    if (handle == nullptr)
+    {
+        return 0;
+    }
+    id<MTLDevice> const device = (__bridge id<MTLDevice>)handle;
+    if ([device supportsFamily:MTLGPUFamilyApple9])
+    {
+        return 9;
+    }
+    if ([device supportsFamily:MTLGPUFamilyApple8])
+    {
+        return 8;
+    }
+    return [device supportsFamily:MTLGPUFamilyApple7] ? 7U : 0U;
+}
+
 std::uint64_t rachis::metal::boundSamplerGpuResourceId(rachis::SamplerHandle sampler) noexcept
 {
     const auto* device = boundMetalTestDevice();
@@ -1801,6 +1960,7 @@ void rachis::metal::resetRecordingTelemetry() noexcept
     state.pushConstantSliceSuballocateCount.store(0, std::memory_order_relaxed);
     state.renderTimestampVertexStageCount.store(0, std::memory_order_relaxed);
     state.renderTimestampFragmentStageCount.store(0, std::memory_order_relaxed);
+    state.indirectClampEncodeCount.store(0, std::memory_order_relaxed);
 }
 
 rachis::metal::MetalRecordingTelemetry rachis::metal::recordingTelemetry() noexcept
@@ -1817,7 +1977,24 @@ rachis::metal::MetalRecordingTelemetry rachis::metal::recordingTelemetry() noexc
         .pushConstantSuballocateCount = state.pushConstantSliceSuballocateCount.load(std::memory_order_relaxed),
         .renderTimestampVertexStageCount = state.renderTimestampVertexStageCount.load(std::memory_order_relaxed),
         .renderTimestampFragmentStageCount = state.renderTimestampFragmentStageCount.load(std::memory_order_relaxed),
+        .indirectClampEncodeCount = state.indirectClampEncodeCount.load(std::memory_order_relaxed),
     };
+}
+
+std::vector<std::uint32_t> rachis::metal::lastIndirectClampRecordWords()
+{
+    auto& state = metalTestingState();
+    std::scoped_lock const lock(state.mutex);
+    if (state.lastIndirectClampScratch == nil)
+    {
+        return {};
+    }
+    std::vector<std::uint32_t> words(state.lastIndirectClampRecordsBytes / sizeof(std::uint32_t));
+    std::memcpy(words.data(),
+                static_cast<const std::byte*>(state.lastIndirectClampScratch.contents) +
+                    state.lastIndirectClampRecordsOffset,
+                words.size() * sizeof(std::uint32_t));
+    return words;
 }
 
 std::size_t rachis::metal::autoreleasedObjectCount(const std::function<void()>& body)

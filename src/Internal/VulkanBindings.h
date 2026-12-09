@@ -87,6 +87,7 @@ namespace rachis::vulkan
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         std::vector<BindingLayoutEntry> entries;
         std::uint32_t dynamicBufferCount = 0;
+        std::uint32_t variableDescriptorCapacity = 0;
     };
 
     struct VulkanNativeBindingSet final
@@ -97,6 +98,8 @@ namespace rachis::vulkan
         VkDescriptorSetLayout setLayout = VK_NULL_HANDLE;
         std::uint32_t dynamicBufferCount = 0;
         std::span<const VulkanDynamicBufferBinding> dynamicBuffers = {};
+        std::span<const VulkanAccelerationStructureUse> accelerationStructureUses = {};
+        std::span<const std::shared_ptr<VulkanSwapchainImageLease>> swapchainLeases = {};
     };
 
     struct VulkanNativePipelineLayout final
@@ -107,6 +110,8 @@ namespace rachis::vulkan
         std::vector<PushConstantRange> pushConstantRanges = {};
         std::vector<PushConstantRange> nativePushConstantRanges = {};
         std::vector<VulkanNativeBindingLayout> sets = {};
+        bool drawIndex = false;
+        std::uint64_t fragmentOutputCapacity = std::numeric_limits<std::uint64_t>::max();
     };
 
     class VulkanBindingManager final
@@ -125,7 +130,8 @@ namespace rachis::vulkan
                         const DeviceCapabilities& capabilities,
                         const VulkanInstanceTable* instanceTable = nullptr,
                         VulkanBufferBindingLimits bufferLimits = {},
-                        VulkanDescriptorLimits descriptorLimits = {}) noexcept;
+                        VulkanDescriptorLimits descriptorLimits = {},
+                        VulkanDescriptorLimits updateAfterBindLimits = {}) noexcept;
         void setAccelerationManager(VulkanAccelerationManager* acceleration) noexcept;
         void shutdown() noexcept;
 
@@ -170,6 +176,7 @@ namespace rachis::vulkan
             std::uint32_t dynamicBufferCount = 0;
             std::optional<std::uint32_t> variableBinding;
             std::uint32_t variableDescriptorCapacity = 0;
+            bool updateAfterBind = false;
             std::string label;
             std::shared_ptr<LayoutKeepAlive> keepAlive;
         };
@@ -199,6 +206,7 @@ namespace rachis::vulkan
             BindingPoolVersionLease& operator=(BindingPoolVersionLease&&) = delete;
             std::shared_ptr<BindingPoolState> state;
             std::array<std::uint32_t, bindingTypeCount> counts{};
+            VkDescriptorPool nativePool = VK_NULL_HANDLE;
             VkDescriptorSet descriptorSet = VK_NULL_HANDLE;
             bool armed = false;
             ~BindingPoolVersionLease();
@@ -215,6 +223,9 @@ namespace rachis::vulkan
             VkDevice device = VK_NULL_HANDLE;
             const VolkDeviceTable* table = nullptr;
             VkDescriptorPool pool = VK_NULL_HANDLE;
+            VkDescriptorPool updateAfterBindPool = VK_NULL_HANDLE;
+            std::vector<VkDescriptorPoolSize> nativeSizes;
+            std::uint32_t nativeMaxSets = 0;
             std::uint32_t maxBindingSets = 0;
             std::uint32_t liveBindingSets = 0;
             std::array<std::uint32_t, bindingTypeCount> descriptorCapacity{};
@@ -228,6 +239,7 @@ namespace rachis::vulkan
         struct BindingSlot final
         {
             BindingType type = BindingType::uniformBuffer;
+            bool swapchainView = false;
             std::variant<std::monostate, BufferBinding, TextureViewHandle, SamplerHandle, AccelerationStructureHandle>
                 resource = {};
             std::shared_ptr<void> keepAlive = {};
@@ -235,8 +247,23 @@ namespace rachis::vulkan
             VkImageView imageView = VK_NULL_HANDLE;
             VkSampler sampler = VK_NULL_HANDLE;
             VkAccelerationStructureKHR accelerationStructure = VK_NULL_HANDLE;
+            VulkanAccelerationStructureUse accelerationStructureUse = {};
             std::uint64_t range = 0;
             std::uint64_t bufferSize = 0;
+        };
+
+        struct SwapchainViewLeases final
+        {
+            std::vector<std::shared_ptr<VulkanSwapchainImageLease>> leases;
+            std::vector<std::size_t> slotCounts;
+        };
+
+        struct StagedSlot final
+        {
+            std::size_t index = 0;
+            std::size_t write = 0;
+            BindingSlot slot;
+            std::shared_ptr<VulkanSwapchainImageLease> replacedSwapchainLease;
         };
 
     private:
@@ -247,13 +274,18 @@ namespace rachis::vulkan
             BindingSetVersion& operator=(const BindingSetVersion&) = delete;
             BindingSetVersion(BindingSetVersion&&) = delete;
             BindingSetVersion& operator=(BindingSetVersion&&) = delete;
+            ~BindingSetVersion();
             std::shared_ptr<BindingLayoutRecord> layout;
             std::shared_ptr<BindingPoolState> pool;
             std::shared_ptr<BindingPoolSetLease> poolSet;
-            std::vector<BindingSlot> slots;
+            std::shared_ptr<std::vector<BindingSlot>> slots;
             std::vector<VulkanDynamicBufferBinding> dynamicBuffers;
             std::uint32_t variableDescriptorCount = 0;
             std::shared_ptr<BindingPoolVersionLease> versionLease;
+            std::shared_ptr<const std::vector<VulkanAccelerationStructureUse>> accelerationStructureUses;
+            std::shared_ptr<const SwapchainViewLeases> swapchainViews;
+            std::vector<BindingSlot> superseded;
+            std::shared_ptr<BindingSetVersion> next;
         };
 
         struct BindingSetRecord final
@@ -284,6 +316,8 @@ namespace rachis::vulkan
             std::vector<PushConstantRange> pushConstantRanges;
             std::vector<PushConstantRange> nativePushConstantRanges;
             std::uint32_t pushConstantBytes = 0;
+            bool drawIndex = false;
+            std::uint64_t fragmentOutputCapacity = std::numeric_limits<std::uint64_t>::max();
             std::string label;
             std::shared_ptr<PipelineLayoutKeepAlive> keepAlive;
         };
@@ -294,7 +328,10 @@ namespace rachis::vulkan
             const BindingLayoutRecord& record) const;
         [[nodiscard]] Status createNativeDescriptorPool(BindingPoolState& state,
                                                         std::span<const VkDescriptorPoolSize> poolSizes,
-                                                        std::uint32_t maxSets) const;
+                                                        std::uint32_t maxSets,
+                                                        VkDescriptorPoolCreateFlags extraFlags,
+                                                        VkDescriptorPool& target) const;
+        [[nodiscard]] Result<VkDescriptorPool> nativePoolLocked(BindingPoolState& pool, bool updateAfterBind) const;
         [[nodiscard]] Result<LayoutAndPool> findLayoutAndPool(BindingLayoutHandle layout, BindingPoolHandle pool) const;
         [[nodiscard]] static std::shared_ptr<BindingSetVersion> makeUnallocatedVersion(
             std::shared_ptr<BindingLayoutRecord> layout,
@@ -317,6 +354,14 @@ namespace rachis::vulkan
                                                        const std::shared_ptr<BindingSetRecord>& current,
                                                        std::shared_ptr<BindingSetVersion> version,
                                                        std::span<const BindingWrite> writes);
+        [[nodiscard]] Status publishInPlaceUpdate(BindingSetHandle set,
+                                                  const std::shared_ptr<BindingSetRecord>& current,
+                                                  std::vector<StagedSlot> staged,
+                                                  std::span<const BindingWrite> writes);
+        [[nodiscard]] std::vector<BindingSlot> snapshotSlots(const BindingSetRecord& record) const;
+        [[nodiscard]] Result<std::vector<StagedSlot>> stageSlots(VulkanResourceAllocator& resources,
+                                                                 const BindingSetRecord& record,
+                                                                 std::span<const BindingWrite> writes) const;
         [[nodiscard]] Result<std::vector<std::shared_ptr<BindingLayoutRecord>>> findPipelineSetLayouts(
             std::span<const BindingLayoutHandle> bindingLayouts) const;
         [[nodiscard]] Result<std::shared_ptr<PipelineLayoutKeepAlive>> createNativePipelineLayout(
@@ -327,13 +372,16 @@ namespace rachis::vulkan
         const VulkanInstanceTable* instanceTable_ = nullptr;
         bool partiallyBoundSupported_ = false;
         bool variableDescriptorCountSupported_ = false;
+        bool updateAfterBindSupported_ = false;
         bool accelerationStructures_ = false;
         ShaderStage enabledShaderStages_ = coreShaderStages;
         VulkanAccelerationManager* accelerationManager_ = nullptr;
         std::uint32_t maxVariableResourceDescriptors_ = 0;
         std::uint32_t maxVariableSamplerDescriptors_ = 0;
+        std::uint32_t maxVariableBufferDescriptors_ = 0;
         VulkanBufferBindingLimits bufferLimits_{};
         VulkanDescriptorLimits descriptorLimits_{};
+        VulkanDescriptorLimits updateAfterBindLimits_{};
         mutable std::shared_mutex mutex_{};
         BindingUpdateStatistics statistics_{};
         detail::HandleTable<std::shared_ptr<BindingLayoutRecord>, BindingLayoutHandle> layouts_{};

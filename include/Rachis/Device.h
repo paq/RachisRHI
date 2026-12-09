@@ -235,12 +235,15 @@ namespace rachis
         std::uint32_t maxClipDistances = 0;
         std::uint32_t maxCullDistances = 0;
         std::uint32_t maxCombinedClipAndCullDistances = 0;
+        std::uint32_t maxDrawIndirectCount = std::numeric_limits<std::uint32_t>::max();
     };
 
     struct SubgroupCapabilities final
     {
         std::uint32_t minSize = 0;
         std::uint32_t maxSize = 0;
+
+        ShaderStage requiredSizeStages = ShaderStage::none;
     };
 
     struct TessellationCapabilities final
@@ -400,6 +403,10 @@ namespace rachis
         bool manualResidency = false;
         VertexInputCapabilities vertexInput = {};
         DeviceLimits limits = {};
+
+        bool shaderInt64AtomicStorageBuffer = false;
+        bool shaderDrawIndex = false;
+        bool updateAfterBindBindingArrays = false;
     };
 
     namespace detail
@@ -507,6 +514,11 @@ namespace rachis
                                         BufferHandle source,
                                         BufferHandle destination,
                                         std::span<const BufferCopyRegion> regions);
+        [[nodiscard]] Status fillBuffer(CommandBuffer& commandBuffer,
+                                        BufferHandle buffer,
+                                        std::uint64_t offset,
+                                        std::uint64_t size,
+                                        std::uint32_t value);
         [[nodiscard]] Status globalBarrier(CommandBuffer& commandBuffer, const GlobalBarrier& barrier);
         [[nodiscard]] Status bufferBarrier(CommandBuffer& commandBuffer, const BufferBarrier& barrier);
         [[nodiscard]] Status samplerFeedbackBarrier(CommandBuffer& commandBuffer,
@@ -532,6 +544,15 @@ namespace rachis
             CommandBuffer& commandBuffer, const BottomLevelAccelerationStructureInPlaceUpdateDesc& desc);
         [[nodiscard]] Status updateTopLevelAccelerationStructureInPlace(
             CommandBuffer& commandBuffer, const TopLevelAccelerationStructureInPlaceUpdateDesc& desc);
+        [[nodiscard]] Result<AccelerationStructureInstanceLayout> queryAccelerationStructureInstanceLayout() const;
+        [[nodiscard]] Result<std::uint64_t> queryAccelerationStructureReference(
+            AccelerationStructureHandle bottomLevel) const;
+        [[nodiscard]] Status buildTopLevelAccelerationStructureFromBuffer(
+            CommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferBuildDesc& desc);
+        [[nodiscard]] Status updateTopLevelAccelerationStructureFromBuffer(
+            CommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferUpdateDesc& desc);
+        [[nodiscard]] Status updateTopLevelAccelerationStructureInPlaceFromBuffer(
+            CommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc);
         [[nodiscard]] Status compactAccelerationStructure(CommandBuffer& commandBuffer,
                                                           const AccelerationStructureCompactionDesc& desc);
         [[nodiscard]] Status serializeAccelerationStructure(CommandBuffer& commandBuffer,
@@ -596,6 +617,9 @@ namespace rachis
                                          TextureHandle source,
                                          TextureHandle destination,
                                          std::span<const TextureCopyRegion> regions);
+        [[nodiscard]] Status clearStorageTexture(CommandBuffer& commandBuffer,
+                                                 TextureViewHandle view,
+                                                 const StorageTextureClearValue& value);
         [[nodiscard]] Status resolveTexture(CommandBuffer& commandBuffer, const TextureResolve& resolve);
         [[nodiscard]] Status generateMipmaps(CommandBuffer& commandBuffer, const TextureMipmapGeneration& generation);
         [[nodiscard]] Status textureBarrier(CommandBuffer& commandBuffer, const TextureBarrier& barrier);

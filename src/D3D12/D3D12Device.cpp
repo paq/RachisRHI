@@ -617,6 +617,7 @@ namespace rachis::d3d12
             capabilities.indirectDrawBaseInstance = true;
             capabilities.multiDrawIndirect = true;
             capabilities.drawIndirectCount = true;
+            capabilities.shaderDrawIndex = true;
             capabilities.multiViewport = true;
             capabilities.occlusionQueries = true;
             capabilities.pipelineStatisticsQueries = true;
@@ -625,6 +626,7 @@ namespace rachis::d3d12
             capabilities.streamOutputStatisticsQueries = true;
             capabilities.conditionalExecution = true;
             capabilities.partiallyBoundBindingArrays = true;
+            capabilities.updateAfterBindBindingArrays = true;
             capabilities.persistentMapping = true;
             capabilities.mappedMemory = {
                 .hostCoherent = true,
@@ -738,6 +740,8 @@ namespace rachis::d3d12
                 capabilities.subgroup = {
                     .minSize = options1.WaveLaneCountMin,
                     .maxSize = options1.WaveLaneCountMax,
+                    .requiredSizeStages =
+                        capabilities.shaderModel >= ApiVersion{6, 6} ? ShaderStage::compute : ShaderStage::none,
                 };
             }
         }
@@ -859,13 +863,20 @@ namespace rachis::d3d12
         void detectInt64AtomicsAndMeshPipelineStatistics(ID3D12Device& device,
                                                          DeviceCapabilities& capabilities) noexcept
         {
+            const bool supportsShaderModel66 = capabilities.shaderModel >= ApiVersion{6, 6};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11{};
+            const bool descriptorHeapAtomics =
+                SUCCEEDED(device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &options11, sizeof(options11))) &&
+                options11.AtomicInt64OnDescriptorHeapResourceSupported != FALSE;
+            capabilities.shaderInt64AtomicStorageBuffer =
+                capabilities.shaderInt64 && supportsShaderModel66 && descriptorHeapAtomics;
+
             D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9{};
             if (FAILED(device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &options9, sizeof(options9))))
             {
                 return;
             }
 
-            const bool supportsShaderModel66 = capabilities.shaderModel >= ApiVersion{6, 6};
             capabilities.shaderInt64AtomicGroupShared = capabilities.shaderInt64 && supportsShaderModel66 &&
                                                         options9.AtomicInt64OnGroupSharedSupported != FALSE;
             capabilities.shaderInt64AtomicTypedResource = capabilities.shaderInt64 && supportsShaderModel66 &&
@@ -1600,7 +1611,8 @@ namespace rachis::d3d12
                                                    capabilities_.limits.maxFramebufferLayers,
                                                    capabilities_.maxMultiviewViewCount,
                                                    capabilities_.rayTracing,
-                                                   capabilities_.rayTracingLimits);
+                                                   capabilities_.rayTracingLimits,
+                                                   capabilities_.subgroup);
             if (!pipelines)
             {
                 return pipelines;
@@ -1897,6 +1909,27 @@ namespace rachis::d3d12
             return resources_.copyBufferRegions(queues_, commandBuffer, source, destination, regions);
         }
 
+        [[nodiscard]] Status fillBuffer(detail::BackendCommandBuffer& commandBuffer,
+                                        BufferHandle buffer,
+                                        std::uint64_t offset,
+                                        std::uint64_t size,
+                                        std::uint32_t value) override
+        {
+            return resources_.fillBuffer(queues_, bindings_, commandBuffer, buffer, offset, size, value);
+        }
+
+        [[nodiscard]] Status clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
+                                                 TextureViewHandle view,
+                                                 const StorageTextureClearValue& value) override
+        {
+            auto native = views_.nativeTextureView(view);
+            if (!native)
+            {
+                return std::unexpected(std::move(native.error()));
+            }
+            return resources_.clearStorageTexture(queues_, bindings_, commandBuffer, *native, value);
+        }
+
         [[nodiscard]] Status bufferBarrier(detail::BackendCommandBuffer& commandBuffer,
                                            const BufferBarrier& barrier) override
         {
@@ -1982,6 +2015,39 @@ namespace rachis::d3d12
             const TopLevelAccelerationStructureInPlaceUpdateDesc& desc) override
         {
             return resources_.updateTopLevelAccelerationStructureInPlace(queues_, commandBuffer, desc);
+        }
+
+        [[nodiscard]] Result<AccelerationStructureInstanceLayout> queryAccelerationStructureInstanceLayout()
+            const override
+        {
+            return resources_.queryAccelerationStructureInstanceLayout();
+        }
+
+        [[nodiscard]] Result<std::uint64_t> queryAccelerationStructureReference(
+            AccelerationStructureHandle bottomLevel) const override
+        {
+            return resources_.queryAccelerationStructureReference(bottomLevel);
+        }
+
+        [[nodiscard]] Status buildTopLevelAccelerationStructureFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferBuildDesc& desc) override
+        {
+            return resources_.buildTopLevelAccelerationStructureFromBuffer(queues_, commandBuffer, desc);
+        }
+
+        [[nodiscard]] Status updateTopLevelAccelerationStructureFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferUpdateDesc& desc) override
+        {
+            return resources_.updateTopLevelAccelerationStructureFromBuffer(queues_, commandBuffer, desc);
+        }
+
+        [[nodiscard]] Status updateTopLevelAccelerationStructureInPlaceFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc) override
+        {
+            return resources_.updateTopLevelAccelerationStructureInPlaceFromBuffer(queues_, commandBuffer, desc);
         }
 
         [[nodiscard]] Status compactAccelerationStructure(detail::BackendCommandBuffer& commandBuffer,

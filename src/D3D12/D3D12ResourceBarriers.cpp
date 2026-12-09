@@ -77,12 +77,16 @@ namespace rachis::d3d12
             {
                 result |= D3D12_BARRIER_SYNC_COPY_RAYTRACING_ACCELERATION_STRUCTURE;
             }
+            if (hasAny(sync, EnhancedBarrierSync::clearUnorderedAccessView))
+            {
+                result |= D3D12_BARRIER_SYNC_CLEAR_UNORDERED_ACCESS_VIEW;
+            }
             return result;
         }
 
-        [[nodiscard]] D3D12_BARRIER_SYNC nativeSync(PipelineStage stages) noexcept
+        [[nodiscard]] D3D12_BARRIER_SYNC nativeSync(PipelineStage stages, Access access) noexcept
         {
-            return toNativeBarrierSync(translateEnhancedSync(stages));
+            return toNativeBarrierSync(translateEnhancedSync(stages, access));
         }
 
         [[nodiscard]] D3D12_BARRIER_ACCESS toNativeBarrierAccess(EnhancedBarrierAccess access) noexcept
@@ -416,7 +420,7 @@ namespace rachis::d3d12
             const auto subresources = toNativeSubresourceRange(range);
             return std::array{
                 D3D12_TEXTURE_BARRIER{
-                    .SyncBefore = nativeSync(barrier.stagesBefore),
+                    .SyncBefore = nativeSync(barrier.stagesBefore, barrier.accessBefore),
                     .SyncAfter = initializationSync,
                     .AccessBefore = nativeAccess(barrier.accessBefore),
                     .AccessAfter = initializationAccess,
@@ -428,7 +432,7 @@ namespace rachis::d3d12
                 },
                 D3D12_TEXTURE_BARRIER{
                     .SyncBefore = initializationSync,
-                    .SyncAfter = nativeSync(barrier.stagesAfter),
+                    .SyncAfter = nativeSync(barrier.stagesAfter, barrier.accessAfter),
                     .AccessBefore = initializationAccess,
                     .AccessAfter = nativeAccess(barrier.accessAfter),
                     .LayoutBefore = initializationLayout,
@@ -993,8 +997,8 @@ namespace rachis::d3d12
         [[nodiscard]] D3D12_GLOBAL_BARRIER enhancedGlobalBarrier(const GlobalBarrier& barrier) noexcept
         {
             return D3D12_GLOBAL_BARRIER{
-                .SyncBefore = nativeSync(barrier.stagesBefore),
-                .SyncAfter = nativeSync(barrier.stagesAfter),
+                .SyncBefore = nativeSync(barrier.stagesBefore, barrier.accessBefore),
+                .SyncAfter = nativeSync(barrier.stagesAfter, barrier.accessAfter),
                 .AccessBefore = nativeAccess(barrier.accessBefore),
                 .AccessAfter = nativeAccess(barrier.accessAfter),
             };
@@ -1003,8 +1007,8 @@ namespace rachis::d3d12
         [[nodiscard]] D3D12_BUFFER_BARRIER enhancedBufferBarrier(const PreparedBufferBarrier& prepared)
         {
             return D3D12_BUFFER_BARRIER{
-                .SyncBefore = nativeSync(prepared.barrier.stagesBefore),
-                .SyncAfter = nativeSync(prepared.barrier.stagesAfter),
+                .SyncBefore = nativeSync(prepared.barrier.stagesBefore, prepared.barrier.accessBefore),
+                .SyncAfter = nativeSync(prepared.barrier.stagesAfter, prepared.barrier.accessAfter),
                 .AccessBefore = nativeAccess(prepared.barrier.accessBefore),
                 .AccessAfter = nativeAccess(prepared.barrier.accessAfter),
                 .pResource = prepared.resource->resource.Get(),
@@ -1027,8 +1031,8 @@ namespace rachis::d3d12
                                                                    QueueType queueType)
         {
             return D3D12_TEXTURE_BARRIER{
-                .SyncBefore = nativeSync(barrier.stagesBefore),
-                .SyncAfter = nativeSync(barrier.stagesAfter),
+                .SyncBefore = nativeSync(barrier.stagesBefore, barrier.accessBefore),
+                .SyncAfter = nativeSync(barrier.stagesAfter, barrier.accessAfter),
                 .AccessBefore = nativeAccess(barrier.accessBefore),
                 .AccessAfter = nativeAccess(barrier.accessAfter),
                 .LayoutBefore = nativeLayout(barrier.layoutBefore, queueType),
@@ -1044,8 +1048,8 @@ namespace rachis::d3d12
             const PreparedSamplerFeedbackBarrier& prepared, QueueType queueType)
         {
             return D3D12_TEXTURE_BARRIER{
-                .SyncBefore = nativeSync(prepared.barrier.stagesBefore),
-                .SyncAfter = nativeSync(prepared.barrier.stagesAfter),
+                .SyncBefore = nativeSync(prepared.barrier.stagesBefore, prepared.barrier.accessBefore),
+                .SyncAfter = nativeSync(prepared.barrier.stagesAfter, prepared.barrier.accessAfter),
                 .AccessBefore = nativeAccess(prepared.barrier.accessBefore),
                 .AccessAfter = nativeAccess(prepared.barrier.accessAfter),
                 .LayoutBefore = nativeLayout(prepared.barrier.layoutBefore, queueType),
@@ -1529,12 +1533,22 @@ namespace rachis::d3d12
                             std::optional<Error> mismatch;
                             forEachTextureSubresource(*item.resource, item.range, [&](std::uint32_t subresource) {
                                 const auto left = use->layoutLeft(subresource);
+                                const auto required = use->earlierRequirement(
+                                    subresource, item.barrier.layoutBefore, TextureLayout::undefined);
                                 if (!mismatch.has_value() && left.has_value() && *left != item.barrier.layoutBefore)
                                 {
                                     mismatch = textureLayoutMismatch(item.barrier.layoutBefore,
                                                                      *left,
                                                                      subresource,
                                                                      "this command buffer leaves it in");
+                                }
+                                if (!mismatch.has_value() && required.has_value())
+                                {
+                                    mismatch =
+                                        textureLayoutMismatch(item.barrier.layoutBefore,
+                                                              *required,
+                                                              subresource,
+                                                              "an earlier copy in this command buffer needs it in");
                                 }
                             });
                             if (mismatch.has_value())
@@ -1633,6 +1647,15 @@ namespace rachis::d3d12
                         mismatch =
                             textureLayoutMismatch(before, *left, subresource, "this command buffer leaves it in");
                     }
+                    const auto required =
+                        earlier == sequence.end() && use != nullptr && before != TextureLayout::undefined
+                            ? use->earlierRequirement(subresource, before, TextureLayout::undefined)
+                            : std::nullopt;
+                    if (!mismatch.has_value() && required.has_value())
+                    {
+                        mismatch = textureLayoutMismatch(
+                            before, *required, subresource, "an earlier copy in this command buffer needs it in");
+                    }
                     sequence[key] = ordered.layoutBarrier.layoutAfter;
                 });
                 if (mismatch.has_value())
@@ -1709,6 +1732,10 @@ namespace rachis::d3d12
                 auto found = pending_.find(useIndex);
                 if (found == pending_.end())
                 {
+                    if (test::nextLegacyOrderedStateCopyFailure().exchange(false, std::memory_order_relaxed))
+                    {
+                        throw std::bad_alloc{};
+                    }
                     found = pending_.emplace(useIndex, (*recording_)[useIndex]).first;
                 }
                 auto change = trackedLegacyStateChange(barrier, texture, range, queueType, found->second, useIndex);
@@ -1798,11 +1825,12 @@ namespace rachis::d3d12
                                          const PreparedBufferAliasActivation& prepared,
                                          const BufferAliasActivation& activation)
         {
+            const auto plan = planEnhancedBufferAliasActivation(activation);
             const D3D12_BUFFER_BARRIER deactivation{
-                .SyncBefore = nativeSync(activation.stagesBefore),
-                .SyncAfter = nativeSync(activation.stagesAfter),
-                .AccessBefore = nativeAccess(activation.accessBefore),
-                .AccessAfter = D3D12_BARRIER_ACCESS_NO_ACCESS,
+                .SyncBefore = toNativeBarrierSync(plan.deactivation.syncBefore),
+                .SyncAfter = toNativeBarrierSync(plan.deactivation.syncAfter),
+                .AccessBefore = toNativeBarrierAccess(plan.deactivation.accessBefore),
+                .AccessAfter = toNativeBarrierAccess(plan.deactivation.accessAfter),
                 .pResource = prepared.before->resource.Get(),
                 .Offset = 0,
                 .Size = prepared.before->desc.size,
@@ -1815,10 +1843,10 @@ namespace rachis::d3d12
             commandList.Barrier(1, &group);
 
             const D3D12_BUFFER_BARRIER activationBarrier{
-                .SyncBefore = nativeSync(activation.stagesBefore),
-                .SyncAfter = nativeSync(activation.stagesAfter),
-                .AccessBefore = D3D12_BARRIER_ACCESS_NO_ACCESS,
-                .AccessAfter = nativeAccess(activation.accessAfter),
+                .SyncBefore = toNativeBarrierSync(plan.activation.syncBefore),
+                .SyncAfter = toNativeBarrierSync(plan.activation.syncAfter),
+                .AccessBefore = toNativeBarrierAccess(plan.activation.accessBefore),
+                .AccessAfter = toNativeBarrierAccess(plan.activation.accessAfter),
                 .pResource = prepared.after->resource.Get(),
                 .Offset = 0,
                 .Size = prepared.after->desc.size,
@@ -1947,19 +1975,196 @@ namespace rachis::d3d12
 
     } // namespace
 
+    Result<TextureLayoutUse> resource_detail::prepareTextureLayoutUse(QueueManager& queues,
+                                                                      detail::BackendCommandBuffer& commandBuffer,
+                                                                      const TextureRecord& texture,
+                                                                      const TextureSubresourceRange& subresources,
+                                                                      TextureLayout layout,
+                                                                      Access access,
+                                                                      bool enhancedBarriers,
+                                                                      std::string_view operation)
+    {
+        auto range = nativeTextureRange(texture, subresources);
+        if (!range)
+        {
+            return std::unexpected(std::move(range.error()));
+        }
+        if (texture.legacyStates == nullptr)
+        {
+            return TextureLayoutUse{.layout = layout};
+        }
+        auto recording = queues.legacyTextureStates(commandBuffer);
+        if (!recording)
+        {
+            return std::unexpected(std::move(recording.error()));
+        }
+        try
+        {
+            TextureLayoutUse prepared{
+                .recording = *recording,
+                .layout = layout,
+            };
+            if (!enhancedBarriers)
+            {
+                prepared.legacyState = legacyTextureState(layout, access, commandBuffer.queueType());
+            }
+            prepared.subresources.reserve(subresourceCount(*range));
+            forEachTextureSubresource(
+                texture, *range, [&](std::uint32_t subresource) { prepared.subresources.push_back(subresource); });
+            if (const auto* use = (*recording)->find(texture.legacyStates.get()); use != nullptr)
+            {
+                for (const auto subresource : prepared.subresources)
+                {
+                    const auto left = use->layoutLeft(subresource);
+                    if (left.has_value() && *left != layout)
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::invalidState,
+                            0,
+                            std::string(operation) + " requires the " + std::string(textureLayoutName(layout)) +
+                                " layout, but this command buffer leaves subresource " + std::to_string(subresource) +
+                                " in " + std::string(textureLayoutName(*left)) + ".",
+                        });
+                    }
+                    if (const auto required = use->earlierRequirement(subresource, layout, TextureLayout::undefined);
+                        required.has_value())
+                    {
+                        return std::unexpected(
+                            textureLayoutRequirementMismatch(operation,
+                                                             layout,
+                                                             TextureLayout::undefined,
+                                                             *required,
+                                                             subresource,
+                                                             "an earlier copy in this command buffer needs"));
+                    }
+                }
+            }
+            prepared.use = (*recording)->use(texture.legacyStates);
+            return prepared;
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Failed to track the texture layout of a recorded command.",
+            });
+        }
+    }
+
+    void resource_detail::commitTextureLayoutUse(const TextureLayoutUse& use) noexcept
+    {
+        if (use.recording == nullptr)
+        {
+            return;
+        }
+        auto& tracked = (*use.recording)[use.use];
+        for (const auto subresource : use.subresources)
+        {
+            tracked.recordLayout(subresource, use.layout, use.layout);
+            if (use.legacyState.has_value())
+            {
+                tracked.transition(subresource, *use.legacyState, *use.legacyState, false);
+            }
+        }
+    }
+
+    Result<TextureLayoutRequirement> resource_detail::prepareTextureLayoutRequirement(
+        LegacyTextureStateRecording& recording,
+        const TextureRecord& texture,
+        std::span<const std::uint32_t> subresources,
+        TextureLayout layout,
+        TextureLayout alternative,
+        std::string_view operation)
+    {
+        if (texture.legacyStates == nullptr || subresources.empty())
+        {
+            return TextureLayoutRequirement{};
+        }
+        try
+        {
+            if (const auto* use = recording.find(texture.legacyStates.get()); use != nullptr)
+            {
+                for (const auto subresource : subresources)
+                {
+                    if (const auto left = use->layoutLeft(subresource);
+                        left.has_value() && *left != layout && *left != alternative)
+                    {
+                        return std::unexpected(textureLayoutRequirementMismatch(
+                            operation, layout, alternative, *left, subresource, "this command buffer leaves"));
+                    }
+                    if (const auto required = use->earlierRequirement(subresource, layout, alternative);
+                        required.has_value())
+                    {
+                        return std::unexpected(
+                            textureLayoutRequirementMismatch(operation,
+                                                             layout,
+                                                             alternative,
+                                                             *required,
+                                                             subresource,
+                                                             "an earlier copy in this command buffer needs"));
+                    }
+                }
+            }
+            TextureLayoutRequirement prepared{
+                .recording = &recording,
+                .subresources = subresources,
+                .layout = layout,
+                .alternative = alternative,
+            };
+            prepared.use = recording.use(texture.legacyStates);
+            return prepared;
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Failed to track the texture layout of a recorded copy.",
+            });
+        }
+    }
+
+    void resource_detail::commitTextureLayoutRequirement(const TextureLayoutRequirement& requirement) noexcept
+    {
+        if (requirement.recording == nullptr)
+        {
+            return;
+        }
+        auto& tracked = (*requirement.recording)[requirement.use];
+        for (const auto subresource : requirement.subresources)
+        {
+            tracked.requireLayout(subresource, requirement.layout, requirement.alternative);
+        }
+    }
+
     struct NativeTextureBarrierSequence::Impl final
     {
         ComPtr<ID3D12GraphicsCommandList7> enhancedCommandList;
         std::vector<OrderedTextureBarrier> barriers;
         LegacyTextureStateRecording* legacyStates = nullptr;
         LegacyTextureStateRecording* layoutStates = nullptr;
+        std::size_t insertedFrom = 0;
+        std::size_t insertedTo = 0;
+        bool recorded = false;
     };
 
     NativeTextureBarrierSequence::NativeTextureBarrierSequence() : impl_(std::make_unique<Impl>())
     {
     }
 
-    NativeTextureBarrierSequence::~NativeTextureBarrierSequence() = default;
+    NativeTextureBarrierSequence::~NativeTextureBarrierSequence()
+    {
+        if (impl_ == nullptr || impl_->recorded || impl_->layoutStates == nullptr)
+        {
+            return;
+        }
+        auto& recording = *impl_->layoutStates;
+        if (recording.uses().size() == impl_->insertedTo)
+        {
+            recording.truncate(impl_->insertedFrom);
+        }
+    }
     NativeTextureBarrierSequence::NativeTextureBarrierSequence(NativeTextureBarrierSequence&&) noexcept = default;
     NativeTextureBarrierSequence& NativeTextureBarrierSequence::operator=(NativeTextureBarrierSequence&&) noexcept =
         default;
@@ -1977,6 +2182,7 @@ namespace rachis::d3d12
             return;
         }
 
+        impl_->recorded = true;
         const auto& barrier = impl_->barriers[index];
         if (impl_->enhancedCommandList != nullptr)
         {
@@ -2312,6 +2518,7 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(layoutRecording.error()));
         }
+        LegacyTextureStateInsertionGuard insertions(*layoutRecording);
         auto layoutUses = prepareTextureBarrierLayouts(**layoutRecording, (*prepared)->textures);
         if (!layoutUses)
         {
@@ -2341,6 +2548,7 @@ namespace rachis::d3d12
         if (recorded)
         {
             recordTextureBarrierLayouts(**layoutRecording, (*prepared)->textures, *layoutUses);
+            insertions.commit();
         }
         return recorded;
     }
@@ -2379,6 +2587,8 @@ namespace rachis::d3d12
             return std::unexpected(std::move(layoutRecording.error()));
         }
         result.impl_->layoutStates = *layoutRecording;
+        result.impl_->insertedFrom = (**layoutRecording).uses().size();
+        result.impl_->insertedTo = result.impl_->insertedFrom;
         try
         {
             result.impl_->barriers.reserve(barriers.size());
@@ -2422,6 +2632,7 @@ namespace rachis::d3d12
                                                             commandBuffer.queueType(),
                                                             impl_->enhancedBarriers,
                                                             legacyStates ? &*legacyStates : nullptr);
+                result.impl_->insertedTo = (**layoutRecording).uses().size();
                 if (!ordered)
                 {
                     return std::unexpected(std::move(ordered.error()));
@@ -2430,6 +2641,7 @@ namespace rachis::d3d12
                 if (ordered->resource->legacyStates != nullptr)
                 {
                     ordered->layoutUse = (**layoutRecording).use(ordered->resource->legacyStates);
+                    result.impl_->insertedTo = (**layoutRecording).uses().size();
                 }
                 result.impl_->barriers.push_back(std::move(*ordered));
             }
@@ -2441,6 +2653,7 @@ namespace rachis::d3d12
         }
         catch (const std::bad_alloc&)
         {
+            result.impl_->insertedTo = (**layoutRecording).uses().size();
             return std::unexpected(Error{
                 ErrorCode::outOfMemory,
                 0,
@@ -2517,6 +2730,7 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(afterRange.error()));
         }
+        LegacyTextureStateInsertionGuard insertions(*layoutRecording);
         std::size_t afterUse = untrackedLegacyTexture;
         try
         {
@@ -2551,6 +2765,7 @@ namespace rachis::d3d12
                                                       .layoutBefore = TextureLayout::undefined,
                                                       .layoutAfter = activation.layoutAfter});
         }
+        insertions.commit();
         return {};
     }
 
