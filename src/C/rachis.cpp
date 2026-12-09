@@ -1592,6 +1592,7 @@ extern "C"
             output->max_draw_indirect_count = capabilities->limits.maxDrawIndirectCount;
             output->independent_front_and_back_stencil_reference =
                 flag(capabilities->independentFrontAndBackStencilReference);
+            output->reserved2 = 0;
             return RACHIS_STATUS_OK;
         });
     }

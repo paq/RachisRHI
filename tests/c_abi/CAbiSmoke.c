@@ -9,6 +9,7 @@ _Static_assert(sizeof(rachis_draw_indirect_arguments) == 16, "a draw record is f
 _Static_assert(sizeof(rachis_draw_indexed_indirect_arguments) == 20, "an indexed draw record is five words");
 _Static_assert(sizeof(rachis_binding_layout_entry) == 20, "a binding layout entry is five words");
 _Static_assert(sizeof(rachis_storage_texture_clear_value) == 52, "a clear value is a type and three vectors");
+_Static_assert(sizeof(rachis_device_capabilities) == 240, "device capabilities have no implicit tail padding");
 _Static_assert(sizeof(rachis_format_properties) == 24, "format properties are six words");
 _Static_assert(sizeof(rachis_stencil_face_state) == 16, "a stencil face state is four words");
 _Static_assert(sizeof(rachis_depth_stencil_state) == 60, "depth-stencil state has no padding");
@@ -57,6 +58,7 @@ int main(void)
         .queue_type = RACHIS_QUEUE_COPY,
         .max_command_buffers = 1,
     };
+    rachis_format_properties formatProperties = {.struct_size = sizeof(rachis_format_properties)};
     int ok = 0;
 
     if (rachis_abi_version() != RACHIS_ABI_VERSION)
@@ -76,6 +78,17 @@ int main(void)
         {
             goto cleanup;
         }
+    }
+    if (!check(rachis_device_query_format_properties(device, RACHIS_FORMAT_RGBA8_UNORM, &formatProperties, &error),
+               &error,
+               "query format properties"))
+    {
+        goto cleanup;
+    }
+    if ((formatProperties.features & RACHIS_FORMAT_FEATURE_TEXTURE_2D) == 0)
+    {
+        fprintf(stderr, "RGBA8_UNORM missing TEXTURE_2D feature\n");
+        goto cleanup;
     }
     if (!check(rachis_buffer_create(device, &bufferDesc, &upload, &error), &error, "create upload"))
     {

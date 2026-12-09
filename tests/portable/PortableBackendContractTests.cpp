@@ -4303,13 +4303,12 @@ namespace
                                 rachis::TextureHandle texture,
                                 const rachis::TextureBarrier& barrier)
     {
-        for (const auto aspect : {rachis::TextureAspect::depth, rachis::TextureAspect::stencil})
-        {
-            auto planeBarrier = barrier;
-            planeBarrier.texture = texture;
-            planeBarrier.subresources.aspect = aspect;
-            REQUIRE(device.textureBarrier(command, planeBarrier).has_value());
-        }
+        std::array<rachis::TextureBarrier, 2> barriers{barrier, barrier};
+        barriers[0].texture = texture;
+        barriers[0].subresources.aspect = rachis::TextureAspect::depth;
+        barriers[1].texture = texture;
+        barriers[1].subresources.aspect = rachis::TextureAspect::stencil;
+        REQUIRE(device.resourceBarriers(command, {.textureBarriers = barriers}).has_value());
     }
 
 } // namespace

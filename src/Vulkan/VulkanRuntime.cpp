@@ -1940,6 +1940,7 @@ namespace rachis::vulkan
             if (record.report.khrPortabilitySubset)
             {
                 record.imageViewFormatSwizzle = features.portabilitySubset.imageViewFormatSwizzle == VK_TRUE;
+                record.separateStencilMaskRef = features.portabilitySubset.separateStencilMaskRef == VK_TRUE;
             }
 #endif
         }
@@ -3162,7 +3163,7 @@ namespace rachis::vulkan
             capabilities.maxMultiviewViewCount = capabilities.multiviewRendering ? record.maxMultiviewViewCount : 0;
             capabilities.multiViewport = record.multiViewport && capabilities.limits.maxViewports > 1;
             capabilities.depthBoundsTest = record.depthBounds;
-            capabilities.independentFrontAndBackStencilReference = true;
+            capabilities.independentFrontAndBackStencilReference = record.separateStencilMaskRef;
             capabilities.wireframeRasterization = record.fillModeNonSolid;
             capabilities.dynamicDepthBias = true;
             capabilities.conservativeRasterization = record.conservativeRasterization;
@@ -3461,6 +3462,45 @@ namespace rachis::vulkan
             properties.colorResolveModes = ResolveModeMask::average;
         }
         return properties;
+    }
+
+    void applyVulkanDepthStencilResolveProperties(FormatProperties& properties,
+                                                  Format format,
+                                                  const VulkanPhysicalDeviceRecord& record) noexcept
+    {
+        if (!hasAny(properties.features, FormatFeature::depthStencilAttachment) ||
+            !(supportsSampleCount(properties.sampleCounts, 2) || supportsSampleCount(properties.sampleCounts, 4) ||
+              supportsSampleCount(properties.sampleCounts, 8)))
+        {
+            return;
+        }
+        auto mask = ResolveModeMask::none;
+        if ((record.depthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
+        {
+            mask = mask | ResolveModeMask::minimum;
+        }
+        if ((record.depthResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0)
+        {
+            mask = mask | ResolveModeMask::maximum;
+        }
+        properties.depthResolveModes = mask;
+        auto stencil = ResolveModeMask::none;
+        if (detail::formatHasStencil(format))
+        {
+            if ((record.stencilResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
+            {
+                stencil = stencil | ResolveModeMask::minimum;
+            }
+            if ((record.stencilResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0)
+            {
+                stencil = stencil | ResolveModeMask::maximum;
+            }
+            properties.stencilResolveModes = stencil;
+        }
+        if (mask != ResolveModeMask::none || stencil != ResolveModeMask::none)
+        {
+            properties.features |= FormatFeature::multisampleResolve;
+        }
     }
 
     void loadVulkanDeviceTable(VolkDeviceTable& table,

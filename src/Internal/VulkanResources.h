@@ -270,6 +270,7 @@ namespace rachis::vulkan
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
         [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
         void enableConditionalRendering(bool enabled) noexcept;
+        void enableSeparateDepthStencilLayouts(bool enabled) noexcept;
         void shutdown() noexcept;
 
         [[nodiscard]] Result<std::vector<MemoryBudget>> queryMemoryBudgets() const;
@@ -820,6 +821,7 @@ namespace rachis::vulkan
         PipelineStage barrierStages_ = corePipelineStages;
         bool allCommandsBarrierSources_ = false;
         bool conditionalRendering_ = false;
+        bool separateDepthStencilLayouts_ = true;
         std::mutex residencyPoolsMutex_;
         std::array<std::array<std::array<VmaPool, explicitResidencyPriorityCount>, VK_MAX_MEMORY_TYPES>,
                    residencyPoolClassCount>

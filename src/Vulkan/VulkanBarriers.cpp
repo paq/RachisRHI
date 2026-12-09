@@ -2181,6 +2181,74 @@ namespace rachis::vulkan
             resolved.layoutsAfter.push_back(barrier.layoutAfter);
             ranges.push_back(*range);
         }
+        if (!separateDepthStencilLayouts_)
+        {
+            ResolvedTextureBarriers coalesced;
+            coalesced.native.reserve(resolved.native.size());
+            coalesced.records.reserve(resolved.records.size());
+            coalesced.layoutsBefore.reserve(resolved.layoutsBefore.size());
+            coalesced.layoutsAfter.reserve(resolved.layoutsAfter.size());
+            std::vector<bool> consumed(resolved.native.size(), false);
+            constexpr VkImageAspectFlags combinedDepthStencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+            for (std::size_t index = 0; index < resolved.native.size(); ++index)
+            {
+                if (consumed[index])
+                {
+                    continue;
+                }
+                auto native = resolved.native[index];
+                auto* const record = resolved.records[index];
+                const auto layoutBefore = resolved.layoutsBefore[index];
+                const auto layoutAfter = resolved.layoutsAfter[index];
+                const bool packedDepthStencil =
+                    isDepthFormat(record->desc.format) && isStencilFormat(record->desc.format);
+                if (packedDepthStencil && native.subresourceRange.aspectMask != combinedDepthStencil)
+                {
+                    const VkImageAspectFlags needed = combinedDepthStencil ^ native.subresourceRange.aspectMask;
+                    bool matched = false;
+                    for (std::size_t peer = index + 1; peer < resolved.native.size(); ++peer)
+                    {
+                        if (consumed[peer] || resolved.records[peer] != record ||
+                            resolved.layoutsBefore[peer] != layoutBefore || resolved.layoutsAfter[peer] != layoutAfter)
+                        {
+                            continue;
+                        }
+                        const auto& other = resolved.native[peer];
+                        if (other.subresourceRange.aspectMask == needed &&
+                            other.subresourceRange.baseMipLevel == native.subresourceRange.baseMipLevel &&
+                            other.subresourceRange.levelCount == native.subresourceRange.levelCount &&
+                            other.subresourceRange.baseArrayLayer == native.subresourceRange.baseArrayLayer &&
+                            other.subresourceRange.layerCount == native.subresourceRange.layerCount &&
+                            other.srcStageMask == native.srcStageMask && other.srcAccessMask == native.srcAccessMask &&
+                            other.dstStageMask == native.dstStageMask && other.dstAccessMask == native.dstAccessMask &&
+                            other.oldLayout == native.oldLayout && other.newLayout == native.newLayout &&
+                            other.srcQueueFamilyIndex == native.srcQueueFamilyIndex &&
+                            other.dstQueueFamilyIndex == native.dstQueueFamilyIndex)
+                        {
+                            native.subresourceRange.aspectMask |= other.subresourceRange.aspectMask;
+                            consumed[peer] = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched)
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::unsupported,
+                            0,
+                            "Transitioning one plane of a packed depth-stencil texture requires "
+                            "separateDepthStencilLayouts; submit matching depth and stencil barriers in one batch.",
+                        });
+                    }
+                }
+                consumed[index] = true;
+                coalesced.native.push_back(native);
+                coalesced.records.push_back(record);
+                coalesced.layoutsBefore.push_back(layoutBefore);
+                coalesced.layoutsAfter.push_back(layoutAfter);
+            }
+            resolved = std::move(coalesced);
+        }
         return resolved;
     }
 

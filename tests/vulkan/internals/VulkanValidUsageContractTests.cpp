@@ -6093,4 +6093,241 @@ TEST_CASE("Vulkan acceleration-structure size queries accept a driver that needs
     resources.shutdown();
     gMock = nullptr;
 }
+
+TEST_CASE("Vulkan coalesces paired packed depth-stencil barriers when separateDepthStencilLayouts is disabled",
+          "[size:small][rhi][vulkan][vuid][layouts-mock]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    const auto table = makeMockDeviceTable();
+
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    const auto physical = fakeHandle<VkPhysicalDevice>(0x17);
+    const auto device = fakeHandle<VkDevice>(0x29);
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    const rachis::vulkan::VulkanQueueHandles queueHandles{
+        .graphics = fakeHandle<VkQueue>(0x39),
+        .compute = fakeHandle<VkQueue>(0x39),
+        .copy = fakeHandle<VkQueue>(0x39),
+        .families = families,
+    };
+
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(device, &table, &instanceTable, physical, families);
+    resources.enableSeparateDepthStencilLayouts(false);
+
+    rachis::vulkan::VulkanCommandAllocator commands;
+    commands.initialize(device, &table, queueHandles, 0xABC9, &resources);
+    const auto cmdPool = commands.createCommandPool({.queueType = rachis::QueueType::graphics, .maxCommandBuffers = 2});
+    REQUIRE(cmdPool.has_value());
+
+    const auto ds = resources.adoptSwapchainImage(
+        fakeHandle<VkImage>(0x6090),
+        {
+            .width = 8,
+            .height = 8,
+            .format = rachis::Format::d32FloatS8Uint,
+            .usage = rachis::TextureUsage::depthStencil | rachis::TextureUsage::copySource,
+        });
+    REQUIRE(ds.has_value());
+
+    {
+        auto cb = commands.acquireCommandBuffer(*cmdPool);
+        REQUIRE(cb.has_value());
+        auto& vkCb = static_cast<rachis::vulkan::VulkanCommandBuffer&>(**cb);
+
+        mock.imageBarriers.clear();
+        const rachis::TextureBarrier depthToWrite{
+            .texture = *ds,
+            .stagesAfter = rachis::PipelineStage::depthStencil,
+            .accessAfter = rachis::Access::depthStencilWrite,
+            .layoutAfter = rachis::TextureLayout::depthStencilWrite,
+            .subresources = {.aspect = rachis::TextureAspect::depth},
+        };
+        const auto singleDepth = resources.textureBarrier(vkCb.native(), rachis::QueueType::graphics, depthToWrite);
+        REQUIRE_FALSE(singleDepth.has_value());
+        CHECK(singleDepth.error().code == rachis::ErrorCode::unsupported);
+        CHECK(mock.imageBarriers.empty());
+
+        auto stencilToWrite = depthToWrite;
+        stencilToWrite.subresources.aspect = rachis::TextureAspect::stencil;
+        const auto singleStencil = resources.textureBarrier(vkCb.native(), rachis::QueueType::graphics, stencilToWrite);
+        REQUIRE_FALSE(singleStencil.has_value());
+        CHECK(singleStencil.error().code == rachis::ErrorCode::unsupported);
+        CHECK(mock.imageBarriers.empty());
+
+        auto mismatchedStencil = stencilToWrite;
+        mismatchedStencil.stagesAfter = rachis::PipelineStage::copy;
+        mismatchedStencil.accessAfter = rachis::Access::copySource;
+        mismatchedStencil.layoutAfter = rachis::TextureLayout::copySource;
+        const std::array mismatched{depthToWrite, mismatchedStencil};
+        const auto mismatchResult =
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = mismatched});
+        REQUIRE_FALSE(mismatchResult.has_value());
+        CHECK(mismatchResult.error().code == rachis::ErrorCode::unsupported);
+        CHECK(mock.imageBarriers.empty());
+
+        const std::array pairedToWrite{depthToWrite, stencilToWrite};
+        REQUIRE(
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = pairedToWrite})
+                .has_value());
+        REQUIRE(mock.imageBarriers.size() == 1);
+        CHECK(mock.imageBarriers[0].aspectMask ==
+              static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+        CHECK(mock.imageBarriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        CHECK(mock.imageBarriers[0].newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        const auto trackedDepth = resources.nativeTexture(*ds, vkCb.native(), {.aspect = rachis::TextureAspect::depth});
+        const auto trackedStencil =
+            resources.nativeTexture(*ds, vkCb.native(), {.aspect = rachis::TextureAspect::stencil});
+        REQUIRE(trackedDepth.has_value());
+        REQUIRE(trackedStencil.has_value());
+        CHECK(trackedDepth->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(trackedStencil->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        const rachis::TextureBarrier badEntryDepth{
+            .texture = *ds,
+            .stagesBefore = rachis::PipelineStage::copy,
+            .stagesAfter = rachis::PipelineStage::copy,
+            .accessBefore = rachis::Access::copySource,
+            .accessAfter = rachis::Access::copySource,
+            .layoutBefore = rachis::TextureLayout::copySource,
+            .layoutAfter = rachis::TextureLayout::copySource,
+            .subresources = {.aspect = rachis::TextureAspect::depth},
+        };
+        auto badEntryStencil = badEntryDepth;
+        badEntryStencil.subresources.aspect = rachis::TextureAspect::stencil;
+        const std::array badEntry{badEntryDepth, badEntryStencil};
+        const auto badEntryResult =
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = badEntry});
+        REQUIRE_FALSE(badEntryResult.has_value());
+        CHECK(badEntryResult.error().code == rachis::ErrorCode::invalidState);
+
+        mock.imageBarriers.clear();
+        const rachis::TextureBarrier depthToCopy{
+            .texture = *ds,
+            .stagesBefore = rachis::PipelineStage::depthStencil,
+            .stagesAfter = rachis::PipelineStage::copy,
+            .accessBefore = rachis::Access::depthStencilWrite,
+            .accessAfter = rachis::Access::copySource,
+            .layoutBefore = rachis::TextureLayout::depthStencilWrite,
+            .layoutAfter = rachis::TextureLayout::copySource,
+            .subresources = {.aspect = rachis::TextureAspect::depth},
+        };
+        auto stencilToCopy = depthToCopy;
+        stencilToCopy.subresources.aspect = rachis::TextureAspect::stencil;
+        const std::array pairedToCopy{depthToCopy, stencilToCopy};
+        REQUIRE(
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = pairedToCopy})
+                .has_value());
+        REQUIRE(mock.imageBarriers.size() == 1);
+        CHECK(mock.imageBarriers[0].aspectMask ==
+              static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+        CHECK(mock.imageBarriers[0].oldLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(mock.imageBarriers[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    }
+
+    commands.shutdown();
+    resources.shutdown();
+    gMock = nullptr;
+}
+
+TEST_CASE("Vulkan depth-stencil format properties require usable resolve modes and reflect separateStencilMaskRef",
+          "[size:small][rhi][vulkan][vuid]")
+{
+    rachis::vulkan::VulkanPhysicalDeviceRecord record{};
+    record.depthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    record.stencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+
+    rachis::FormatProperties depthOnly{};
+    depthOnly.features = rachis::FormatFeature::depthStencilAttachment;
+    depthOnly.sampleCounts = rachis::SampleCountMask::x1 | rachis::SampleCountMask::x4;
+    rachis::vulkan::applyVulkanDepthStencilResolveProperties(depthOnly, rachis::Format::d32Float, record);
+    CHECK_FALSE(rachis::hasAny(depthOnly.features, rachis::FormatFeature::multisampleResolve));
+    CHECK(depthOnly.depthResolveModes == rachis::ResolveModeMask::none);
+    CHECK(depthOnly.stencilResolveModes == rachis::ResolveModeMask::none);
+
+    record.depthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT | VK_RESOLVE_MODE_MIN_BIT;
+    rachis::vulkan::applyVulkanDepthStencilResolveProperties(depthOnly, rachis::Format::d32Float, record);
+    CHECK(rachis::hasAny(depthOnly.features, rachis::FormatFeature::multisampleResolve));
+    CHECK(depthOnly.depthResolveModes == rachis::ResolveModeMask::minimum);
+    CHECK(depthOnly.stencilResolveModes == rachis::ResolveModeMask::none);
+
+    rachis::FormatProperties packed{};
+    packed.features = rachis::FormatFeature::depthStencilAttachment;
+    packed.sampleCounts = rachis::SampleCountMask::x1 | rachis::SampleCountMask::x4;
+    record.depthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    record.stencilResolveModes = VK_RESOLVE_MODE_MAX_BIT;
+    rachis::vulkan::applyVulkanDepthStencilResolveProperties(packed, rachis::Format::d32FloatS8Uint, record);
+    CHECK(rachis::hasAny(packed.features, rachis::FormatFeature::multisampleResolve));
+    CHECK(packed.depthResolveModes == rachis::ResolveModeMask::none);
+    CHECK(packed.stencilResolveModes == rachis::ResolveModeMask::maximum);
+
+    const rachis::vulkan::VulkanInstanceTable instanceTable{};
+    CHECK(rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false)
+              .independentFrontAndBackStencilReference);
+    record.separateStencilMaskRef = false;
+    CHECK_FALSE(rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false)
+                    .independentFrontAndBackStencilReference);
+}
+
+TEST_CASE("Vulkan endConditionalExecution returns unsupported when VK_EXT_conditional_rendering is unavailable",
+          "[size:small][rhi][vulkan][vuid]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    auto table = makeMockDeviceTable();
+
+    const auto physical = fakeHandle<VkPhysicalDevice>(0x18);
+    const auto device = fakeHandle<VkDevice>(0x2A);
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    const rachis::vulkan::VulkanQueueHandles queueHandles{
+        .graphics = fakeHandle<VkQueue>(0x3A),
+        .compute = fakeHandle<VkQueue>(0x3A),
+        .copy = fakeHandle<VkQueue>(0x3A),
+        .families = families,
+    };
+
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(device, &table, nullptr, physical, families);
+    rachis::vulkan::VulkanCommandAllocator commands;
+    commands.initialize(device, &table, queueHandles, 0xABCA, &resources);
+    const auto cmdPool = commands.createCommandPool({.queueType = rachis::QueueType::graphics, .maxCommandBuffers = 1});
+    REQUIRE(cmdPool.has_value());
+
+    rachis::DeviceCapabilities caps{};
+    caps.conditionalExecution = false;
+    rachis::vulkan::VulkanGraphicsEncoder graphics;
+    graphics.initialize(device, &table, &caps, &resources, nullptr, nullptr);
+
+    {
+        auto cb = commands.acquireCommandBuffer(*cmdPool);
+        REQUIRE(cb.has_value());
+        auto& vkCb = static_cast<rachis::vulkan::VulkanCommandBuffer&>(**cb);
+
+        const auto unsupported = graphics.endConditionalExecution(vkCb);
+        REQUIRE_FALSE(unsupported.has_value());
+        CHECK(unsupported.error().code == rachis::ErrorCode::unsupported);
+
+        caps.conditionalExecution = true;
+        struct ConditionalDispatch final
+        {
+            static VKAPI_ATTR void VKAPI_CALL begin(VkCommandBuffer, const VkConditionalRenderingBeginInfoEXT*)
+            {
+            }
+            static VKAPI_ATTR void VKAPI_CALL end(VkCommandBuffer)
+            {
+            }
+        };
+        table.vkCmdBeginConditionalRenderingEXT = &ConditionalDispatch::begin;
+        table.vkCmdEndConditionalRenderingEXT = &ConditionalDispatch::end;
+        const auto noScope = graphics.endConditionalExecution(vkCb);
+        REQUIRE_FALSE(noScope.has_value());
+        CHECK(noScope.error().code == rachis::ErrorCode::invalidState);
+    }
+
+    commands.shutdown();
+    resources.shutdown();
+    gMock = nullptr;
+}
 #endif

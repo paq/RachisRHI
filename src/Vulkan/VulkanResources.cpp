@@ -875,6 +875,12 @@ namespace rachis::vulkan
         barrierStages_ = static_cast<PipelineStage>(enabled ? stages | conditional : stages & ~conditional);
     }
 
+    void VulkanResourceAllocator::enableSeparateDepthStencilLayouts(bool enabled) noexcept
+    {
+        const std::scoped_lock lock(mutex_);
+        separateDepthStencilLayouts_ = enabled;
+    }
+
 #ifdef RACHIS_TESTING
     void VulkanResourceAllocator::initializeDispatchForTesting(VkDevice device,
                                                                const VolkDeviceTable* table,
@@ -1045,6 +1051,7 @@ namespace rachis::vulkan
         barrierStages_ = corePipelineStages;
         allCommandsBarrierSources_ = false;
         conditionalRendering_ = false;
+        separateDepthStencilLayouts_ = true;
         maxMemoryAllocationSize_ = std::numeric_limits<std::uint64_t>::max();
         if (device_ != VK_NULL_HANDLE && table_ != nullptr && table_->vkDestroyCommandPool != nullptr &&
             transferPool_ != VK_NULL_HANDLE)

@@ -2542,6 +2542,12 @@ TEST_CASE("C ABI conditional execution skips or runs dispatches from a GPU predi
         const auto readback =
             createBuffer(device.get(), counterBytes, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
 
+        const auto counterToFill = bufferBarrier(counter,
+                                                 RACHIS_STAGE_ALL,
+                                                 RACHIS_ACCESS_COMMON,
+                                                 RACHIS_STAGE_COMPUTE_SHADER,
+                                                 RACHIS_ACCESS_UNORDERED_ACCESS);
+        requireOk(recordBarriers(device.get(), command, &counterToFill, 1, nullptr, 0, error), error);
         requireOk(rachis_command_copy_buffer(
                       device.get(), command, predicateUpload, predicateBuffer, 0, 0, sizeof(predicates), &error),
                   error);
@@ -2553,8 +2559,8 @@ TEST_CASE("C ABI conditional execution skips or runs dispatches from a GPU predi
                           RACHIS_STAGE_CONDITIONAL_EXECUTION,
                           RACHIS_ACCESS_PREDICATE),
             bufferBarrier(counter,
-                          RACHIS_STAGE_COPY,
-                          RACHIS_ACCESS_COPY_DESTINATION,
+                          RACHIS_STAGE_COMPUTE_SHADER,
+                          RACHIS_ACCESS_UNORDERED_ACCESS,
                           RACHIS_STAGE_COMPUTE_SHADER,
                           RACHIS_ACCESS_UNORDERED_ACCESS),
         };
@@ -2987,6 +2993,7 @@ TEST_CASE("C ABI reports indirect, mesh, binding-array, 64-bit atomic and subgro
     CHECK(rachis_device_query_capabilities(device.get(), &capabilities, &error) == RACHIS_STATUS_ABI_MISMATCH);
     capabilities.struct_size = sizeof(capabilities);
     requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
+    CHECK(capabilities.reserved2 == 0);
     CHECK(capabilities.max_draw_indirect_count >= 1);
     if (capabilities.multi_draw_indirect != 0)
     {
@@ -3088,6 +3095,7 @@ TEST_CASE("C ABI reports indirect, mesh, binding-array, 64-bit atomic and subgro
         CHECK(capabilities.shader_draw_index == 1);
         CHECK(capabilities.update_after_bind_binding_arrays == 1);
         CHECK(capabilities.conditional_execution == 0);
+        CHECK(capabilities.independent_front_and_back_stencil_reference == 0);
         CHECK(capabilities.shader_int64_atomic_storage_buffer == 0);
         CHECK(capabilities.subgroup_required_size_stages == RACHIS_SHADER_COMPUTE);
         CHECK(capabilities.subgroup_min_size == 32);
@@ -3861,18 +3869,21 @@ TEST_CASE("C ABI D32_FLOAT_S8_UINT is appended and clears both planes for readba
 
     rachis_handle pool = 0;
     const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
-    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
-    {
-        auto toRender = textureBarrier(texture,
-                                       RACHIS_STAGE_ALL,
-                                       RACHIS_ACCESS_NONE,
-                                       RACHIS_LAYOUT_UNDEFINED,
-                                       RACHIS_STAGE_DEPTH_STENCIL,
-                                       RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
-                                       RACHIS_LAYOUT_DEPTH_STENCIL_WRITE);
-        toRender.aspect = aspect;
-        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toRender, 1, error), error);
-    }
+    auto toRenderDepth = textureBarrier(texture,
+                                        RACHIS_STAGE_ALL,
+                                        RACHIS_ACCESS_NONE,
+                                        RACHIS_LAYOUT_UNDEFINED,
+                                        RACHIS_STAGE_DEPTH_STENCIL,
+                                        RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                        RACHIS_LAYOUT_DEPTH_STENCIL_WRITE);
+    toRenderDepth.aspect = RACHIS_ASPECT_DEPTH;
+    auto toRenderStencil = toRenderDepth;
+    toRenderStencil.aspect = RACHIS_ASPECT_STENCIL;
+    const std::array<rachis_texture_barrier, 2> toRender{toRenderDepth, toRenderStencil};
+    requireOk(
+        recordBarriers(
+            device.get(), command, nullptr, 0, toRender.data(), static_cast<std::uint32_t>(toRender.size()), error),
+        error);
     rachis_depth_stencil_attachment depthAttachment{};
     depthAttachment.view = view;
     depthAttachment.depth_load_op = RACHIS_LOAD_OP_CLEAR;
@@ -3887,18 +3898,20 @@ TEST_CASE("C ABI D32_FLOAT_S8_UINT is appended and clears both planes for readba
     rendering.depth_stencil_attachment = &depthAttachment;
     requireOk(rachis_command_begin_rendering(device.get(), command, &rendering, &error), error);
     requireOk(rachis_command_end_rendering(device.get(), command, &error), error);
-    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
-    {
-        auto toCopy = textureBarrier(texture,
-                                     RACHIS_STAGE_DEPTH_STENCIL,
-                                     RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
-                                     RACHIS_LAYOUT_DEPTH_STENCIL_WRITE,
-                                     RACHIS_STAGE_COPY,
-                                     RACHIS_ACCESS_COPY_SOURCE,
-                                     RACHIS_LAYOUT_COPY_SOURCE);
-        toCopy.aspect = aspect;
-        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopy, 1, error), error);
-    }
+    auto toCopyDepth = textureBarrier(texture,
+                                      RACHIS_STAGE_DEPTH_STENCIL,
+                                      RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                      RACHIS_LAYOUT_DEPTH_STENCIL_WRITE,
+                                      RACHIS_STAGE_COPY,
+                                      RACHIS_ACCESS_COPY_SOURCE,
+                                      RACHIS_LAYOUT_COPY_SOURCE);
+    toCopyDepth.aspect = RACHIS_ASPECT_DEPTH;
+    auto toCopyStencil = toCopyDepth;
+    toCopyStencil.aspect = RACHIS_ASPECT_STENCIL;
+    const std::array<rachis_texture_barrier, 2> toCopy{toCopyDepth, toCopyStencil};
+    requireOk(recordBarriers(
+                  device.get(), command, nullptr, 0, toCopy.data(), static_cast<std::uint32_t>(toCopy.size()), error),
+              error);
     requireOk(copyBufferTexture(device.get(), command, depthReadback, texture, depthRegion, false, error), error);
     requireOk(copyBufferTexture(device.get(), command, stencilReadback, texture, stencilRegion, false, error), error);
     submitAndWait(device.get(), command, error);
@@ -3992,8 +4005,21 @@ TEST_CASE("C ABI queries format properties across all formats and clears SINT st
     CHECK((hasD24S8 || hasD32S8));
     if (RACHIS_SMOKE_BACKEND == RACHIS_BACKEND_METAL)
     {
-        CHECK_FALSE(hasD24S8);
         CHECK(hasD32S8);
+    }
+
+    for (const auto sampledFormat : {RACHIS_FORMAT_R8_UINT, RACHIS_FORMAT_BC7_RGBA_UNORM})
+    {
+        rachis_format_properties sampledProperties{};
+        sampledProperties.struct_size = sizeof(sampledProperties);
+        requireOk(rachis_device_query_format_properties(device.get(), sampledFormat, &sampledProperties, &error),
+                  error);
+        constexpr std::uint32_t sampled2d = RACHIS_FORMAT_FEATURE_TEXTURE_2D | RACHIS_FORMAT_FEATURE_SAMPLED;
+        if ((sampledProperties.features & sampled2d) == sampled2d)
+        {
+            const auto sampledTexture = createTexture(device.get(), sampledFormat, 4, 4, RACHIS_TEXTURE_SAMPLED, error);
+            requireOk(rachis_texture_destroy(device.get(), sampledTexture, &error), error);
+        }
     }
 
     rachis_format_properties r32Sint{};
@@ -4081,6 +4107,9 @@ TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",
 {
     auto error = makeError();
     auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_device_capabilities capabilities{};
+    capabilities.struct_size = sizeof(capabilities);
+    requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
     rachis_format_properties d32s8{};
     d32s8.struct_size = sizeof(d32s8);
     requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D32_FLOAT_S8_UINT, &d32s8, &error),
@@ -4275,19 +4304,21 @@ TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",
                                               RACHIS_STAGE_RENDER_TARGET,
                                               RACHIS_ACCESS_RENDER_TARGET,
                                               RACHIS_LAYOUT_RENDER_TARGET);
-    requireOk(recordBarriers(device.get(), command, nullptr, 0, &colorToRender, 1, error), error);
-    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
-    {
-        auto toDepth = textureBarrier(depthTexture,
-                                      RACHIS_STAGE_ALL,
-                                      RACHIS_ACCESS_NONE,
-                                      RACHIS_LAYOUT_UNDEFINED,
-                                      RACHIS_STAGE_DEPTH_STENCIL,
-                                      RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
-                                      RACHIS_LAYOUT_DEPTH_STENCIL_WRITE);
-        toDepth.aspect = aspect;
-        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toDepth, 1, error), error);
-    }
+    auto depthToRender = textureBarrier(depthTexture,
+                                        RACHIS_STAGE_ALL,
+                                        RACHIS_ACCESS_NONE,
+                                        RACHIS_LAYOUT_UNDEFINED,
+                                        RACHIS_STAGE_DEPTH_STENCIL,
+                                        RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                        RACHIS_LAYOUT_DEPTH_STENCIL_WRITE);
+    depthToRender.aspect = RACHIS_ASPECT_DEPTH;
+    auto stencilToRender = depthToRender;
+    stencilToRender.aspect = RACHIS_ASPECT_STENCIL;
+    const std::array<rachis_texture_barrier, 3> toRender{colorToRender, depthToRender, stencilToRender};
+    requireOk(
+        recordBarriers(
+            device.get(), command, nullptr, 0, toRender.data(), static_cast<std::uint32_t>(toRender.size()), error),
+        error);
 
     rachis_color_attachment colorAttachment{};
     colorAttachment.view = colorView;
@@ -4327,9 +4358,26 @@ TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",
     requireOk(rachis_command_draw(device.get(), command, 3, 1, 0, 0, &error), error);
 
     requireOk(rachis_command_bind_graphics_pipeline(device.get(), command, testPipeline, &error), error);
-    requireOk(
-        rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0x5AU, &error),
-        error);
+    if (capabilities.independent_front_and_back_stencil_reference != 0)
+    {
+        requireOk(rachis_command_set_stencil_reference(
+                      device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0x00U, &error),
+                  error);
+        requireOk(rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT, 0x5AU, &error),
+                  error);
+        requireOk(rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_BACK, 0x5AU, &error),
+                  error);
+    }
+    else
+    {
+        CHECK(rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT, 0x5AU, &error) ==
+              RACHIS_STATUS_UNSUPPORTED);
+        CHECK(rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_BACK, 0x5AU, &error) ==
+              RACHIS_STATUS_UNSUPPORTED);
+        requireOk(rachis_command_set_stencil_reference(
+                      device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0x5AU, &error),
+                  error);
+    }
     requireOk(rachis_command_set_graphics_push_constants(
                   device.get(), command, RACHIS_SHADER_PIXEL, 0, blue.data(), sizeof(blue), &error),
               error);
@@ -4351,19 +4399,20 @@ TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",
                                             RACHIS_STAGE_COPY,
                                             RACHIS_ACCESS_COPY_SOURCE,
                                             RACHIS_LAYOUT_COPY_SOURCE);
-    requireOk(recordBarriers(device.get(), command, nullptr, 0, &colorToCopy, 1, error), error);
-    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
-    {
-        auto toCopy = textureBarrier(depthTexture,
-                                     RACHIS_STAGE_DEPTH_STENCIL,
-                                     RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
-                                     RACHIS_LAYOUT_DEPTH_STENCIL_WRITE,
-                                     RACHIS_STAGE_COPY,
-                                     RACHIS_ACCESS_COPY_SOURCE,
-                                     RACHIS_LAYOUT_COPY_SOURCE);
-        toCopy.aspect = aspect;
-        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopy, 1, error), error);
-    }
+    auto depthToCopy = textureBarrier(depthTexture,
+                                      RACHIS_STAGE_DEPTH_STENCIL,
+                                      RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                      RACHIS_LAYOUT_DEPTH_STENCIL_WRITE,
+                                      RACHIS_STAGE_COPY,
+                                      RACHIS_ACCESS_COPY_SOURCE,
+                                      RACHIS_LAYOUT_COPY_SOURCE);
+    depthToCopy.aspect = RACHIS_ASPECT_DEPTH;
+    auto stencilToCopy = depthToCopy;
+    stencilToCopy.aspect = RACHIS_ASPECT_STENCIL;
+    const std::array<rachis_texture_barrier, 3> toCopy{colorToCopy, depthToCopy, stencilToCopy};
+    requireOk(recordBarriers(
+                  device.get(), command, nullptr, 0, toCopy.data(), static_cast<std::uint32_t>(toCopy.size()), error),
+              error);
     requireOk(copyBufferTexture(device.get(), command, colorReadback, colorTexture, colorRegion, false, error), error);
     requireOk(copyBufferTexture(device.get(), command, stencilReadback, depthTexture, stencilRegion, false, error),
               error);

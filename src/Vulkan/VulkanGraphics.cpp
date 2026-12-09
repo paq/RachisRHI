@@ -2467,6 +2467,15 @@ namespace rachis::vulkan
 
     Status VulkanGraphicsEncoder::endConditionalExecution(VulkanCommandBuffer& commandBuffer)
     {
+        if (capabilities_ == nullptr || !capabilities_->conditionalExecution || table_ == nullptr ||
+            table_->vkCmdBeginConditionalRenderingEXT == nullptr || table_->vkCmdEndConditionalRenderingEXT == nullptr)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Conditional execution requires VK_EXT_conditional_rendering.",
+            });
+        }
         auto& active = commandBuffer.queryState().activeConditionalExecution;
         if (commandBuffer.queueType() == QueueType::copy || !active.has_value())
         {

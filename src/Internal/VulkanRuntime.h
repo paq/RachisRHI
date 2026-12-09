@@ -184,6 +184,7 @@ namespace rachis::vulkan
         bool sharedTextureHandles = false;
         bool sharedTimelineHandles = false;
         bool imageViewFormatSwizzle = true;
+        bool separateStencilMaskRef = true;
         std::uint32_t minVertexInputBindingStrideAlignment = 1;
         bool memoryBudget = false;
         bool memoryPriority = false;
@@ -274,6 +275,9 @@ namespace rachis::vulkan
     [[nodiscard]] FormatProperties queryVulkanFormatProperties(const VulkanInstanceTable& instanceTable,
                                                                VkPhysicalDevice physical,
                                                                Format format) noexcept;
+    void applyVulkanDepthStencilResolveProperties(FormatProperties& properties,
+                                                  Format format,
+                                                  const VulkanPhysicalDeviceRecord& record) noexcept;
 
     class VulkanFormatPropertiesCache final
     {

@@ -265,6 +265,7 @@ namespace rachis::vulkan
         {
             resources_.waitOnAllCommandsBeforeBarriers(waitsOnAllCommandsBeforeBarriers(record_));
             resources_.enableConditionalRendering(capabilities_.conditionalExecution);
+            resources_.enableSeparateDepthStencilLayouts(record_.separateDepthStencilLayouts);
             const auto& nativeLimits = record_.properties.limits;
             const auto bufferLimits = vulkanBufferBindingLimits(nativeLimits);
             const VulkanDescriptorLimits descriptorLimits{
@@ -676,35 +677,7 @@ namespace rachis::vulkan
     FormatProperties VulkanDevice::queryFormatProperties(Format format) const noexcept
     {
         auto properties = resources_.queryFormatProperties(format);
-        if (hasAny(properties.features, FormatFeature::depthStencilAttachment) &&
-            (supportsSampleCount(properties.sampleCounts, 2) || supportsSampleCount(properties.sampleCounts, 4) ||
-             supportsSampleCount(properties.sampleCounts, 8)))
-        {
-            properties.features |= FormatFeature::multisampleResolve;
-            auto mask = ResolveModeMask::none;
-            if ((record_.depthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
-            {
-                mask = mask | ResolveModeMask::minimum;
-            }
-            if ((record_.depthResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0)
-            {
-                mask = mask | ResolveModeMask::maximum;
-            }
-            properties.depthResolveModes = mask;
-            if (detail::formatHasStencil(format))
-            {
-                auto stencil = ResolveModeMask::none;
-                if ((record_.stencilResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
-                {
-                    stencil = stencil | ResolveModeMask::minimum;
-                }
-                if ((record_.stencilResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0)
-                {
-                    stencil = stencil | ResolveModeMask::maximum;
-                }
-                properties.stencilResolveModes = stencil;
-            }
-        }
+        applyVulkanDepthStencilResolveProperties(properties, format, record_);
         return properties;
     }
 
