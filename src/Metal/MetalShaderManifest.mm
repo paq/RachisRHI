@@ -1076,8 +1076,8 @@ namespace rachis::metal
                 if (range.size == 0 || range.offset % 4 != 0 || range.size % 4 != 0 ||
                     range.offset > maxPushConstantBytes || range.size > maxPushConstantBytes - range.offset)
                 {
-                    return std::unexpected(
-                        manifestError("Declared Metal push constants are misaligned or exceed the push-constant limit."));
+                    return std::unexpected(manifestError(
+                        "Declared Metal push constants are misaligned or exceed the push-constant limit."));
                 }
                 for (std::uint32_t index = range.offset; index < range.offset + range.size; ++index)
                 {
