@@ -164,8 +164,25 @@ TEST_CASE("Metal createShaderModule validates portable layouts before native use
                     })
                     .has_value());
 
+    // Declaring push-constant bytes the shader never reads is allowed, up to the push-constant limit.
+    auto widerPush = push;
+    widerPush[0].size = 32;
+    auto wider = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = cube,
+        .entryPoint = "computeMain",
+        .shaderInterface =
+            {
+                .bindings = bindings,
+                .pushConstants = widerPush,
+                .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1},
+            },
+    });
+    REQUIRE(wider.has_value());
+    REQUIRE(device.destroyShaderModule(*wider).has_value());
+
     auto oversizedPush = push;
-    oversizedPush[0].size = 32;
+    oversizedPush[0].size = rachis::maxPushConstantBytes + 4;
     CHECK_FALSE(device
                     .createShaderModule({
                         .stage = rachis::ShaderStage::compute,
@@ -308,6 +325,15 @@ TEST_CASE("Metal shader interfaces reject wrong buffer slots and incomplete push
     const std::array overlapping{rachis::ShaderPushConstantRequirement{0, 12},
                                  rachis::ShaderPushConstantRequirement{8, 8}};
     CHECK_FALSE(rachis::metal::validateShaderInterface(reflected, {.bindings = correct, .pushConstants = overlapping}));
+
+    // A stage may declare push-constant bytes it never reads.
+    const std::array wider{rachis::ShaderPushConstantRequirement{0, 32}};
+    CHECK(rachis::metal::validateShaderInterface(reflected, {.bindings = correct, .pushConstants = wider}));
+    rachis::metal::MetalReflectedLayout const unread{
+        .stage = rachis::ShaderStage::compute,
+        .resources = reflected.resources,
+    };
+    CHECK(rachis::metal::validateShaderInterface(unread, {.bindings = correct, .pushConstants = full}));
 }
 
 TEST_CASE("Metal shader interfaces keep explicit set 0 resources in set 0",

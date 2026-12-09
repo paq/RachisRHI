@@ -816,6 +816,15 @@ namespace rachis::shader_tool
             return std::unexpected(std::move(blocks.error()));
         }
         reflected.blocks = std::move(*blocks);
+        const bool readsPushConstants = std::ranges::any_of(
+            reflected.blocks, [](const DataBlock& block) { return block.resource.usage == DataUsage::pushConstants; });
+        if (!readsPushConstants)
+        {
+            // The entry point reads no push constants, so its interface declares none.
+            std::erase_if(reflected.dataResources,
+                          [](const DataResource& resource) { return resource.usage == DataUsage::pushConstants; });
+            reflected.pushConstantBytes = 0;
+        }
         detail::fitPushConstants(reflected);
         return {};
     }

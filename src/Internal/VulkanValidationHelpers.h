@@ -259,13 +259,16 @@ namespace rachis::vulkan::validation_detail
                 markWords(layoutWords, range.offset, range.size);
             }
         }
-        if (requiredWords != layoutWords)
+        for (std::size_t word = 0; word < pushConstantWordCount; ++word)
         {
-            return std::unexpected(Error{
-                ErrorCode::validationError,
-                0,
-                "The pipeline layout's stage-visible push constants do not exactly match the shader interface.",
-            });
+            if (requiredWords[word] && !layoutWords[word])
+            {
+                return std::unexpected(Error{
+                    ErrorCode::validationError,
+                    0,
+                    "The pipeline layout's stage-visible push constants do not cover the shader interface.",
+                });
+            }
         }
         return {};
     }

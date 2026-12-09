@@ -607,19 +607,19 @@ namespace rachis::d3d12
         [[nodiscard]] Status validateVertexInterface(const ShaderModuleRecord& shader,
                                                      std::span<const D3D12_INPUT_ELEMENT_DESC> inputElements)
         {
-            std::vector<std::uint32_t> declaredLocations;
-            declaredLocations.reserve(inputElements.size());
-            std::ranges::transform(inputElements, std::back_inserter(declaredLocations), [](const auto& element) {
-                return static_cast<std::uint32_t>(element.SemanticIndex);
-            });
-            std::ranges::sort(declaredLocations);
-            if (declaredLocations != shader.shaderInterface.vertexInputLocations)
+            for (const auto location : shader.shaderInterface.vertexInputLocations)
             {
-                return std::unexpected(Error{
-                    ErrorCode::validationError,
-                    0,
-                    "The graphics pipeline's vertex locations do not exactly match the shader interface.",
+                const bool provided = std::ranges::any_of(inputElements, [location](const auto& element) {
+                    return static_cast<std::uint32_t>(element.SemanticIndex) == location;
                 });
+                if (!provided)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::validationError,
+                        0,
+                        "The graphics pipeline's vertex layout omits a location the vertex shader reads.",
+                    });
+                }
             }
             return {};
         }
@@ -1618,13 +1618,16 @@ namespace rachis::d3d12
                 const auto count = range.size / sizeof(std::uint32_t);
                 std::ranges::fill(std::span(layoutWords).subspan(first, count), true);
             }
-            if (requiredWords != layoutWords)
+            for (std::size_t word = 0; word < requiredWords.size(); ++word)
             {
-                return std::unexpected(Error{
-                    ErrorCode::validationError,
-                    0,
-                    "The pipeline layout's stage-visible push constants do not exactly match the shader interface.",
-                });
+                if (requiredWords[word] && !layoutWords[word])
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::validationError,
+                        0,
+                        "The pipeline layout's stage-visible push constants do not cover the shader interface.",
+                    });
+                }
             }
             if (shaderInterface.drawIndex && layout.drawIndexRootParameter == invalidRootParameter)
             {
@@ -3431,7 +3434,7 @@ namespace rachis::d3d12
                 buffer.stepMode == VertexStepMode::vertex || buffer.stepMode == VertexStepMode::instance;
             const bool validStepRate = (buffer.stepMode == VertexStepMode::vertex && buffer.instanceStepRate == 1) ||
                                        (buffer.stepMode == VertexStepMode::instance && buffer.instanceStepRate != 0);
-            return buffer.stride != 0 && buffer.stride <= D3D12_SO_BUFFER_MAX_STRIDE_IN_BYTES &&
+            return buffer.stride <= D3D12_SO_BUFFER_MAX_STRIDE_IN_BYTES &&
                    !buffer.attributes.empty() && validStepMode && validStepRate;
         }
 
@@ -3454,9 +3457,14 @@ namespace rachis::d3d12
         {
             const auto attributeSize = detail::vertexFormatSize(attribute.format);
             const bool supportedFormat = supportsVertexBufferFormat(device, attribute.format);
+            // A zero stride repeats one element for every vertex or instance, so its attributes only need to stay
+            // within the input assembler's element-offset range.
+            const bool fitsWithinStride =
+                buffer.stride == 0
+                    ? attribute.offset <= D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES - 1U
+                    : attribute.offset <= buffer.stride && attributeSize <= buffer.stride - attribute.offset;
             if (attribute.shaderLocation >= maxVertexAttributes || usedLocations[attribute.shaderLocation] ||
-                attributeSize == 0 || attribute.offset > buffer.stride ||
-                attributeSize > buffer.stride - attribute.offset)
+                attributeSize == 0 || !fitsWithinStride)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,

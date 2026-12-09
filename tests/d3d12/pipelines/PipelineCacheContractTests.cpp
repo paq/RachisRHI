@@ -213,7 +213,7 @@ TEST_CASE("pipeline caches persist D3D12 pipelines without owning them", "[size:
     REQUIRE(restoredPipeline.has_value());
 
     const std::array incompatiblePushConstants{
-        rachis::PushConstantRange{rachis::ShaderStage::compute, 0, 3 * sizeof(std::uint32_t)},
+        rachis::PushConstantRange{rachis::ShaderStage::compute, 0, sizeof(std::uint32_t)},
     };
     auto incompatibleLayout = device.createPipelineLayout({
         .bindingLayouts = bindingLayouts,
