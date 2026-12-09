@@ -1,0 +1,21 @@
+#version 450
+
+layout(local_size_x = 64) in;
+
+layout(constant_id = 7) const uint multiplier = 2u;
+
+layout(set = 0, binding = 13) uniform Params
+{
+    uint addend;
+};
+
+layout(set = 0, binding = 40, std430) writeonly buffer Output
+{
+    uint values[];
+};
+
+void main()
+{
+    const uint index = gl_GlobalInvocationID.x;
+    values[index] = index * multiplier + addend;
+}

@@ -1,0 +1,710 @@
+#include "Rachis/Device.h"
+
+#include "RhiTestSupport.h"
+#include "RuntimeSpirvShaders.h"
+
+#include <catch2/catch_test_macros.hpp>
+
+#include <array>
+#include <bit>
+#include <cstddef>
+#include <cstdint>
+#include <span>
+#include <string>
+#include <string_view>
+#include <vector>
+
+#if defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL && !(defined(RACHIS_ENABLE_D3D12) && RACHIS_ENABLE_D3D12) &&   \
+    !(defined(RACHIS_ENABLE_VULKAN) && RACHIS_ENABLE_VULKAN)
+#define RACHIS_RUNTIME_SHADER_TAGS "[size:large][rhi][portable][runtime-shader]"
+#else
+#define RACHIS_RUNTIME_SHADER_TAGS "[size:medium][rhi][portable][runtime-shader]"
+#endif
+
+namespace
+{
+
+    namespace spirv = rachis::test::runtime_spirv;
+
+    constexpr std::uint32_t targetSize = 16;
+    constexpr std::uint32_t computeCount = 64;
+    constexpr std::uint32_t computeAddend = 11;
+    constexpr std::uint32_t multiplierId = 7;
+    constexpr std::uint32_t colorScaleId = 3;
+
+    struct RuntimeBackend final
+    {
+        std::string_view name;
+        rachis::DeviceDesc desc;
+        bool skipWhenUnavailable = false;
+    };
+
+    [[nodiscard]] std::vector<RuntimeBackend> runtimeBackends()
+    {
+        std::vector<RuntimeBackend> backends;
+#if defined(RACHIS_ENABLE_D3D12) && RACHIS_ENABLE_D3D12
+        backends.push_back({"D3D12-WARP", rachis::test::d3d12WarpDeviceDesc(), false});
+#endif
+#if defined(RACHIS_ENABLE_VULKAN) && RACHIS_ENABLE_VULKAN
+        backends.push_back({"Vulkan", rachis::test::vulkanDeviceDesc(), true});
+#endif
+#if defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+        backends.push_back({"Metal",
+                            rachis::DeviceDesc{
+                                .backend = rachis::Backend::metal,
+                                .validation = rachis::ValidationLevel::standard,
+                                .requireValidation = false,
+                                .enableDred = false,
+                            },
+                            false});
+#endif
+        return backends;
+    }
+
+    [[nodiscard]] bool runsSpirv(rachis::Backend backend) noexcept
+    {
+        return backend == rachis::Backend::vulkan || backend == rachis::Backend::metal;
+    }
+
+    template<std::size_t Count>
+    [[nodiscard]] std::span<const std::byte> spirvBytes(const std::uint32_t (&words)[Count]) noexcept
+    {
+        return std::as_bytes(std::span{words});
+    }
+
+    [[nodiscard]] rachis::ShaderModuleDesc spirvModule(rachis::ShaderStage stage,
+                                                       std::span<const std::byte> code,
+                                                       std::string_view label)
+    {
+        return rachis::ShaderModuleDesc{
+            .stage = stage,
+            .bytecode = code,
+            .label = label,
+            .codeFormat = rachis::ShaderCodeFormat::spirv,
+            .reflectInterface = true,
+        };
+    }
+
+    struct RuntimeLayout final
+    {
+        std::vector<rachis::BindingLayoutHandle> bindingLayouts;
+        std::vector<std::vector<rachis::BindingPoolSize>> poolSizes;
+        rachis::PipelineLayoutHandle pipelineLayout{};
+    };
+
+    [[nodiscard]] RuntimeLayout createDerivedLayout(rachis::Device& device,
+                                                    std::span<const rachis::ShaderModuleHandle> modules)
+    {
+        std::vector<rachis::ShaderInterfaceSnapshot> snapshots;
+        for (const auto module : modules)
+        {
+            auto snapshot = device.shaderModuleInterface(module);
+            REQUIRE(snapshot.has_value());
+            snapshots.push_back(std::move(*snapshot));
+        }
+        auto derived = rachis::derivePipelineLayout(snapshots);
+        REQUIRE(derived.has_value());
+        RuntimeLayout layout;
+        for (const auto& entries : derived->bindingSets)
+        {
+            auto bindingLayout = device.createBindingLayout({.entries = entries});
+            REQUIRE(bindingLayout.has_value());
+            layout.bindingLayouts.push_back(*bindingLayout);
+            auto& sizes = layout.poolSizes.emplace_back();
+            for (const auto& entry : entries)
+            {
+                sizes.push_back({.type = entry.type, .descriptorCount = entry.count});
+            }
+        }
+        auto pipelineLayout = device.createPipelineLayout({
+            .bindingLayouts = layout.bindingLayouts,
+            .pushConstantRanges = derived->pushConstantRanges,
+        });
+        if (!pipelineLayout)
+        {
+            FAIL(pipelineLayout.error().message);
+        }
+        layout.pipelineLayout = *pipelineLayout;
+        return layout;
+    }
+
+    void destroyLayout(rachis::Device& device, const RuntimeLayout& layout)
+    {
+        CHECK(device.destroyPipelineLayout(layout.pipelineLayout).has_value());
+        for (const auto bindingLayout : layout.bindingLayouts)
+        {
+            CHECK(device.destroyBindingLayout(bindingLayout).has_value());
+        }
+    }
+
+    [[nodiscard]] rachis::BufferHandle createUploadBuffer(rachis::Device& device,
+                                                          std::span<const std::byte> bytes,
+                                                          std::string_view label)
+    {
+        auto buffer = device.createBuffer({
+            .size = 256,
+            .usage = rachis::BufferUsage::constant,
+            .memoryType = rachis::MemoryType::upload,
+            .label = label,
+        });
+        REQUIRE(buffer.has_value());
+        REQUIRE(device.writeBuffer(*buffer, 0, bytes).has_value());
+        return *buffer;
+    }
+
+    struct BoundSet final
+    {
+        rachis::BindingPoolHandle pool{};
+        rachis::BindingSetHandle set{};
+    };
+
+    [[nodiscard]] BoundSet createSet(rachis::Device& device,
+                                     const RuntimeLayout& layout,
+                                     std::uint32_t setIndex,
+                                     std::span<const rachis::BindingWrite> writes)
+    {
+        auto pool = device.createBindingPool({.maxBindingSets = 1, .sizes = layout.poolSizes[setIndex]});
+        REQUIRE(pool.has_value());
+        auto set =
+            device.createBindingSet({.layout = layout.bindingLayouts[setIndex], .writes = writes, .pool = *pool});
+        if (!set)
+        {
+            FAIL(set.error().message);
+        }
+        return {.pool = *pool, .set = *set};
+    }
+
+    void destroySet(rachis::Device& device, const BoundSet& set)
+    {
+        CHECK(device.destroyBindingSet(set.set).has_value());
+        CHECK(device.destroyBindingPool(set.pool).has_value());
+    }
+
+    struct ColorTarget final
+    {
+        rachis::TextureHandle texture{};
+        rachis::TextureViewHandle view{};
+        rachis::BufferHandle readback{};
+        rachis::TextureTransferLayout layout{};
+    };
+
+    [[nodiscard]] ColorTarget createColorTarget(rachis::Device& device)
+    {
+        ColorTarget target;
+        auto texture = device.createTexture({
+            .width = targetSize,
+            .height = targetSize,
+            .format = rachis::Format::rgba8Unorm,
+            .usage = rachis::TextureUsage::renderTarget | rachis::TextureUsage::copySource,
+            .label = "Runtime shader color",
+        });
+        REQUIRE(texture.has_value());
+        target.texture = *texture;
+        auto view = device.createTextureView({
+            .texture = target.texture,
+            .usage = rachis::TextureViewUsage::renderTarget,
+            .dimension = rachis::TextureViewDimension::texture2D,
+        });
+        REQUIRE(view.has_value());
+        target.view = *view;
+        auto layout = device.queryTextureTransferLayout(
+            target.texture, {.extent = {.width = targetSize, .height = targetSize, .depth = 1}});
+        REQUIRE(layout.has_value());
+        target.layout = *layout;
+        auto readback = device.createBuffer({
+            .size = layout->requiredBufferSize,
+            .usage = rachis::BufferUsage::copyDestination,
+            .memoryType = rachis::MemoryType::readback,
+            .label = "Runtime shader readback",
+        });
+        REQUIRE(readback.has_value());
+        target.readback = *readback;
+        return target;
+    }
+
+    void destroyColorTarget(rachis::Device& device, const ColorTarget& target)
+    {
+        CHECK(device.destroyBuffer(target.readback).has_value());
+        CHECK(device.destroyTextureView(target.view).has_value());
+        CHECK(device.destroyTexture(target.texture).has_value());
+    }
+
+    [[nodiscard]] std::array<std::uint8_t, 4> drawAndReadCenter(rachis::Device& device,
+                                                                rachis::PipelineHandle pipeline,
+                                                                rachis::BindingSetHandle set,
+                                                                std::span<const std::byte> push,
+                                                                const ColorTarget& target)
+    {
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+        REQUIRE(command.has_value());
+        REQUIRE(device
+                    .textureBarrier(*command,
+                                    {
+                                        .texture = target.texture,
+                                        .stagesAfter = rachis::PipelineStage::renderTarget,
+                                        .accessAfter = rachis::Access::renderTarget,
+                                        .layoutAfter = rachis::TextureLayout::renderTarget,
+                                    })
+                    .has_value());
+        const std::array attachment{rachis::ColorAttachment{
+            .view = target.view,
+            .loadOperation = rachis::LoadOperation::clear,
+            .clearValue = {.red = 0.0F, .green = 0.0F, .blue = 0.0F, .alpha = 0.0F},
+        }};
+        REQUIRE(device.beginRendering(*command, {.colorAttachments = attachment}).has_value());
+        REQUIRE(device.bindGraphicsPipeline(*command, pipeline).has_value());
+        REQUIRE(device.bindGraphicsBindingSet(*command, 0, set).has_value());
+        REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, push).has_value());
+        REQUIRE(device
+                    .setViewport(*command,
+                                 {.width = static_cast<float>(targetSize), .height = static_cast<float>(targetSize)})
+                    .has_value());
+        REQUIRE(device.setScissor(*command, {.width = targetSize, .height = targetSize}).has_value());
+        REQUIRE(device.draw(*command, 3, 1, 0, 0).has_value());
+        REQUIRE(device.endRendering(*command).has_value());
+        REQUIRE(device
+                    .textureBarrier(*command,
+                                    {
+                                        .texture = target.texture,
+                                        .stagesBefore = rachis::PipelineStage::renderTarget,
+                                        .stagesAfter = rachis::PipelineStage::copy,
+                                        .accessBefore = rachis::Access::renderTarget,
+                                        .accessAfter = rachis::Access::copySource,
+                                        .layoutBefore = rachis::TextureLayout::renderTarget,
+                                        .layoutAfter = rachis::TextureLayout::copySource,
+                                    })
+                    .has_value());
+        const rachis::BufferTextureCopyRegion region{
+            .bytesPerRow = target.layout.bytesPerRow,
+            .rowsPerImage = target.layout.rowsPerImage,
+            .extent = {.width = targetSize, .height = targetSize, .depth = 1},
+        };
+        REQUIRE(device.copyTextureToBuffer(*command, target.texture, target.readback, std::array{region}).has_value());
+        auto submitted = device.submit(std::move(*command));
+        REQUIRE(submitted.has_value());
+        REQUIRE(device.wait(*submitted).has_value());
+
+        std::vector<std::byte> bytes(target.layout.requiredBufferSize);
+        REQUIRE(device.readBuffer(target.readback, 0, bytes).has_value());
+        const auto offset = static_cast<std::size_t>(targetSize / 2) * target.layout.bytesPerRow + (targetSize / 2) * 4;
+        return {std::to_integer<std::uint8_t>(bytes[offset]),
+                std::to_integer<std::uint8_t>(bytes[offset + 1]),
+                std::to_integer<std::uint8_t>(bytes[offset + 2]),
+                std::to_integer<std::uint8_t>(bytes[offset + 3])};
+    }
+
+    [[nodiscard]] bool near(const std::array<std::uint8_t, 4>& actual, const std::array<std::uint8_t, 4>& expected)
+    {
+        for (std::size_t index = 0; index < actual.size(); ++index)
+        {
+            const int difference = static_cast<int>(actual[index]) - static_cast<int>(expected[index]);
+            if (difference < -2 || difference > 2)
+            {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    [[nodiscard]] std::vector<std::uint32_t> dispatchAndRead(rachis::Device& device,
+                                                             rachis::PipelineHandle pipeline,
+                                                             rachis::BindingSetHandle set,
+                                                             rachis::BufferHandle output)
+    {
+        auto readback = device.createBuffer({
+            .size = computeCount * sizeof(std::uint32_t),
+            .usage = rachis::BufferUsage::copyDestination,
+            .memoryType = rachis::MemoryType::readback,
+            .label = "Runtime compute readback",
+        });
+        REQUIRE(readback.has_value());
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+        REQUIRE(command.has_value());
+        REQUIRE(device.bindComputePipeline(*command, pipeline).has_value());
+        REQUIRE(device.bindComputeBindingSet(*command, 0, set).has_value());
+        REQUIRE(device.dispatch(*command, 1).has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = output,
+                                       .stagesBefore = rachis::PipelineStage::computeShader,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::unorderedAccess,
+                                       .accessAfter = rachis::Access::copySource,
+                                   })
+                    .has_value());
+        REQUIRE(
+            device
+                .copyBuffer(*command,
+                            {.source = output, .destination = *readback, .size = computeCount * sizeof(std::uint32_t)})
+                .has_value());
+        auto submitted = device.submit(std::move(*command));
+        REQUIRE(submitted.has_value());
+        REQUIRE(device.wait(*submitted).has_value());
+        std::vector<std::uint32_t> values(computeCount);
+        REQUIRE(device.readBuffer(*readback, 0, std::as_writable_bytes(std::span{values})).has_value());
+        CHECK(device.destroyBuffer(*readback).has_value());
+        return values;
+    }
+
+    [[nodiscard]] rachis::BufferHandle createComputeOutput(rachis::Device& device)
+    {
+        auto output = device.createBuffer({
+            .size = computeCount * sizeof(std::uint32_t),
+            .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copySource,
+            .label = "Runtime compute output",
+        });
+        REQUIRE(output.has_value());
+        return *output;
+    }
+
+    void checkMultiplier(std::span<const std::uint32_t> values, std::uint32_t multiplier)
+    {
+        CAPTURE(multiplier);
+        for (std::uint32_t index = 0; index < computeCount; ++index)
+        {
+            CAPTURE(index);
+            CHECK(values[index] == index * multiplier + computeAddend);
+        }
+    }
+
+    void checkRuntimeCompute(rachis::Device& device, rachis::ShaderModuleHandle module)
+    {
+        auto snapshot = device.shaderModuleInterface(module);
+        REQUIRE(snapshot.has_value());
+        REQUIRE(snapshot->bindings.size() == 2);
+        CHECK(snapshot->bindings[0].set == 0);
+        CHECK(snapshot->bindings[0].binding == 13);
+        CHECK(snapshot->bindings[0].type == rachis::ShaderResourceType::uniformBuffer);
+        CHECK(snapshot->bindings[1].set == 0);
+        CHECK(snapshot->bindings[1].binding == 40);
+        CHECK(snapshot->bindings[1].type == rachis::ShaderResourceType::storageBuffer);
+        REQUIRE(snapshot->workgroupSize.has_value());
+        CHECK(snapshot->workgroupSize->x == 64);
+        CHECK(snapshot->workgroupSize->y == 1);
+        CHECK(snapshot->workgroupSize->z == 1);
+
+        const std::array modules{module};
+        const auto layout = createDerivedLayout(device, modules);
+        const std::uint32_t addend = computeAddend;
+        const auto params = createUploadBuffer(device, std::as_bytes(std::span{&addend, 1}), "Runtime params");
+
+        auto defaultPipeline = device.createComputePipeline({.layout = layout.pipelineLayout, .computeShader = module});
+        if (!defaultPipeline)
+        {
+            FAIL(defaultPipeline.error().message);
+        }
+        const std::array tripled{rachis::SpecializationConstant::makeUnsignedInt32(multiplierId, 3)};
+        auto tripledPipeline = device.createComputePipeline(
+            {.layout = layout.pipelineLayout, .computeShader = module, .specializationConstants = tripled});
+        if (!tripledPipeline)
+        {
+            FAIL(tripledPipeline.error().message);
+        }
+        const std::array unknown{rachis::SpecializationConstant::makeUnsignedInt32(99, 3)};
+        auto unknownPipeline = device.createComputePipeline(
+            {.layout = layout.pipelineLayout, .computeShader = module, .specializationConstants = unknown});
+        REQUIRE_FALSE(unknownPipeline.has_value());
+        CHECK(unknownPipeline.error().code == rachis::ErrorCode::invalidArgument);
+
+        for (const auto& [pipeline, multiplier] :
+             std::array{std::pair{*defaultPipeline, 5U}, std::pair{*tripledPipeline, 3U}})
+        {
+            const auto output = createComputeOutput(device);
+            const std::array writes{
+                rachis::BindingWrite{.binding = 13, .resource = rachis::BufferBinding{.buffer = params}},
+                rachis::BindingWrite{
+                    .binding = 40,
+                    .resource = rachis::BufferBinding{.buffer = output, .structureByteStride = sizeof(std::uint32_t)},
+                },
+            };
+            const auto set = createSet(device, layout, 0, writes);
+            checkMultiplier(dispatchAndRead(device, pipeline, set.set, output), multiplier);
+            destroySet(device, set);
+            CHECK(device.destroyBuffer(output).has_value());
+        }
+
+        CHECK(device.destroyPipeline(*tripledPipeline).has_value());
+        CHECK(device.destroyPipeline(*defaultPipeline).has_value());
+        CHECK(device.destroyBuffer(params).has_value());
+        destroyLayout(device, layout);
+    }
+
+} // namespace
+
+TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specialization constants",
+          RACHIS_RUNTIME_SHADER_TAGS)
+{
+    for (const auto& spec : runtimeBackends())
+    {
+        CAPTURE(spec.name);
+        auto created = rachis::createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable && rachis::test::skipWithoutCreatedDevice(created))
+        {
+            continue;
+        }
+        REQUIRE(created.has_value());
+        auto device = std::move(*created);
+
+        auto vertex = device.createShaderModule(
+            spirvModule(rachis::ShaderStage::vertex, spirvBytes(spirv::vertex), "Runtime VS"));
+        auto pixel =
+            device.createShaderModule(spirvModule(rachis::ShaderStage::pixel, spirvBytes(spirv::pixel), "Runtime PS"));
+        if (!runsSpirv(spec.desc.backend))
+        {
+            REQUIRE_FALSE(vertex.has_value());
+            CHECK(vertex.error().code == rachis::ErrorCode::unsupported);
+            REQUIRE_FALSE(pixel.has_value());
+            CHECK(pixel.error().code == rachis::ErrorCode::unsupported);
+            continue;
+        }
+        if (!vertex)
+        {
+            FAIL(vertex.error().message);
+        }
+        if (!pixel)
+        {
+            FAIL(pixel.error().message);
+        }
+
+        const std::array modules{*vertex, *pixel};
+        const auto layout = createDerivedLayout(device, modules);
+        REQUIRE(layout.bindingLayouts.size() == 1);
+
+        const std::array tint{0.8F, 0.4F, 0.2F, 1.0F};
+        const std::array bias{0.1F, 0.2F, 0.3F, 0.0F};
+        const auto tintBuffer = createUploadBuffer(device, std::as_bytes(std::span{tint}), "Runtime tint");
+        const std::array writes{
+            rachis::BindingWrite{.binding = 13, .resource = rachis::BufferBinding{.buffer = tintBuffer}},
+        };
+        const auto set = createSet(device, layout, 0, writes);
+
+        const std::array colorTargets{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
+        const auto makePipeline = [&](std::span<const rachis::SpecializationConstant> constants) {
+            auto pipeline = device.createGraphicsPipeline({
+                .layout = layout.pipelineLayout,
+                .vertexShader = *vertex,
+                .pixelShader = *pixel,
+                .cullMode = rachis::CullMode::none,
+                .colorTargets = colorTargets,
+                .label = "Runtime SPIR-V pipeline",
+                .specializationConstants = constants,
+            });
+            if (!pipeline)
+            {
+                FAIL(pipeline.error().message);
+            }
+            return *pipeline;
+        };
+        const auto unscaled = makePipeline({});
+        const std::array halved{rachis::SpecializationConstant::makeFloat32(colorScaleId, 0.5F)};
+        const auto scaled = makePipeline(halved);
+
+        const auto target = createColorTarget(device);
+        const auto push = std::as_bytes(std::span{bias});
+        CHECK(near(drawAndReadCenter(device, unscaled, set.set, push, target), {230, 153, 128, 255}));
+        CHECK(near(drawAndReadCenter(device, scaled, set.set, push, target), {128, 102, 102, 128}));
+
+        destroyColorTarget(device, target);
+        CHECK(device.destroyPipeline(scaled).has_value());
+        CHECK(device.destroyPipeline(unscaled).has_value());
+        destroySet(device, set);
+        CHECK(device.destroyBuffer(tintBuffer).has_value());
+        destroyLayout(device, layout);
+        CHECK(device.destroyShaderModule(*pixel).has_value());
+        CHECK(device.destroyShaderModule(*vertex).has_value());
+        const auto counts = device.diagnosticCounts();
+        CHECK(counts.errors == 0);
+        CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("Runtime SPIR-V compute shaders use sparse bindings and specialization constants", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    for (const auto& spec : runtimeBackends())
+    {
+        CAPTURE(spec.name);
+        auto created = rachis::createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable && rachis::test::skipWithoutCreatedDevice(created))
+        {
+            continue;
+        }
+        REQUIRE(created.has_value());
+        auto device = std::move(*created);
+
+        const std::array defaults{rachis::SpecializationConstant::makeUnsignedInt32(multiplierId, 5)};
+        auto desc = spirvModule(rachis::ShaderStage::compute, spirvBytes(spirv::compute), "Runtime CS");
+        desc.specializationConstants = defaults;
+        auto module = device.createShaderModule(desc);
+        if (!runsSpirv(spec.desc.backend))
+        {
+            REQUIRE_FALSE(module.has_value());
+            CHECK(module.error().code == rachis::ErrorCode::unsupported);
+            continue;
+        }
+        if (!module)
+        {
+            FAIL(module.error().message);
+        }
+        checkRuntimeCompute(device, *module);
+        CHECK(device.destroyShaderModule(*module).has_value());
+        const auto counts = device.diagnosticCounts();
+        CHECK(counts.errors == 0);
+        CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("Runtime SPIR-V modules check a declared interface against the code", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    for (const auto& spec : runtimeBackends())
+    {
+        CAPTURE(spec.name);
+        if (!runsSpirv(spec.desc.backend))
+        {
+            continue;
+        }
+        auto created = rachis::createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable && rachis::test::skipWithoutCreatedDevice(created))
+        {
+            continue;
+        }
+        REQUIRE(created.has_value());
+        auto device = std::move(*created);
+
+        std::array bindings{
+            rachis::ShaderBindingRequirement{
+                .set = 0, .binding = 13, .type = rachis::ShaderResourceType::uniformBuffer},
+            rachis::ShaderBindingRequirement{
+                .set = 0, .binding = 40, .type = rachis::ShaderResourceType::storageBuffer},
+        };
+        rachis::ShaderModuleDesc desc{
+            .stage = rachis::ShaderStage::compute,
+            .bytecode = spirvBytes(spirv::compute),
+            .shaderInterface = {.bindings = bindings, .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1}},
+            .codeFormat = rachis::ShaderCodeFormat::spirv,
+        };
+        auto matching = device.createShaderModule(desc);
+        if (!matching)
+        {
+            FAIL(matching.error().message);
+        }
+        CHECK(device.destroyShaderModule(*matching).has_value());
+
+        bindings[1].binding = 12;
+        auto mismatched = device.createShaderModule(desc);
+        REQUIRE_FALSE(mismatched.has_value());
+        CHECK(mismatched.error().code == rachis::ErrorCode::invalidArgument);
+
+        desc.reflectInterface = true;
+        auto both = device.createShaderModule(desc);
+        REQUIRE_FALSE(both.has_value());
+        CHECK(both.error().code == rachis::ErrorCode::invalidArgument);
+
+        auto source = device.createShaderModule({
+            .stage = rachis::ShaderStage::compute,
+            .bytecode = std::as_bytes(std::span{std::string_view{"kernel void main0() {}"}}),
+            .entryPoint = "main0",
+            .shaderInterface = {.workgroupSize = rachis::ShaderWorkgroupSize{1, 1, 1}},
+            .codeFormat = rachis::ShaderCodeFormat::metalSource,
+        });
+        if (spec.desc.backend == rachis::Backend::metal)
+        {
+            CHECK(source.has_value());
+            if (source)
+            {
+                CHECK(device.destroyShaderModule(*source).has_value());
+            }
+        }
+        else
+        {
+            REQUIRE_FALSE(source.has_value());
+            CHECK(source.error().code == rachis::ErrorCode::unsupported);
+        }
+    }
+}
+
+#if defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+TEST_CASE("Metal Shading Language modules dispatch with caller-declared slots and function constants",
+          "[size:large][rhi][metal][runtime-shader]")
+{
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .backend = rachis::Backend::metal,
+        .validation = rachis::ValidationLevel::standard,
+        .requireValidation = false,
+        .enableDred = false,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+
+    constexpr std::string_view source = R"(
+#include <metal_stdlib>
+using namespace metal;
+
+constant uint multiplierValue [[function_constant(7)]];
+constant uint multiplier = is_function_constant_defined(multiplierValue) ? multiplierValue : 2;
+
+struct Params
+{
+    uint addend;
+};
+
+kernel void fill(constant Params& params [[buffer(2)]],
+                 device uint* values [[buffer(5)]],
+                 uint index [[thread_position_in_grid]])
+{
+    values[index] = index * multiplier + params.addend;
+}
+)";
+    const std::array bindings{
+        rachis::ShaderBindingRequirement{.set = 0, .binding = 13, .type = rachis::ShaderResourceType::uniformBuffer},
+        rachis::ShaderBindingRequirement{.set = 0, .binding = 40, .type = rachis::ShaderResourceType::storageBuffer},
+    };
+    const std::array slots{
+        rachis::MetalSourceBinding{.set = 0, .binding = 13, .index = 2},
+        rachis::MetalSourceBinding{.set = 0, .binding = 40, .index = 5},
+    };
+    const std::array defaults{rachis::SpecializationConstant::makeUnsignedInt32(multiplierId, 5)};
+    auto module = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = std::as_bytes(std::span{source}),
+        .entryPoint = "fill",
+        .label = "Runtime MSL",
+        .shaderInterface = {.bindings = bindings, .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1}},
+        .specializationConstants = defaults,
+        .codeFormat = rachis::ShaderCodeFormat::metalSource,
+        .metalSource = {.bindings = slots},
+    });
+    if (!module)
+    {
+        FAIL(module.error().message);
+    }
+    checkRuntimeCompute(device, *module);
+
+    const std::array overlapping{
+        rachis::MetalSourceBinding{.set = 0, .binding = 13, .index = 5},
+        rachis::MetalSourceBinding{.set = 0, .binding = 40, .index = 5},
+    };
+    auto collided = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = std::as_bytes(std::span{source}),
+        .entryPoint = "fill",
+        .shaderInterface = {.bindings = bindings, .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1}},
+        .codeFormat = rachis::ShaderCodeFormat::metalSource,
+        .metalSource = {.bindings = overlapping},
+    });
+    REQUIRE_FALSE(collided.has_value());
+    CHECK(collided.error().code == rachis::ErrorCode::invalidArgument);
+
+    auto broken = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = std::as_bytes(std::span{std::string_view{"kernel void fill( {"}}),
+        .entryPoint = "fill",
+        .shaderInterface = {.workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1}},
+        .codeFormat = rachis::ShaderCodeFormat::metalSource,
+    });
+    REQUIRE_FALSE(broken.has_value());
+    CHECK(broken.error().code == rachis::ErrorCode::invalidArgument);
+
+    CHECK(device.destroyShaderModule(*module).has_value());
+}
+#endif

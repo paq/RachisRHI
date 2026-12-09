@@ -2706,6 +2706,7 @@ if(rachis_build_tests)
         tests/portable/PortableBackendContractTests.cpp
         tests/portable/PortableViewFormatContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
+        tests/portable/RuntimeShaderModuleTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
         tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
         tests/vulkan/binding/VulkanUpdateAfterBindContractTests.cpp
@@ -3022,6 +3023,7 @@ if(rachis_build_tests)
             tests/portable/PortableBackendContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
+            tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
             tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
             tests/vulkan/binding/VulkanUpdateAfterBindContractTests.cpp
@@ -3193,6 +3195,7 @@ if(rachis_build_tests)
             tests/portable/PortableBackendContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
+            tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/internals/VulkanCachingAndRetentionContractTests.cpp
             tests/vulkan/internals/VulkanDispatchTableContractTests.cpp
             tests/vulkan/internals/VulkanOptionalFeatureContractTests.cpp
