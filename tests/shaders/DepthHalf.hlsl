@@ -1,4 +1,3 @@
-// Covers the left half of the target at depth 0.25.
 struct VertexOutput
 {
     float4 position : SV_Position;
@@ -14,8 +13,9 @@ VertexOutput vertexMain(uint vertexId : SV_VertexID)
         float2(0.0F, 1.0F),
         float2(0.0F, -1.0F),
     };
+    const float depth = vertexId < 6 ? 0.25F : 0.5F;
     VertexOutput output;
-    output.position = float4(positions[vertexId], 0.25F, 1.0F);
+    output.position = float4(positions[vertexId % 6], depth, 1.0F);
     return output;
 }
 

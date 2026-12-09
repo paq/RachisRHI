@@ -3517,6 +3517,16 @@ namespace rachis::vulkan
         {
             properties.features = detail::depthTextureFormatFeatures(properties.features);
         }
+        if (detail::formatIsEtc2(format) || detail::formatIsAstc(format))
+        {
+            using Bits = std::underlying_type_t<FormatFeature>;
+            constexpr auto disallowedCompressed = FormatFeature::colorAttachment | FormatFeature::blendable |
+                                                  FormatFeature::logicOperation |
+                                                  FormatFeature::depthStencilAttachment | FormatFeature::storageRead |
+                                                  FormatFeature::storageWrite | FormatFeature::multisampleResolve;
+            properties.features = static_cast<FormatFeature>(static_cast<Bits>(properties.features) &
+                                                             ~static_cast<Bits>(disallowedCompressed));
+        }
         if (!hasAny(properties.features, detail::allTextureDimensionFeatures))
         {
             return {};

@@ -160,7 +160,6 @@ namespace
         return barrier;
     }
 
-    // Reads every texel of an 8x8 sampled view through TexelLoad and returns them as RGBA floats.
     class TexelReader final
     {
     public:
@@ -229,8 +228,7 @@ namespace
             CHECK(device_.destroyShaderModule(module_).has_value());
         }
 
-        // Records the dispatch and the copy to the readback buffer. The view must already be in
-        // TextureLayout::shaderResource.
+        // The view must already be in TextureLayout::shaderResource.
         void record(rachis::CommandBuffer& command, rachis::TextureViewHandle view)
         {
             const std::array writes{
@@ -394,7 +392,6 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
             };
             if (!rachis::hasAll(properties.features, sampledCopyFeatures))
             {
-                // An unsupported format reports no capability at all, not even view reinterpretation.
                 CHECK(properties.features == rachis::FormatFeature::none);
                 CHECK(properties.sampleCounts == rachis::SampleCountMask::none);
                 CHECK(properties.colorResolveModes == rachis::ResolveModeMask::none);
@@ -425,7 +422,6 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
             auto copy = device.createTexture(desc);
             REQUIRE(copy.has_value());
 
-            // Two blocks per row and two rows: the transfer layout must count blocks, not texels.
             const rachis::Extent3D extent{width, height, 1};
             auto layout = device.queryTextureTransferLayout(*texture, {.extent = extent});
             REQUIRE(layout.has_value());
@@ -492,7 +488,6 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
                                                           rachis::Access::copySource,
                                                           rachis::TextureLayout::copySource))
                         .has_value());
-            // Copy the second block row on its own to check that block-aligned origins work.
             REQUIRE(device
                         .copyTexture(*command,
                                      {
@@ -554,9 +549,256 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
             REQUIRE(device.destroyTexture(*copy).has_value());
             REQUIRE(device.destroyTexture(*texture).has_value());
         }
+        auto compressedDepthStencil = device.createTexture({
+            .width = 4,
+            .height = 4,
+            .format = rachis::Format::etc2Rgb8Unorm,
+            .usage = rachis::TextureUsage::depthStencil,
+        });
+        REQUIRE_FALSE(compressedDepthStencil.has_value());
+        CHECK(compressedDepthStencil.error().code == rachis::ErrorCode::unsupported);
+
+        auto invalidEnumFormat = device.createTexture({
+            .width = 4,
+            .height = 4,
+            .format = static_cast<rachis::Format>(255),
+            .usage = rachis::TextureUsage::sampled,
+        });
+        REQUIRE_FALSE(invalidEnumFormat.has_value());
+        CHECK(invalidEnumFormat.error().code == rachis::ErrorCode::invalidArgument);
+
+        if (backend.desc.backend == rachis::Backend::vulkan)
+        {
+            auto pitchProbe = device.createTexture({
+                .width = 4,
+                .height = 4,
+                .format = rachis::Format::rgba8Unorm,
+                .usage = rachis::TextureUsage::copyDestination,
+            });
+            REQUIRE(pitchProbe.has_value());
+            auto oversizedPitch =
+                device.queryTextureTransferLayout(*pitchProbe, {.bytesPerRow = 0x80000000U, .extent = {4, 4, 1}});
+            REQUIRE_FALSE(oversizedPitch.has_value());
+            CHECK(oversizedPitch.error().code == rachis::ErrorCode::invalidArgument);
+            REQUIRE(device.destroyTexture(*pitchProbe).has_value());
+        }
+
+        const auto astc5x4Props = device.queryFormatProperties(rachis::Format::astc5x4Unorm);
+        if (rachis::hasAll(astc5x4Props.features, sampledCopyFeatures))
+        {
+            const std::array viewFormats{rachis::Format::astc5x4UnormSrgb};
+            auto edgeTex = device.createTexture({
+                .width = 13,
+                .height = 9,
+                .depthOrArrayLayers = 2,
+                .format = rachis::Format::astc5x4Unorm,
+                .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copySource |
+                         rachis::TextureUsage::copyDestination,
+                .viewFormats = viewFormats,
+            });
+            REQUIRE(edgeTex.has_value());
+            auto srgbView = device.createTextureView({
+                .texture = *edgeTex,
+                .usage = rachis::TextureViewUsage::sampled,
+                .format = rachis::Format::astc5x4UnormSrgb,
+                .firstArrayLayer = 1,
+                .arrayLayerCount = 1,
+            });
+            REQUIRE(srgbView.has_value());
+
+            auto badInterior =
+                device.queryTextureTransferLayout(*edgeTex, {.textureOrigin = {0, 0, 0}, .extent = {8, 5, 1}});
+            REQUIRE_FALSE(badInterior.has_value());
+            CHECK(badInterior.error().code == rachis::ErrorCode::invalidArgument);
+
+            if (backend.desc.backend == rachis::Backend::vulkan)
+            {
+                auto oversizedAstcPitch =
+                    device.queryTextureTransferLayout(*edgeTex, {.bytesPerRow = 0x80000000U, .extent = {5, 4, 1}});
+                REQUIRE_FALSE(oversizedAstcPitch.has_value());
+                CHECK(oversizedAstcPitch.error().code == rachis::ErrorCode::invalidArgument);
+            }
+
+            const rachis::TextureSubresource edgeLayer{.arrayLayer = 1};
+            const rachis::Origin3D edgeOrigin{5, 4, 0};
+            const rachis::Extent3D edgeExtent{8, 5, 1};
+            auto baseEdgeLayout = device.queryTextureTransferLayout(
+                *edgeTex, {.textureSubresource = edgeLayer, .textureOrigin = edgeOrigin, .extent = edgeExtent});
+            REQUIRE(baseEdgeLayout.has_value());
+            CHECK(baseEdgeLayout->rowDataSize == 32U);
+            CHECK(baseEdgeLayout->rowCount == 2U);
+            const std::uint32_t paddedRowPitch = baseEdgeLayout->bytesPerRow + baseEdgeLayout->rowPitchAlignment;
+            auto paddedLayout = device.queryTextureTransferLayout(*edgeTex,
+                                                                  {.bytesPerRow = paddedRowPitch,
+                                                                   .textureSubresource = edgeLayer,
+                                                                   .textureOrigin = edgeOrigin,
+                                                                   .extent = edgeExtent});
+            REQUIRE(paddedLayout.has_value());
+            CHECK(paddedLayout->bytesPerRow == paddedRowPitch);
+
+            auto edgeUpload = device.createBuffer({
+                .size = paddedLayout->requiredBufferSize,
+                .usage = rachis::BufferUsage::copySource,
+                .memoryType = rachis::MemoryType::upload,
+            });
+            auto edgeReadback = device.createBuffer({
+                .size = paddedLayout->requiredBufferSize,
+                .usage = rachis::BufferUsage::copyDestination,
+                .memoryType = rachis::MemoryType::readback,
+            });
+            REQUIRE(edgeUpload.has_value());
+            REQUIRE(edgeReadback.has_value());
+            std::vector<std::byte> edgeBytes(static_cast<std::size_t>(paddedLayout->requiredBufferSize));
+            for (std::size_t byteIndex = 0; byteIndex < edgeBytes.size(); ++byteIndex)
+            {
+                edgeBytes[byteIndex] = patternByte(17, byteIndex);
+            }
+            REQUIRE(device.writeBuffer(*edgeUpload, 0, edgeBytes).has_value());
+
+            auto srgbPartner = device.createTexture({
+                .width = 13,
+                .height = 9,
+                .depthOrArrayLayers = 2,
+                .format = rachis::Format::astc5x4UnormSrgb,
+                .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copySource |
+                         rachis::TextureUsage::copyDestination,
+            });
+            REQUIRE(srgbPartner.has_value());
+
+            auto edgeCmd = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+            REQUIRE(edgeCmd.has_value());
+            const std::array edgeInit{
+                textureTransition(*edgeTex,
+                                  rachis::PipelineStage::all,
+                                  rachis::Access::none,
+                                  rachis::TextureLayout::undefined,
+                                  rachis::PipelineStage::copy,
+                                  rachis::Access::copyDestination,
+                                  rachis::TextureLayout::copyDestination),
+                textureTransition(*srgbPartner,
+                                  rachis::PipelineStage::all,
+                                  rachis::Access::none,
+                                  rachis::TextureLayout::undefined,
+                                  rachis::PipelineStage::copy,
+                                  rachis::Access::copyDestination,
+                                  rachis::TextureLayout::copyDestination),
+            };
+            REQUIRE(device.resourceBarriers(*edgeCmd, {.textureBarriers = edgeInit}).has_value());
+            REQUIRE(device
+                        .copyBufferToTexture(*edgeCmd,
+                                             {
+                                                 .buffer = *edgeUpload,
+                                                 .bytesPerRow = paddedLayout->bytesPerRow,
+                                                 .rowsPerImage = paddedLayout->rowsPerImage,
+                                                 .texture = *edgeTex,
+                                                 .textureSubresource = edgeLayer,
+                                                 .textureOrigin = edgeOrigin,
+                                                 .extent = edgeExtent,
+                                             })
+                        .has_value());
+            REQUIRE(device
+                        .textureBarrier(*edgeCmd,
+                                        textureTransition(*edgeTex,
+                                                          rachis::PipelineStage::copy,
+                                                          rachis::Access::copyDestination,
+                                                          rachis::TextureLayout::copyDestination,
+                                                          rachis::PipelineStage::copy,
+                                                          rachis::Access::copySource,
+                                                          rachis::TextureLayout::copySource))
+                        .has_value());
+            if (backend.desc.backend == rachis::Backend::vulkan)
+            {
+                REQUIRE(device
+                            .copyTexture(*edgeCmd,
+                                         {
+                                             .source = *edgeTex,
+                                             .sourceSubresource = edgeLayer,
+                                             .sourceOrigin = edgeOrigin,
+                                             .destination = *srgbPartner,
+                                             .destinationSubresource = edgeLayer,
+                                             .destinationOrigin = edgeOrigin,
+                                             .extent = edgeExtent,
+                                         })
+                            .has_value());
+                const std::array swapBack{
+                    textureTransition(*srgbPartner,
+                                      rachis::PipelineStage::copy,
+                                      rachis::Access::copyDestination,
+                                      rachis::TextureLayout::copyDestination,
+                                      rachis::PipelineStage::copy,
+                                      rachis::Access::copySource,
+                                      rachis::TextureLayout::copySource),
+                    textureTransition(*edgeTex,
+                                      rachis::PipelineStage::copy,
+                                      rachis::Access::copySource,
+                                      rachis::TextureLayout::copySource,
+                                      rachis::PipelineStage::copy,
+                                      rachis::Access::copyDestination,
+                                      rachis::TextureLayout::copyDestination),
+                };
+                REQUIRE(device.resourceBarriers(*edgeCmd, {.textureBarriers = swapBack}).has_value());
+                REQUIRE(device
+                            .copyTexture(*edgeCmd,
+                                         {
+                                             .source = *srgbPartner,
+                                             .sourceSubresource = edgeLayer,
+                                             .sourceOrigin = edgeOrigin,
+                                             .destination = *edgeTex,
+                                             .destinationSubresource = edgeLayer,
+                                             .destinationOrigin = edgeOrigin,
+                                             .extent = edgeExtent,
+                                         })
+                            .has_value());
+                REQUIRE(device
+                            .textureBarrier(*edgeCmd,
+                                            textureTransition(*edgeTex,
+                                                              rachis::PipelineStage::copy,
+                                                              rachis::Access::copyDestination,
+                                                              rachis::TextureLayout::copyDestination,
+                                                              rachis::PipelineStage::copy,
+                                                              rachis::Access::copySource,
+                                                              rachis::TextureLayout::copySource))
+                            .has_value());
+            }
+            REQUIRE(device
+                        .copyTextureToBuffer(*edgeCmd,
+                                             {
+                                                 .buffer = *edgeReadback,
+                                                 .bytesPerRow = paddedLayout->bytesPerRow,
+                                                 .rowsPerImage = paddedLayout->rowsPerImage,
+                                                 .texture = *edgeTex,
+                                                 .textureSubresource = edgeLayer,
+                                                 .textureOrigin = edgeOrigin,
+                                                 .extent = edgeExtent,
+                                             })
+                        .has_value());
+            auto edgeSubmitted = device.submit(std::move(*edgeCmd));
+            REQUIRE(edgeSubmitted.has_value());
+            REQUIRE(device.wait(*edgeSubmitted).has_value());
+
+            std::vector<std::byte> edgeActual(edgeBytes.size());
+            REQUIRE(device.readBuffer(*edgeReadback, 0, edgeActual).has_value());
+            std::uint32_t edgeMismatches = 0;
+            for (std::uint32_t row = 0; row < paddedLayout->rowCount; ++row)
+            {
+                const auto offset = static_cast<std::size_t>(row) * paddedLayout->bytesPerRow;
+                edgeMismatches += std::memcmp(edgeActual.data() + offset,
+                                              edgeBytes.data() + offset,
+                                              static_cast<std::size_t>(paddedLayout->rowDataSize)) == 0
+                                      ? 0U
+                                      : 1U;
+            }
+            CHECK(edgeMismatches == 0U);
+
+            REQUIRE(device.destroyBuffer(*edgeReadback).has_value());
+            REQUIRE(device.destroyBuffer(*edgeUpload).has_value());
+            REQUIRE(device.destroyTexture(*srgbPartner).has_value());
+            REQUIRE(device.destroyTextureView(*srgbView).has_value());
+            REQUIRE(device.destroyTexture(*edgeTex).has_value());
+        }
+
         if (backend.desc.backend == rachis::Backend::metal)
         {
-            // Every Apple-family GPU decodes ETC2, EAC, and ASTC LDR.
             const auto info = rachis::test::requireAdapterInfo(device);
             INFO("adapter: " << info.name);
             if (info.name.starts_with("Apple"))
@@ -594,16 +836,31 @@ TEST_CASE("Portable ASTC 4x4 and ETC2 RGBA8 textures upload and sample known tex
                 CHECK(backend.desc.backend != rachis::Backend::metal);
                 continue;
             }
+            const bool checkSrgbView = decode.format == rachis::Format::astc4x4Unorm;
+            const std::array srgbViewFormats{rachis::Format::astc4x4UnormSrgb};
             auto texture = device.createTexture({
                 .width = textureSize,
                 .height = textureSize,
                 .format = decode.format,
                 .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copyDestination,
+                .viewFormats = checkSrgbView ? std::span<const rachis::Format>{srgbViewFormats}
+                                             : std::span<const rachis::Format>{},
                 .label = "Portable decoded texture",
             });
             REQUIRE(texture.has_value());
             auto view = device.createTextureView({.texture = *texture, .usage = rachis::TextureViewUsage::sampled});
             REQUIRE(view.has_value());
+            std::optional<rachis::TextureViewHandle> srgbView;
+            if (checkSrgbView)
+            {
+                auto createdSrgb = device.createTextureView({
+                    .texture = *texture,
+                    .usage = rachis::TextureViewUsage::sampled,
+                    .format = rachis::Format::astc4x4UnormSrgb,
+                });
+                REQUIRE(createdSrgb.has_value());
+                srgbView = *createdSrgb;
+            }
 
             const rachis::Extent3D extent{textureSize, textureSize, 1};
             auto layout = device.queryTextureTransferLayout(*texture, {.extent = extent});
@@ -671,14 +928,13 @@ TEST_CASE("Portable ASTC 4x4 and ETC2 RGBA8 textures upload and sample known tex
             REQUIRE(device.wait(*submitted).has_value());
 
             const auto texels = reader->texels();
-            reader.reset();
             std::uint32_t mismatches = 0;
             for (std::uint32_t texel = 0; texel < texelCount; ++texel)
             {
                 for (std::uint32_t component = 0; component < 4; ++component)
                 {
                     const auto actual = texels[texel * 4 + component];
-                    if (std::abs(actual - decode.expected[component]) > 1.5F / 255.0F)
+                    if (!(std::abs(actual - decode.expected[component]) <= 1.5F / 255.0F))
                     {
                         UNSCOPED_INFO("texel " << texel << " component " << component << ": " << actual
                                                << " != " << decode.expected[component]);
@@ -688,7 +944,39 @@ TEST_CASE("Portable ASTC 4x4 and ETC2 RGBA8 textures upload and sample known tex
             }
             CHECK(mismatches == 0U);
 
+            if (srgbView.has_value())
+            {
+                auto srgbCmd = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+                REQUIRE(srgbCmd.has_value());
+                reader->record(*srgbCmd, *srgbView);
+                auto srgbSubmitted = device.submit(std::move(*srgbCmd));
+                REQUIRE(srgbSubmitted.has_value());
+                REQUIRE(device.wait(*srgbSubmitted).has_value());
+                const auto srgbTexels = reader->texels();
+                const std::array<float, 4> expectedSrgb{1.0F, 0.2158605F, 0.0F, 64.0F / 255.0F};
+                std::uint32_t srgbMismatches = 0;
+                for (std::uint32_t texel = 0; texel < texelCount; ++texel)
+                {
+                    for (std::uint32_t component = 0; component < 4; ++component)
+                    {
+                        const auto actual = srgbTexels[texel * 4 + component];
+                        if (!(std::abs(actual - expectedSrgb[component]) <= 2.0F / 255.0F))
+                        {
+                            UNSCOPED_INFO("srgb texel " << texel << " component " << component << ": " << actual
+                                                        << " != " << expectedSrgb[component]);
+                            ++srgbMismatches;
+                        }
+                    }
+                }
+                CHECK(srgbMismatches == 0U);
+            }
+            reader.reset();
+
             REQUIRE(device.destroyBuffer(*upload).has_value());
+            if (srgbView.has_value())
+            {
+                REQUIRE(device.destroyTextureView(*srgbView).has_value());
+            }
             REQUIRE(device.destroyTextureView(*view).has_value());
             REQUIRE(device.destroyTexture(*texture).has_value());
         }
@@ -856,6 +1144,7 @@ TEST_CASE("Portable D16 depth attachments test, store, sample, and copy 16-bit d
         REQUIRE(device.setScissor(*command, {.width = textureSize, .height = textureSize}).has_value());
         REQUIRE(device.bindGraphicsPipeline(*command, *pipeline).has_value());
         REQUIRE(device.draw(*command, 6).has_value());
+        REQUIRE(device.draw(*command, 6, 1, 6, 0).has_value());
         REQUIRE(device.endRendering(*command).has_value());
         REQUIRE(device
                     .textureBarrier(*command,
@@ -908,7 +1197,7 @@ TEST_CASE("Portable D16 depth attachments test, store, sample, and copy 16-bit d
             {
                 const float expected = expectedAt(x);
                 const float sampledDepth = sampled[(y * textureSize + x) * 4];
-                if (std::abs(sampledDepth - expected) > 2.0F / 65535.0F)
+                if (!(std::abs(sampledDepth - expected) <= 2.0F / 65535.0F))
                 {
                     UNSCOPED_INFO("sampled (" << x << ", " << y << "): " << sampledDepth << " != " << expected);
                     ++sampledMismatches;

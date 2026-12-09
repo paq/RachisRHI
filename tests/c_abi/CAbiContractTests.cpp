@@ -4169,6 +4169,22 @@ TEST_CASE("C ABI D16, ETC2, EAC, and ASTC formats are appended and match their f
     }
     CHECK(compressedFormats == 38U);
     INFO("supported compressed formats: " << supportedFormats);
+
+    rachis_texture_desc depthCompressed{};
+    depthCompressed.struct_size = sizeof(depthCompressed);
+    depthCompressed.abi_version = RACHIS_ABI_VERSION;
+    depthCompressed.dimension = RACHIS_TEXTURE_2D;
+    depthCompressed.format = RACHIS_FORMAT_ETC2_RGB8_UNORM;
+    depthCompressed.usage = RACHIS_TEXTURE_DEPTH_STENCIL;
+    depthCompressed.width = 4;
+    depthCompressed.height = 4;
+    depthCompressed.depth_or_array_layers = 1;
+    depthCompressed.mip_levels = 1;
+    depthCompressed.sample_count = 1;
+    rachis_handle rejectedDepthCompressed = 0;
+    CHECK(rachis_texture_create(device.get(), &depthCompressed, &rejectedDepthCompressed, &error) ==
+          RACHIS_STATUS_UNSUPPORTED);
+    CHECK(rejectedDepthCompressed == 0);
 }
 
 TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",

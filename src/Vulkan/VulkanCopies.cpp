@@ -401,11 +401,17 @@ namespace rachis::vulkan
                                       ? static_cast<std::uint64_t>(
                                             alignUp(static_cast<std::uint32_t>(minimumRowBytes), rowPitchAlignment))
                                       : static_cast<std::uint64_t>(region.bytesPerRow);
+            const auto maxNativeRowPitch = static_cast<std::uint64_t>(std::numeric_limits<std::int32_t>::max());
             if (rowsPerImage < region.extent.height || copiedRows == 0 || rowPitch < minimumRowBytes ||
-                rowPitch > std::numeric_limits<std::uint32_t>::max() || rowPitch % rowPitchAlignment != 0)
+                rowPitch > maxNativeRowPitch || rowPitch % rowPitchAlignment != 0)
             {
                 return std::unexpected(
                     invalidCopy("Buffer-texture row pitch or rows-per-image is too small or incorrectly aligned."));
+            }
+            const std::uint64_t texelsPerRow = (rowPitch / footprint.bytesPerBlock) * footprint.blockWidth;
+            if (texelsPerRow > std::numeric_limits<std::uint32_t>::max())
+            {
+                return std::unexpected(invalidCopy("The buffer-texture copy footprint exceeds portable size limits."));
             }
             return TransferRowLayout{
                 .rowsPerImage = rowsPerImage,
@@ -556,30 +562,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool copyCompatibleFormats(Format left, Format right) noexcept
         {
-            if (left == right)
-            {
-                return true;
-            }
-            switch (left)
-            {
-            case Format::rgba8Unorm:
-            case Format::rgba8UnormSrgb:
-                return right == Format::rgba8Unorm || right == Format::rgba8UnormSrgb;
-            case Format::bgra8Unorm:
-            case Format::bgra8UnormSrgb:
-                return right == Format::bgra8Unorm || right == Format::bgra8UnormSrgb;
-            case Format::bc1RgbaUnorm:
-            case Format::bc1RgbaUnormSrgb:
-                return right == Format::bc1RgbaUnorm || right == Format::bc1RgbaUnormSrgb;
-            case Format::bc3RgbaUnorm:
-            case Format::bc3RgbaUnormSrgb:
-                return right == Format::bc3RgbaUnorm || right == Format::bc3RgbaUnormSrgb;
-            case Format::bc7RgbaUnorm:
-            case Format::bc7RgbaUnormSrgb:
-                return right == Format::bc7RgbaUnorm || right == Format::bc7RgbaUnormSrgb;
-            default:
-                return false;
-            }
+            return left == right || isTextureViewFormatCompatible(left, right);
         }
 
         [[nodiscard]] bool anyAdjacentIntervalsOverlap(std::span<const BufferInterval> sortedByBeginning) noexcept

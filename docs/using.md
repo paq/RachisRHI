@@ -5,7 +5,7 @@
 - **Setup & basics:** [CMake targets](#cmake-targets) · [Windows runtime DLLs](#windows-runtime-dlls) · [Headers](#headers) · [Creating a device](#creating-a-device) · [Errors](#errors)
 - **Shaders & pipelines:** [Shaders](#shaders) ([Optional shader stages](#optional-shader-stages), [Stage inputs and outputs](#stage-inputs-and-outputs)) · [Vertex input](#vertex-input) · [Graphics pipeline limits on Metal](#graphics-pipeline-limits-on-metal) · [Point lists](#point-lists) · [Multiview rendering](#multiview-rendering)
 - **Presentation:** [Surfaces](#surfaces)
-- **Resources & lifetimes:** [Handles and lifetime](#handles-and-lifetime) · [Texture layouts](#texture-layouts) · [Texture formats](#texture-formats) · [Readback buffers](#readback-buffers) · [Acceleration structures](#acceleration-structures) · [Sharing resources](#sharing-resources)
+- **Resources & lifetimes:** [Handles and lifetime](#handles-and-lifetime) · [Texture layouts](#texture-layouts) · [Readback buffers](#readback-buffers) · [Acceleration structures](#acceleration-structures) · [Sharing resources](#sharing-resources)
 - **Bindings & barriers:** [Samplers](#samplers) · [Binding pools](#binding-pools) · [Variable-count binding arrays](#variable-count-binding-arrays) · [Direct3D 12 without enhanced barriers](#direct3d-12-without-enhanced-barriers)
 - **Execution & operations:** [Threads](#threads) · [Queries](#queries) · [Device loss](#device-loss) · [Diagnostics](#diagnostics) · [Examples](#examples)
 
@@ -368,20 +368,6 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
   - Shared textures imported into another device have unknown external entry layout—only intra-command-buffer transitions are checked until the caller re-establishes known state.
   - `generateMipmaps` transitions the base mip from `baseLayout` and leaves all touched mips in `finalLayout`.
   - `activateTextureAlias` sets all activated subresources to `layoutAfter`.
-
----
-
-## Texture formats
-
-Formats differ by device. `Device::queryFormatProperties` reports what a format supports, and `createTexture` fails with `ErrorCode::unsupported` when the features do not cover the requested usage, dimension, or sample count.
-
-- **`Format::d16Unorm`:** A 16-bit depth format with no stencil plane. Direct3D 12, Metal, and Vulkan support it as a depth attachment that can also be sampled and copied. Direct3D 12 does not resolve it (`depthResolveModes` is empty); Metal and Vulkan report their depth resolve modes for it.
-- **ETC2, EAC, and ASTC:** `etc2Rgb8Unorm`, `etc2Rgb8A1Unorm`, `etc2Rgba8Unorm` and their `Srgb` variants, `eacR11Unorm`, `eacR11Snorm`, `eacRg11Unorm`, `eacRg11Snorm`, and the ASTC LDR formats `astc<w>x<h>Unorm` / `astc<w>x<h>UnormSrgb` with blocks from 4x4 to 12x12. These formats suit engines that ship one set of mobile-compressed assets everywhere, such as engines that generate shaders and asset pipelines at runtime.
-  - They are sampled and copy formats only: render-target, depth-stencil, and storage usages fail with `ErrorCode::unsupported`, and they support 2D textures, arrays, and cubes.
-  - Apple-family GPUs support both families on Metal and on Vulkan through MoltenVK. Intel and AMD Macs, Direct3D 12, and many desktop Vulkan drivers support neither, so `queryFormatProperties` returns no features for them. RachisRHI enables `textureCompressionETC2` and `textureCompressionASTC_LDR` on Vulkan when the device has them.
-  - Each sRGB format and its UNORM counterpart can be each other's view format (`TextureDesc::viewFormats`). EAC formats have no counterpart.
-  - Copies work in whole blocks. `queryTextureTransferLayout` gives `rowDataSize` as the blocks in a row times the block size (8 bytes for ETC2 RGB8, RGB8A1, and EAC R11; 16 bytes for the others and for every ASTC block size), and `rowCount` as the rows of blocks. Copy origins and extents must be multiples of the block size, except where an extent reaches the edge of the mip level.
-  - HDR ASTC is not supported.
 
 ---
 

@@ -79,7 +79,7 @@ For a complete end-to-end C sample (buffer upload, copy, submit, wait, readback)
 ## Coverage
 
 Supported C ABI surface:
-- Buffers, textures (all 88 `RACHIS_FORMAT_*` formats), texture leases, and texture views
+- Buffers, textures (`RACHIS_FORMAT_*` texture formats), texture leases, and texture views
 - Buffer mapping, with flush and invalidate for mapped ranges
 - Buffer copies, bidirectional buffer-texture copies, buffer fills (`rachis_command_fill_buffer`), and storage-texture clears (`rachis_command_clear_storage_texture`)
 - Global, buffer, and texture barriers
@@ -108,11 +108,6 @@ Supported C ABI surface:
 ## Device capabilities
 
 `rachis_device_query_capabilities` fills a `rachis_device_capabilities` (set `struct_size` first). The values do not change during the life of the device and stay readable after device loss. `rachis_device_query_format_properties` fills a `rachis_format_properties` (features, sample counts, and resolve modes) for any `RACHIS_FORMAT_*` value.
-
-Some formats exist only on some devices. Query them before use; `rachis_texture_create` returns `RACHIS_STATUS_UNSUPPORTED` for a format whose features do not cover the requested usage:
-
-- `RACHIS_FORMAT_D16_UNORM` (49) is a 16-bit depth format with no stencil plane. Direct3D 12, Metal, and Vulkan support it as a depth attachment that can also be sampled. Graphics depth-state formats accept it.
-- The ETC2 and EAC formats (`RACHIS_FORMAT_ETC2_*` and `RACHIS_FORMAT_EAC_*`, 50-59) and the ASTC LDR formats (`RACHIS_FORMAT_ASTC_<w>X<h>_UNORM` and `_UNORM_SRGB`, 60-87, from 4x4 to 12x12 blocks) are block-compressed formats for sampled and copy usage only. Apple-family GPUs support them on Metal and on Vulkan through MoltenVK. Desktop Vulkan drivers often support neither family, and Direct3D 12 supports neither, so their format properties are `0` there. Each sRGB format and its UNORM counterpart can be view formats of each other. In buffer-texture copies, `bytes_per_row` counts blocks: one row of blocks covers the block height in texels, and ASTC blocks are 16 bytes whatever their size.
 
 | Field | Meaning |
 | --- | --- |

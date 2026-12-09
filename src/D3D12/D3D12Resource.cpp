@@ -304,11 +304,9 @@ namespace rachis::d3d12
             return {};
         }
 
-        // A format with no DXGI equivalent (ETC2, EAC, and ASTC) is unsupported rather than invalid, so
-        // callers can tell it apart from Format::unknown.
         [[nodiscard]] Error missingTextureFormatError(Format format, std::string_view message)
         {
-            if (format != Format::unknown)
+            if (detail::formatIsEtc2(format) || detail::formatIsAstc(format))
             {
                 return Error{
                     ErrorCode::unsupported,

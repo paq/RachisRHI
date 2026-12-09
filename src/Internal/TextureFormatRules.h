@@ -87,8 +87,6 @@ namespace rachis::detail
         std::uint32_t bytes = 0;
     };
 
-    // Block footprint of the ETC2, EAC, and ASTC formats. ASTC blocks are 16 bytes for every
-    // block size, so wider blocks only lower the bit rate. Backends keep their own BC tables.
     [[nodiscard]] constexpr std::optional<CompressedBlock> etc2OrAstcBlock(Format format) noexcept
     {
         switch (format)
@@ -157,8 +155,6 @@ namespace rachis::detail
     inline constexpr FormatFeature depthTextureDimensionFeatures =
         FormatFeature::texture1D | FormatFeature::texture2D | FormatFeature::cube;
 
-    // A format that supports no texture dimension is unsupported, so it reports no other
-    // capability either: no view reinterpretation, sample counts, or resolve modes.
     [[nodiscard]] constexpr FormatProperties withoutUnsupportedCapabilities(const FormatProperties& properties) noexcept
     {
         return hasAny(properties.features, allTextureDimensionFeatures) ? properties : FormatProperties{};
@@ -186,7 +182,11 @@ namespace rachis::detail
     [[nodiscard]] constexpr FormatFeature depthTextureFormatFeatures(FormatFeature features) noexcept
     {
         using Bits = std::underlying_type_t<FormatFeature>;
-        const auto otherFeatures = static_cast<Bits>(features) & ~static_cast<Bits>(allTextureDimensionFeatures);
+        constexpr auto disallowedDepth = FormatFeature::colorAttachment | FormatFeature::blendable |
+                                         FormatFeature::logicOperation | FormatFeature::storageRead |
+                                         FormatFeature::storageWrite;
+        const auto otherFeatures =
+            static_cast<Bits>(features) & ~static_cast<Bits>(allTextureDimensionFeatures | disallowedDepth);
         return static_cast<FormatFeature>(otherFeatures) | (features & depthTextureDimensionFeatures);
     }
 

@@ -3724,6 +3724,15 @@ namespace rachis::vulkan
 
         [[nodiscard]] Status validateFormatUsage(const TextureDesc& desc)
         {
+            if (isCompressedFormat(desc.format) &&
+                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "Block-compressed textures support copy and sampled usages only.",
+                });
+            }
             if (isDepthFormat(desc.format) != hasAny(desc.usage, TextureUsage::depthStencil))
             {
                 return std::unexpected(Error{
@@ -3739,15 +3748,6 @@ namespace rachis::vulkan
                     ErrorCode::unsupported,
                     0,
                     "Depth textures cannot be render-target, storage, or 3D resources.",
-                });
-            }
-            if (isCompressedFormat(desc.format) &&
-                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
-            {
-                return std::unexpected(Error{
-                    ErrorCode::unsupported,
-                    0,
-                    "Block-compressed textures support copy and sampled usages only.",
                 });
             }
             return {};

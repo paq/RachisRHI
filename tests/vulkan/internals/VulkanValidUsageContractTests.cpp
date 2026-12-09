@@ -1783,7 +1783,6 @@ TEST_CASE("Vulkan formats the device does not support report no capability flags
     instanceTable.vkGetPhysicalDeviceImageFormatProperties = &mockGetNoImageFormatProperties;
     const auto physical = fakeHandle<VkPhysicalDevice>(0x16);
 
-    // These have sRGB view-format counterparts, which used to add viewFormatReinterpretation alone.
     for (const auto format : {rachis::Format::astc4x4Unorm,
                               rachis::Format::astc12x12UnormSrgb,
                               rachis::Format::etc2Rgba8Unorm,

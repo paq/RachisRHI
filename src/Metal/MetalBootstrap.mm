@@ -91,7 +91,6 @@ namespace rachis::metal
         }
         if (rachis::detail::formatIsEtc2(format) || rachis::detail::formatIsAstc(format))
         {
-            // Every Apple-family GPU decodes ETC2, EAC, and ASTC LDR; Intel and AMD Macs decode neither.
             if (![device supportsFamily:MTLGPUFamilyApple2])
             {
                 return properties;
@@ -213,8 +212,8 @@ namespace rachis::metal
             // the real queue instead.
             host.classicCommandQueue = [device respondsToSelector:@selector(newCommandQueue)];
             host.metal4CommandQueue = [device respondsToSelector:@selector(newMTL4CommandQueueWithDescriptor:error:)];
-            host.metal4CommandAllocator = [device respondsToSelector:@selector(newCommandAllocatorWithDescriptor:
-                                                                                                           error:)];
+            host.metal4CommandAllocator =
+                [device respondsToSelector:@selector(newCommandAllocatorWithDescriptor:error:)];
             host.metal4CommandBuffer = [device respondsToSelector:@selector(newCommandBuffer)];
             const auto rgba = probeFormat(device, rachis::Format::rgba8Unorm);
             const auto bgra = probeFormat(device, rachis::Format::bgra8Unorm);

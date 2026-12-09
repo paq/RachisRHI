@@ -3319,7 +3319,6 @@ if(rachis_build_tests)
                     REFLECT)
             endforeach()
         endif()
-        # Shaders for PortableCompressedAndDepth16ContractTests.cpp.
         rachis_add_shader(RachisRHITests
             NAME TexelLoad
             SOURCE tests/shaders/TexelLoad.hlsl

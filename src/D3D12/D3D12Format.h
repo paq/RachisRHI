@@ -213,7 +213,6 @@ namespace rachis::d3d12::format
                 DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_SINT, 1, 1, 16};
         case Format::r64Uint:
             return Info{DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_UINT, 1, 1, 8};
-        // Direct3D 12 has no ETC2, EAC, or ASTC formats.
         case Format::etc2Rgb8Unorm:
         case Format::etc2Rgb8UnormSrgb:
         case Format::etc2Rgb8A1Unorm:
