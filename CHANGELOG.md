@@ -1,15 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- Runtime shader modules: create shader modules from code generated at run time, without the offline shader tools.
-  - `ShaderModuleDesc::codeFormat` (`ShaderCodeFormat::native`, `spirv`, `metalSource`). Vulkan takes SPIR-V as is. Metal translates SPIR-V vertex, pixel, and compute shaders to Metal Shading Language with SPIRV-Cross, and compiles that or caller-written Metal Shading Language with `newLibraryWithSource`, so no Xcode is needed at run time. Direct3D 12 returns `ErrorCode::unsupported`.
-  - `ShaderModuleDesc::reflectInterface` derives the interface from SPIR-V (bindings, push constants, vertex inputs, workgroup size, and stage inputs and outputs) on Vulkan and Metal; `Device::shaderModuleInterface` and `derivePipelineLayout` turn it into binding layouts. Metal Shading Language modules declare their argument-table slots and stage inputs and outputs in `ShaderModuleDesc::metalSource` (`MetalSourceInterface`, `MetalSourceBinding`, `ShaderStageVariable`).
-  - `ComputePipelineDesc::specializationConstants` and `GraphicsPipelineDesc::specializationConstants` override a module's specialization constants per pipeline: SPIR-V specialization constants on Vulkan, `MTLFunctionConstantValues` on Metal runtime modules. `ShaderModuleDesc::specializationConstants` sets defaults on runtime modules.
-  - C ABI 7: `rachis_shader_module_desc` gains `code_format`, `reflect_interface`, specialization constants, and Metal source bindings; the compute and graphics pipeline descriptors gain specialization constants; `rachis_shader_module_get_interface` reports a module's interface.
-- Metal: binding layouts assign argument-table slots densely per kind instead of using binding numbers as slots, so sparse binding numbers (binding 40 in set 0, for example) work.
-- Metal builds fetch and compile in SPIRV-Cross (`vulkan-sdk-1.4.350.1`, Apache-2.0) under a private namespace; see `THIRD_PARTY_NOTICES.md`.
-
 ## 0.6.0
 
 - C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):

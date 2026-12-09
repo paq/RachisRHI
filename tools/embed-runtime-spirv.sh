@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Regenerates tests/portable/RuntimeSpirvShaders.h from the GLSL sources in tests/shaders/RuntimeSpirv.*.
 # Needs glslangValidator and spirv-val, which `nix develop` provides.
 set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 output="$root/tests/portable/RuntimeSpirvShaders.h"
+tmp="$work/RuntimeSpirvShaders.h"
 {
     echo "#pragma once"
     echo
@@ -16,7 +16,7 @@ output="$root/tests/portable/RuntimeSpirvShaders.h"
     echo "// clang-format off"
     echo "namespace rachis::test::runtime_spirv"
     echo "{"
-} >"$output"
+} >"$tmp"
 for stage in vert frag comp; do
     case "$stage" in
         vert) symbol=vertex ;;
@@ -30,10 +30,11 @@ for stage in vert frag comp; do
         echo "    inline constexpr std::uint32_t ${symbol}[] = {"
         od -An -v -tx4 "$work/$stage.spv" | awk '{ line = "       "; for (i = 1; i <= NF; ++i) line = line " 0x" $i "U,"; print line }'
         echo "    };"
-    } >>"$output"
+    } >>"$tmp"
 done
 {
     echo
     echo "} // namespace rachis::test::runtime_spirv"
     echo "// clang-format on"
-} >>"$output"
+} >>"$tmp"
+mv "$tmp" "$output"

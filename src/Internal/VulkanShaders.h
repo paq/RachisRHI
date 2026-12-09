@@ -53,6 +53,12 @@ namespace rachis::vulkan
         [[nodiscard]] Result<ShaderInterfaceSnapshot> shaderModuleInterface(ShaderModuleHandle shaderModule) const;
         [[nodiscard]] Status destroyShaderModule(ShaderModuleHandle shaderModule);
 
+        struct DeclaredSpecConstant final
+        {
+            std::uint32_t id = 0;
+            std::optional<SpecializationConstantFormat> format;
+        };
+
         struct NativeShaderModule final
         {
             std::shared_ptr<void> owner;
@@ -66,6 +72,8 @@ namespace rachis::vulkan
             std::vector<SpecializationConstant> specializationConstants;
             std::vector<std::uint32_t> specIds;
             std::vector<std::uint32_t> non32BitSpecIds;
+            std::vector<DeclaredSpecConstant> declaredSpecConstants;
+            std::vector<std::uint32_t> interfaceShapingSpecIds;
             std::optional<ShaderRecordConstantRange> shaderRecordConstants;
             bool writesPointSize = false;
             bool drawIndex = false;
@@ -129,6 +137,8 @@ namespace rachis::vulkan
             std::vector<SpecializationConstant> specializationConstants;
             std::vector<std::uint32_t> specIds;
             std::vector<std::uint32_t> non32BitSpecIds;
+            std::vector<DeclaredSpecConstant> declaredSpecConstants;
+            std::vector<std::uint32_t> interfaceShapingSpecIds;
             std::vector<detail::StageInterfaceVariable> stageOutputs;
             std::vector<detail::StageInterfaceVariable> stageInputs;
             VulkanShaderLayoutProbe layout{};

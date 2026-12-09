@@ -1,5 +1,4 @@
-# SPIRV-Cross translates runtime SPIR-V shader modules to Metal Shading Language. Its sources compile into the
-# Metal backend under a private namespace, so a program that links its own SPIRV-Cross does not clash with it.
+# Compiled under a private namespace so a program that links its own SPIRV-Cross does not clash with it.
 set(RACHIS_SPIRV_CROSS_TAG "vulkan-sdk-1.4.350.1")
 set(rachis_spirv_cross_commit 1a6169566c73d3da552748fc372fe2bbb856e46e)
 

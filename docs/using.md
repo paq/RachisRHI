@@ -150,17 +150,15 @@ RachisRHI consumes precompiled shader bytecode—DXIL for Direct3D 12, SPIR-V fo
 
 ### Runtime shader modules
 
-Engines that generate shaders at run time, for example from SPIR-V with different specialization constants per pipeline, can skip the offline tools. Set `ShaderModuleDesc::codeFormat`:
+Set `ShaderModuleDesc::codeFormat` to create shader modules from SPIR-V or Metal Shading Language at run time:
 
 | `codeFormat` | `bytecode` holds | Vulkan | Metal | Direct3D 12 |
 | --- | --- | --- | --- | --- |
 | `native` (default) | DXIL, SPIR-V, or a `.pnms` packed library | yes | yes | yes |
-| `spirv` | SPIR-V words | used as is | translated to Metal Shading Language with SPIRV-Cross, then compiled | `ErrorCode::unsupported` |
+| `spirv` | SPIR-V words | used as is | translated to Metal Shading Language with SPIRV-Cross | `ErrorCode::unsupported` |
 | `metalSource` | Metal Shading Language source (UTF-8) | `ErrorCode::unsupported` | compiled | `ErrorCode::unsupported` |
 
-Metal compiles both kinds at module creation with `MTLDevice newLibraryWithSource`, so the application needs no Xcode at run time. SPIR-V is compiled with `MTLMathModeSafe` and Metal Shading Language 3.2.
-
-**Deriving the interface.** Set `reflectInterface` and leave `shaderInterface` empty to take the interface from SPIR-V (`spirv` code on Vulkan and Metal, `native` code on Vulkan): bindings with their set, binding, kind, and array size; the push-constant block; vertex input locations; the workgroup size; and, for stage linkage, the stage inputs and outputs. `Device::shaderModuleInterface` returns it and `derivePipelineLayout` turns the interfaces of a pipeline's modules into binding layouts:
+**Deriving the interface.** Set `reflectInterface` and leave `shaderInterface` empty to derive bindings, push constants, vertex input locations, and workgroup size from SPIR-V (`spirv` on Vulkan and Metal, `native` on Vulkan); stage inputs and outputs are retained internally for graphics stage-linkage validation. `Device::shaderModuleInterface` returns the derived snapshot and `derivePipelineLayout` turns module interfaces into binding layouts:
 
 ```cpp
 const rachis::ShaderModuleDesc desc{
@@ -174,15 +172,13 @@ auto interface = device.shaderModuleInterface(*shader);
 auto layout = rachis::derivePipelineLayout(std::span{&*interface, 1});
 ```
 
-Without `reflectInterface`, `createShaderModule` checks the declared `shaderInterface` against the SPIR-V as it does for offline bytecode.
+Without `reflectInterface`, `createShaderModule` checks the declared `shaderInterface` against the SPIR-V.
 
-**SPIR-V on Metal** supports vertex, pixel, and compute shaders with uniform and storage buffers, separate sampled and storage textures, and samplers, in sets 0 to 3, with bounded arrays. `createShaderModule` fails with `ErrorCode::unsupported` for other resources (texel buffers, subpass inputs, acceleration structures, unbounded arrays), for shaders that read `DrawIndex`, and for shaders that need an auxiliary Metal buffer, such as `.length()` of a runtime array. Combined image samplers fail with `ErrorCode::invalidArgument`: declare a separate texture and sampler. RachisRHI flips the Vulkan viewport so clip-space +Y points up on every backend, so SPIR-V that renders correctly through RachisRHI on Vulkan renders the same on Metal; the translation does not flip Y.
+**SPIR-V on Metal** supports vertex, pixel, and compute shaders with uniform and storage buffers, separate sampled and storage textures, and samplers in sets 0 to 3 with bounded arrays. Texel buffers, subpass inputs, acceleration structures, unbounded arrays, `DrawIndex`, and auxiliary Metal buffers (such as runtime-array `.length()`) fail with `ErrorCode::unsupported`. Combined image samplers fail with `ErrorCode::invalidArgument`.
 
-**Metal Shading Language** takes its interface from the caller. Declare `shaderInterface` as for offline bytecode, and give the Metal argument-table index of each binding in `metalSource.bindings`; an array of `count` elements takes `count` consecutive indices. Push constants live in the buffer at `metalSource.pushConstantBufferIndex`. `metalSource.stageInterface` lists the stage inputs and outputs (`ShaderStageVariable`: location, first component, component count, component type); without it a pipeline does not check the module's stage linkage. Indices must fit Metal's 31 buffers, 128 textures, and 16 samplers per stage and must not overlap, and vertex buffers take the buffer indices after the highest one the stage uses.
+**Metal Shading Language** requires an explicit `shaderInterface` plus `metalSource.bindings` giving each binding's Metal argument-table index (arrays of `count` elements consume `count` consecutive indices), `metalSource.pushConstantBufferIndex` for push constants, and optional `metalSource.stageInterface` for stage-linkage checks. Indices must fit Metal's 31 buffers, 128 textures, and 16 samplers per stage without overlapping; vertex buffers follow the highest buffer index used by the stage.
 
-**Specialization constants.** `ShaderModuleDesc::specializationConstants` on a `spirv` or `metalSource` module gives the module's default values. `ComputePipelineDesc::specializationConstants` and `GraphicsPipelineDesc::specializationConstants` override them when the pipeline is created: as SPIR-V specialization constants on Vulkan, and as `MTLFunctionConstantValues` on Metal, where a SPIR-V `constant_id` becomes the function-constant index. A graphics pipeline applies each value to every stage that declares its ID, and at least one stage must declare it. Vulkan accepts pipeline constants for any SPIR-V module; Metal only for runtime modules, and not for the specialization constants that size a compute workgroup, which must be set on the module. Direct3D 12 has no specialization constants and fails with `ErrorCode::unsupported`. Include the values in `PipelineCacheKey` when you use a pipeline cache.
-
-**Binding numbers.** Binding numbers are logical. Metal assigns each binding of a binding layout a dense argument-table index per kind (buffers, textures, samplers) in binding order, and each runtime SPIR-V module its own dense indices, so sparse numbers such as binding 40 in set 0 work.
+**Specialization constants.** `ShaderModuleDesc::specializationConstants` sets defaults on `spirv` and `metalSource` modules; `ComputePipelineDesc::specializationConstants` and `GraphicsPipelineDesc::specializationConstants` override them per pipeline (Vulkan SPIR-V specialization constants, Metal `MTLFunctionConstantValues` on runtime modules). Supplied formats must match each receiving stage's declared scalar type, and every pipeline override ID must be declared by at least one stage. Pipeline overrides cannot change specialization constants that size workgroups or interface/resource arrays; set those on the shader module. Direct3D 12 rejects pipeline specialization constants with `ErrorCode::unsupported`. Include specialization values in `PipelineCacheKey` when using a pipeline cache.
 
 ### Cooking and reflecting shaders with CMake
 

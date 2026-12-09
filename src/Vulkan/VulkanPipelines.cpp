@@ -414,6 +414,12 @@ namespace rachis::vulkan
             {
                 return std::unexpected(std::move(normalized.error()));
             }
+            const auto findDeclared = [](const VulkanShaderManager::NativeShaderModule& stage,
+                                         std::uint32_t id) -> const VulkanShaderManager::DeclaredSpecConstant* {
+                const auto found = std::ranges::lower_bound(
+                    stage.declaredSpecConstants, id, {}, &VulkanShaderManager::DeclaredSpecConstant::id);
+                return found != stage.declaredSpecConstants.end() && found->id == id ? &*found : nullptr;
+            };
             for (const auto& constant : *normalized)
             {
                 bool declared = false;
@@ -423,7 +429,12 @@ namespace rachis::vulkan
                     {
                         continue;
                     }
-                    if (std::ranges::binary_search(stage->non32BitSpecIds, constant.id))
+                    const auto* entry = findDeclared(*stage, constant.id);
+                    if (entry == nullptr)
+                    {
+                        continue;
+                    }
+                    if (!entry->format.has_value())
                     {
                         return std::unexpected(Error{
                             ErrorCode::invalidArgument,
@@ -432,7 +443,25 @@ namespace rachis::vulkan
                             "a 32-bit scalar.",
                         });
                     }
-                    declared = declared || std::ranges::binary_search(stage->specIds, constant.id);
+                    if (*entry->format != constant.format)
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::invalidArgument,
+                            0,
+                            "A pipeline specialization constant format does not match the shader's declared scalar "
+                            "type.",
+                        });
+                    }
+                    if (std::ranges::binary_search(stage->interfaceShapingSpecIds, constant.id))
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::unsupported,
+                            0,
+                            "A pipeline specialization constant cannot override a spec constant that sizes a "
+                            "descriptor array, stage interface array, or workgroup; set it on the shader module.",
+                        });
+                    }
+                    declared = true;
                 }
                 if (!declared)
                 {
@@ -451,7 +480,7 @@ namespace rachis::vulkan
                 }
                 stage->specializationConstants = detail::mergeSpecializationConstants(
                     stage->specializationConstants, *normalized, [&](std::uint32_t id) {
-                        return std::ranges::binary_search(stage->specIds, id);
+                        return findDeclared(*stage, id) != nullptr;
                     });
             }
             return {};

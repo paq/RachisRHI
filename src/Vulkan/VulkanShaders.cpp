@@ -588,6 +588,7 @@ namespace rachis::vulkan
         constexpr std::uint32_t spirvStorageClassPushConstant = 9;
         constexpr std::uint32_t spirvStorageClassImage = 11;
         constexpr std::uint32_t spirvStorageClassStorageBuffer = 12;
+        constexpr std::uint32_t spirvStorageClassShaderRecordBufferKHR = 5343;
         constexpr std::uint32_t spirvCapabilityGeometry = 2;
         constexpr std::uint32_t spirvCapabilityTessellation = 3;
         constexpr std::uint32_t spirvCapabilityFloat16 = 9;
@@ -668,11 +669,14 @@ namespace rachis::vulkan
             std::optional<ShaderWorkgroupSize> workgroupSize = {};
             std::unordered_set<std::uint32_t> specIds = {};
             std::unordered_set<std::uint32_t> non32BitSpecIds = {};
+            std::unordered_map<std::uint32_t, std::optional<SpecializationConstantFormat>> specConstantFormats = {};
+            std::unordered_set<std::uint32_t> interfaceShapingSpecIds = {};
             std::uint32_t readOnlyStorageArrayStride = 0;
             std::uint32_t storageArrayStride = 0;
             bool writesPointSize = false;
             bool writableStorage = false;
             bool readsDrawIndex = false;
+            bool usesShaderRecordBuffer = false;
             std::vector<detail::StageInterfaceVariable> stageOutputs = {};
             std::vector<detail::StageInterfaceVariable> stageInputs = {};
         };
@@ -1534,6 +1538,7 @@ namespace rachis::vulkan
             std::unordered_map<std::uint32_t, std::uint32_t> specIdByResult;
             std::unordered_set<std::uint32_t> specIds;
             std::unordered_set<std::uint32_t> non32BitSpecIds;
+            std::unordered_map<std::uint32_t, std::optional<SpecializationConstantFormat>> specConstantFormats;
             std::unordered_set<std::uint32_t> boolResultIds;
             std::unordered_set<std::uint32_t> scalar32ResultIds;
             std::vector<SpecConstantOpRecord> constantOps;
@@ -2022,6 +2027,10 @@ namespace rachis::vulkan
             if (isBoolean)
             {
                 specialization.boolResultIds.insert(resultId);
+                if (hasSpecId)
+                {
+                    specialization.specConstantFormats[specIt->second] = SpecializationConstantFormat::boolean;
+                }
                 const bool value =
                     overrideBits.has_value() ? *overrideBits != 0 : instruction.opcode == spirvOpSpecConstantTrue;
                 constants.scalars[resultId] = value ? 1U : 0U;
@@ -2029,6 +2038,36 @@ namespace rachis::vulkan
             else if (hasOneLiteralWord && scalarByteWidth(types, resultTypeId) == sizeof(std::uint32_t))
             {
                 specialization.scalar32ResultIds.insert(resultId);
+                if (hasSpecId)
+                {
+                    std::optional<SpecializationConstantFormat> format;
+                    if (const auto typeIt = types.find(resultTypeId); typeIt != types.end())
+                    {
+                        switch (typeIt->second.scalarKind)
+                        {
+                        case TypeInfo::ScalarKind::floatingPoint:
+                            format = SpecializationConstantFormat::float32;
+                            break;
+                        case TypeInfo::ScalarKind::signedInteger:
+                            format = SpecializationConstantFormat::signedInt32;
+                            break;
+                        case TypeInfo::ScalarKind::unsignedInteger:
+                            format = SpecializationConstantFormat::unsignedInt32;
+                            break;
+                        case TypeInfo::ScalarKind::none:
+                            break;
+                        }
+                    }
+                    if (format.has_value())
+                    {
+                        specialization.specConstantFormats[specIt->second] = format;
+                    }
+                    else
+                    {
+                        specialization.non32BitSpecIds.insert(specIt->second);
+                        specialization.specConstantFormats[specIt->second] = std::nullopt;
+                    }
+                }
                 constants.scalars[resultId] = overrideBits.value_or(instruction.words[3]);
             }
             else
@@ -2036,6 +2075,7 @@ namespace rachis::vulkan
                 if (hasSpecId)
                 {
                     specialization.non32BitSpecIds.insert(specIt->second);
+                    specialization.specConstantFormats[specIt->second] = std::nullopt;
                 }
                 if (hasOneLiteralWord)
                 {
@@ -3254,6 +3294,11 @@ namespace rachis::vulkan
                     reflection.pushConstantBytes = (std::max)(reflection.pushConstantBytes, *pushConstantBytes);
                     continue;
                 }
+                if (storage == spirvStorageClassShaderRecordBufferKHR)
+                {
+                    reflection.usesShaderRecordBuffer = true;
+                    continue;
+                }
                 if (!module.decorations.binding.contains(id))
                 {
                     continue;
@@ -3513,6 +3558,57 @@ namespace rachis::vulkan
             return left.set < right.set || (left.set == right.set && left.binding < right.binding);
         }
 
+        [[nodiscard]] std::unordered_set<std::uint32_t> collectInterfaceShapingSpecIds(const SpirvModule& module)
+        {
+            std::vector<std::uint32_t> stack;
+            for (const auto id : module.decorations.workgroupSizeConstants)
+            {
+                stack.push_back(id);
+            }
+            if (module.entryPoint.functionId.has_value())
+            {
+                if (const auto localIt = module.localSizes.constantIdsByEntry.find(*module.entryPoint.functionId);
+                    localIt != module.localSizes.constantIdsByEntry.end())
+                {
+                    stack.insert(stack.end(), localIt->second.begin(), localIt->second.end());
+                }
+            }
+            for (const auto& [typeId, type] : module.types)
+            {
+                static_cast<void>(typeId);
+                if (type.kind == TypeInfo::Kind::array && type.arrayLengthId != 0)
+                {
+                    stack.push_back(type.arrayLengthId);
+                }
+            }
+            std::unordered_set<std::uint32_t> visited;
+            std::unordered_set<std::uint32_t> shapingSpecIds;
+            while (!stack.empty())
+            {
+                const auto current = stack.back();
+                stack.pop_back();
+                if (!visited.insert(current).second)
+                {
+                    continue;
+                }
+                if (const auto specIt = module.specialization.specIdByResult.find(current);
+                    specIt != module.specialization.specIdByResult.end())
+                {
+                    shapingSpecIds.insert(specIt->second);
+                }
+                if (const auto derivedIt = module.derivedFrom.find(current); derivedIt != module.derivedFrom.end())
+                {
+                    stack.insert(stack.end(), derivedIt->second.begin(), derivedIt->second.end());
+                }
+                if (const auto compIt = module.constants.composites.find(current);
+                    compIt != module.constants.composites.end())
+                {
+                    stack.insert(stack.end(), compIt->second.begin(), compIt->second.end());
+                }
+            }
+            return shapingSpecIds;
+        }
+
         [[nodiscard]] Result<SpirvReflection> reflectSpirv(
             std::span<const std::uint32_t> words,
             std::string_view entryPoint,
@@ -3540,6 +3636,7 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(workgroup.error()));
             }
             const auto usage = analyzeEntryPointUsage(*module);
+            auto interfaceShapingSpecIds = collectInterfaceShapingSpecIds(*module);
 
             SpirvReflection reflection{
                 .entryPoint = module->entryPoint.name,
@@ -3547,6 +3644,8 @@ namespace rachis::vulkan
                 .workgroupSize = *workgroup,
                 .specIds = std::move(module->specialization.specIds),
                 .non32BitSpecIds = std::move(module->specialization.non32BitSpecIds),
+                .specConstantFormats = std::move(module->specialization.specConstantFormats),
+                .interfaceShapingSpecIds = std::move(interfaceShapingSpecIds),
                 .writesPointSize = usage.writesPointSize,
                 .readsDrawIndex = usage.readsDrawIndex,
             };
@@ -4107,6 +4206,24 @@ namespace rachis::vulkan
                         "scalar.",
                     });
                 }
+                const auto formatIt = reflected.specConstantFormats.find(constant.id);
+                if (formatIt == reflected.specConstantFormats.end() || !formatIt->second.has_value())
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A specialization value overrides a SPIR-V spec constant that is not a bool or a 32-bit "
+                        "scalar.",
+                    });
+                }
+                if (*formatIt->second != constant.format)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A specialization constant format does not match the SPIR-V spec constant's scalar type.",
+                    });
+                }
             }
             return {};
         }
@@ -4396,6 +4513,15 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(reflected.error()));
         }
+        if (desc.reflectInterface && reflected->usesShaderRecordBuffer)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Shader interface reflection does not support ray-tracing shader-record constant buffers; declare "
+                "shaderInterface explicitly.",
+            });
+        }
         std::vector<ShaderPushConstantRequirement> reflectedPushConstants;
         const auto declaredInterface =
             desc.reflectInterface ? reflectedShaderInterface(*reflected, reflectedPushConstants) : desc.shaderInterface;
@@ -4444,6 +4570,24 @@ namespace rachis::vulkan
         record.specIds.assign(reflected->specIds.begin(), reflected->specIds.end());
         std::ranges::sort(record.specIds);
         record.non32BitSpecIds.assign(reflected->non32BitSpecIds.begin(), reflected->non32BitSpecIds.end());
+        std::ranges::sort(record.non32BitSpecIds);
+        record.declaredSpecConstants.reserve(record.specIds.size());
+        for (const auto specId : record.specIds)
+        {
+            std::optional<SpecializationConstantFormat> format;
+            if (!reflected->non32BitSpecIds.contains(specId))
+            {
+                if (const auto formatIt = reflected->specConstantFormats.find(specId);
+                    formatIt != reflected->specConstantFormats.end())
+                {
+                    format = formatIt->second;
+                }
+            }
+            record.declaredSpecConstants.push_back(DeclaredSpecConstant{.id = specId, .format = format});
+        }
+        record.interfaceShapingSpecIds.assign(reflected->interfaceShapingSpecIds.begin(),
+                                              reflected->interfaceShapingSpecIds.end());
+        std::ranges::sort(record.interfaceShapingSpecIds);
         record.stageOutputs = std::move(reflected->stageOutputs);
         record.stageInputs = std::move(reflected->stageInputs);
         record.layout = shaderLayoutProbe(*reflected);
@@ -4535,6 +4679,8 @@ namespace rachis::vulkan
             .specializationConstants = found->specializationConstants,
             .specIds = found->specIds,
             .non32BitSpecIds = found->non32BitSpecIds,
+            .declaredSpecConstants = found->declaredSpecConstants,
+            .interfaceShapingSpecIds = found->interfaceShapingSpecIds,
             .shaderRecordConstants = found->shaderInterface.shaderRecordConstants,
             .writesPointSize = found->writesPointSize,
             .drawIndex = found->shaderInterface.drawIndex,

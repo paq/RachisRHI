@@ -22,7 +22,7 @@ Building RachisRHI requires:
 - **Ninja** (repository presets use the `Ninja Multi-Config` generator)
 - **A C++23 compiler** (on Windows, run CMake from an **x64 Visual Studio developer shell**)
 
-RachisRHI compiles its internal shaders at build time. At run time it compiles shaders only when you create a [runtime shader module](using.md#runtime-shader-modules) on Metal, and then through the Metal framework, which needs no Xcode. Consuming an installed package requires shader tools only if your project calls `rachis_add_shader` (see [Shaders](using.md#shaders)).
+RachisRHI compiles its internal shaders at build time and invokes a runtime shader compiler only for [runtime shader modules](using.md#runtime-shader-modules) on Metal. Consuming an installed package requires shader tools only if your project calls `rachis_add_shader` (see [Shaders](using.md#shaders)).
 
 | Backend | Required build tools |
 | --- | --- |

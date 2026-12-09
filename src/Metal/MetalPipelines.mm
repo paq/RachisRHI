@@ -923,18 +923,36 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(normalized.error()));
             }
-            const auto declares = [](const MetalShaderModuleRecord& stage, std::uint32_t id) {
-                return stage.runtimeCode && std::ranges::binary_search(
-                                                stage.declaredConstants, id, {}, &MetalSpirvSpecializationConstant::id);
+            const auto findDeclared = [](const MetalShaderModuleRecord& stage,
+                                         std::uint32_t id) -> const MetalSpirvSpecializationConstant* {
+                if (!stage.runtimeCode)
+                {
+                    return nullptr;
+                }
+                const auto found =
+                    std::ranges::lower_bound(stage.declaredConstants, id, {}, &MetalSpirvSpecializationConstant::id);
+                return found != stage.declaredConstants.end() && found->id == id ? &*found : nullptr;
             };
             for (const auto& constant : *normalized)
             {
                 bool declared = false;
                 for (const auto* stage : stages)
                 {
-                    if (stage == nullptr || !declares(*stage, constant.id))
+                    if (stage == nullptr)
                     {
                         continue;
+                    }
+                    const auto* entry = findDeclared(*stage, constant.id);
+                    if (entry == nullptr)
+                    {
+                        continue;
+                    }
+                    if (entry->format != constant.format)
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument,
+                            "A pipeline specialization constant format does not match the shader's declared scalar "
+                            "type."));
                     }
                     if (std::ranges::binary_search(stage->workgroupSizeSpecIds, constant.id))
                     {
@@ -960,7 +978,9 @@ namespace rachis::metal
                     continue;
                 }
                 stage->specialization = rachis::detail::mergeSpecializationConstants(
-                    stage->specialization, *normalized, [&](std::uint32_t id) { return declares(*stage, id); });
+                    stage->specialization, *normalized, [&](std::uint32_t id) {
+                        return findDeclared(*stage, id) != nullptr;
+                    });
             }
             return {};
         }
@@ -1792,14 +1812,40 @@ namespace rachis::metal
             return left.set != right.set ? left.set < right.set : left.binding < right.binding;
         }
 
-        [[nodiscard]] std::uint32_t metalPushConstantEnd(std::span<const ShaderPushConstantRequirement> ranges)
+        struct MetalPushConstantCoverage final
         {
             std::uint32_t end = 0;
+            std::array<bool, maxPushConstantBytes / sizeof(std::uint32_t)> words{};
+        };
+
+        [[nodiscard]] Result<MetalPushConstantCoverage> metalValidatePushConstantRanges(
+            std::span<const ShaderPushConstantRequirement> ranges)
+        {
+            MetalPushConstantCoverage coverage{};
             for (const auto& range : ranges)
             {
-                end = (std::max)(end, range.offset + range.size);
+                if (range.size == 0 || (range.offset % sizeof(std::uint32_t)) != 0 ||
+                    (range.size % sizeof(std::uint32_t)) != 0 || range.offset > maxPushConstantBytes ||
+                    range.size > maxPushConstantBytes - range.offset)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "Push-constant ranges must be non-empty, 4-byte aligned, and within 128 bytes."));
+                }
+                const auto firstWord = range.offset / sizeof(std::uint32_t);
+                const auto wordCount = range.size / sizeof(std::uint32_t);
+                for (std::uint32_t word = firstWord; word < firstWord + wordCount; ++word)
+                {
+                    if (coverage.words[word])
+                    {
+                        return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                                   "Declared push-constant ranges must not overlap."));
+                    }
+                    coverage.words[word] = true;
+                }
+                coverage.end = (std::max)(coverage.end, range.offset + range.size);
             }
-            return end;
+            return coverage;
         }
 
         [[nodiscard]] Status metalCompareSpirvInterface(const ShaderInterfaceDesc& declared,
@@ -1820,9 +1866,19 @@ namespace rachis::metal
                     ErrorCode::invalidArgument,
                     "Declared shader bindings do not match the SPIR-V set, binding, type, or count."));
             }
-            const auto declaredPush = metalPushConstantEnd(declared.pushConstants);
-            const auto derivedPush = metalPushConstantEnd(derived.pushConstants);
-            if ((declaredPush == 0) != (derivedPush == 0) || declaredPush < derivedPush)
+            auto declaredPush = metalValidatePushConstantRanges(declared.pushConstants);
+            if (!declaredPush)
+            {
+                return std::unexpected(std::move(declaredPush.error()));
+            }
+            const std::uint32_t derivedBytes = derived.pushConstants.empty() ? 0U : derived.pushConstants.front().size;
+            const std::uint32_t derivedWords = (derivedBytes + sizeof(std::uint32_t) - 1U) / sizeof(std::uint32_t);
+            bool coversDerived = (declaredPush->end == 0) == (derivedBytes == 0) && declaredPush->end >= derivedBytes;
+            for (std::uint32_t word = 0; coversDerived && word < derivedWords; ++word)
+            {
+                coversDerived = declaredPush->words[word];
+            }
+            if (!coversDerived)
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidArgument,
@@ -2056,12 +2112,12 @@ namespace rachis::metal
             }
             MetalRuntimeShaderCode code;
             std::array<std::vector<bool>, 3> occupied{};
-            const auto pushBytes = metalPushConstantEnd(shaderInterface.pushConstants);
-            if (pushBytes > maxPushConstantBytes)
+            auto pushCoverage = metalValidatePushConstantRanges(shaderInterface.pushConstants);
+            if (!pushCoverage)
             {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidArgument, "Push constants exceed 128 bytes."));
+                return std::unexpected(std::move(pushCoverage.error()));
             }
+            const auto pushBytes = pushCoverage->end;
             if (pushBytes != 0)
             {
                 if (auto claimed = metalClaimSourceIndices(occupied, 0, source.pushConstantBufferIndex, 1); !claimed)
@@ -2191,20 +2247,43 @@ namespace rachis::metal
             std::ranges::sort(code.declaredConstants, {}, &MetalSpirvSpecializationConstant::id);
             for (const auto& value : code.defaults)
             {
-                if (!std::ranges::binary_search(
-                        code.declaredConstants, value.id, {}, &MetalSpirvSpecializationConstant::id))
+                const auto found = std::ranges::lower_bound(
+                    code.declaredConstants, value.id, {}, &MetalSpirvSpecializationConstant::id);
+                if (found == code.declaredConstants.end() || found->id != value.id)
                 {
                     return std::unexpected(metalSelectionError(
                         ErrorCode::invalidArgument,
                         "A specialization constant ID is not a bool, float, int, or uint function constant of the "
                         "Metal function."));
                 }
+                if (found->format != value.format)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "A specialization constant format does not match the Metal function constant's scalar type."));
+                }
             }
             return {};
         }
 
+        [[nodiscard]] MTLFunctionType metalExpectedFunctionType(ShaderStage stage) noexcept
+        {
+            switch (stage)
+            {
+            case ShaderStage::vertex:
+                return MTLFunctionTypeVertex;
+            case ShaderStage::pixel:
+                return MTLFunctionTypeFragment;
+            case ShaderStage::compute:
+                return MTLFunctionTypeKernel;
+            default:
+                return MTLFunctionTypeKernel;
+            }
+        }
+
         [[nodiscard]] Result<MetalShaderEntryFunction> metalRuntimeEntryFunction(id<MTLLibrary> library,
                                                                                  MetalRuntimeShaderCode& code,
+                                                                                 ShaderStage stage,
                                                                                  bool fromSpirv)
         {
             NSString* const name = metalNsString(code.entryPoint);
@@ -2213,6 +2292,12 @@ namespace rachis::metal
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "The Metal library does not contain the requested entry point."));
+            }
+            if (function.functionType != metalExpectedFunctionType(stage))
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "The Metal entry point function type does not match the requested shader stage."));
             }
             if (!fromSpirv)
             {
@@ -2290,7 +2375,7 @@ namespace rachis::metal
                 {
                     return std::unexpected(std::move(library.error()));
                 }
-                auto entry = metalRuntimeEntryFunction(*library, *code, fromSpirv);
+                auto entry = metalRuntimeEntryFunction(*library, *code, desc.stage, fromSpirv);
                 if (!entry)
                 {
                     return std::unexpected(std::move(entry.error()));
@@ -3324,7 +3409,9 @@ namespace rachis::metal
         {
             if (!vertex.stageInterface || !pixel.stageInterface)
             {
-                if (vertex.runtimeCode && pixel.runtimeCode)
+                const bool vertexMissing = !vertex.stageInterface.has_value();
+                const bool pixelMissing = !pixel.stageInterface.has_value();
+                if ((!vertexMissing || vertex.runtimeCode) && (!pixelMissing || pixel.runtimeCode))
                 {
                     return {};
                 }

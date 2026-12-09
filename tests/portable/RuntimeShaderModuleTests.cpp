@@ -401,6 +401,15 @@ namespace
         {
             FAIL(tripledPipeline.error().message);
         }
+        const std::array wrongType{rachis::SpecializationConstant::makeFloat32(multiplierId, 3.0F)};
+        auto wrongTypePipeline = device.createComputePipeline({
+            .layout = layout.pipelineLayout,
+            .computeShader = module,
+            .specializationConstants = wrongType,
+        });
+        REQUIRE_FALSE(wrongTypePipeline.has_value());
+        CHECK(wrongTypePipeline.error().code == rachis::ErrorCode::invalidArgument);
+
         const std::array unknown{rachis::SpecializationConstant::makeUnsignedInt32(99, 3)};
         auto unknownPipeline = device.createComputePipeline(
             {.layout = layout.pipelineLayout, .computeShader = module, .specializationConstants = unknown});
@@ -546,6 +555,13 @@ TEST_CASE("Runtime SPIR-V compute shaders use sparse bindings and specialization
         {
             FAIL(module.error().message);
         }
+        const std::array wrongDefaultType{rachis::SpecializationConstant::makeFloat32(multiplierId, 5.0F)};
+        auto badDefaultDesc = spirvModule(rachis::ShaderStage::compute, spirvBytes(spirv::compute), "Bad Default");
+        badDefaultDesc.specializationConstants = wrongDefaultType;
+        auto badDefault = device.createShaderModule(badDefaultDesc);
+        REQUIRE_FALSE(badDefault.has_value());
+        CHECK(badDefault.error().code == rachis::ErrorCode::invalidArgument);
+
         checkRuntimeCompute(device, *module);
         CHECK(device.destroyShaderModule(*module).has_value());
         const auto counts = device.diagnosticCounts();
@@ -599,6 +615,15 @@ TEST_CASE("Runtime SPIR-V modules check a declared interface against the code", 
         auto both = device.createShaderModule(desc);
         REQUIRE_FALSE(both.has_value());
         CHECK(both.error().code == rachis::ErrorCode::invalidArgument);
+
+        const std::array badPush{rachis::ShaderPushConstantRequirement{.offset = 0, .size = 256}};
+        auto badPushDesc = desc;
+        badPushDesc.reflectInterface = false;
+        badPushDesc.shaderInterface.bindings = bindings;
+        badPushDesc.shaderInterface.pushConstants = badPush;
+        auto rejectedPush = device.createShaderModule(badPushDesc);
+        REQUIRE_FALSE(rejectedPush.has_value());
+        CHECK(rejectedPush.error().code == rachis::ErrorCode::invalidArgument);
 
         auto source = device.createShaderModule({
             .stage = rachis::ShaderStage::compute,
@@ -704,6 +729,47 @@ kernel void fill(constant Params& params [[buffer(2)]],
     });
     REQUIRE_FALSE(broken.has_value());
     CHECK(broken.error().code == rachis::ErrorCode::invalidArgument);
+
+    auto wrongStage = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = std::as_bytes(std::span{std::string_view{
+            "#include <metal_stdlib>\nusing namespace metal;\nfragment float4 wrongFn() { return float4(1.0); }"}}),
+        .entryPoint = "wrongFn",
+        .shaderInterface = {.workgroupSize = rachis::ShaderWorkgroupSize{1, 1, 1}},
+        .codeFormat = rachis::ShaderCodeFormat::metalSource,
+    });
+    REQUIRE_FALSE(wrongStage.has_value());
+    CHECK(wrongStage.error().code == rachis::ErrorCode::invalidArgument);
+
+    const std::array wrappedPush{rachis::ShaderPushConstantRequirement{.offset = 0xFFFFFFFCU, .size = 8}};
+    auto wrappedPushModule = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = std::as_bytes(std::span{source}),
+        .entryPoint = "fill",
+        .shaderInterface =
+            {
+                .bindings = bindings,
+                .pushConstants = wrappedPush,
+                .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1},
+            },
+        .codeFormat = rachis::ShaderCodeFormat::metalSource,
+        .metalSource = {.bindings = slots, .pushConstantBufferIndex = 0},
+    });
+    REQUIRE_FALSE(wrappedPushModule.has_value());
+    CHECK(wrappedPushModule.error().code == rachis::ErrorCode::invalidArgument);
+
+    const std::array wrongMslDefault{rachis::SpecializationConstant::makeFloat32(multiplierId, 5.0F)};
+    auto wrongMslDefaultModule = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = std::as_bytes(std::span{source}),
+        .entryPoint = "fill",
+        .shaderInterface = {.bindings = bindings, .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1}},
+        .specializationConstants = wrongMslDefault,
+        .codeFormat = rachis::ShaderCodeFormat::metalSource,
+        .metalSource = {.bindings = slots},
+    });
+    REQUIRE_FALSE(wrongMslDefaultModule.has_value());
+    CHECK(wrongMslDefaultModule.error().code == rachis::ErrorCode::invalidArgument);
 
     CHECK(device.destroyShaderModule(*module).has_value());
 }

@@ -27,7 +27,7 @@ Linux or macOS package, for example, contains neither D3D12 Memory Allocator
 nor WinPixEventRuntime.
 
 GPU drivers, the Vulkan loader, the validation layers, the compilers, Slang,
-DXC, SPIRV-Tools, glslang, and Catch2 (used only by the tests) are development or system
+DXC, SPIRV-Tools, and Catch2 (used only by the tests) are development or system
 dependencies. None of them ships in the package.
 
 ## Where the installed package keeps these files

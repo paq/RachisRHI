@@ -6,6 +6,7 @@
 #include <array>
 #include <cstring>
 #include <exception>
+#include <limits>
 #include <new>
 #include <string>
 #include <utility>
@@ -25,6 +26,7 @@ namespace rachis::metal
         inline constexpr std::uint32_t maxBufferIndices = 31;
         inline constexpr std::uint32_t maxTextureIndices = 128;
         inline constexpr std::uint32_t maxSamplerIndices = 16;
+        inline constexpr std::uint32_t maxStageInterfaceLocations = 1024;
 
         [[nodiscard]] Error translationError(ErrorCode code, std::string message)
         {
@@ -264,9 +266,12 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Result<std::vector<MetalSpirvBinding>> assignMetalIndices(
-            sc::CompilerMSL& compiler, spv::ExecutionModel model, std::span<const ReflectedBinding> bindings)
+            sc::CompilerMSL& compiler,
+            spv::ExecutionModel model,
+            std::span<const ReflectedBinding> bindings,
+            std::uint32_t firstBufferIndex)
         {
-            std::uint32_t nextBuffer = firstResourceBufferIndex;
+            std::uint32_t nextBuffer = firstBufferIndex;
             std::uint32_t nextTexture = 0;
             std::uint32_t nextSampler = 0;
             std::vector<MetalSpirvBinding> assigned;
@@ -338,38 +343,153 @@ namespace rachis::metal
             }
         }
 
-        [[nodiscard]] std::uint32_t elementCount(const sc::SPIRType& type)
+        [[nodiscard]] Result<std::uint32_t> checkedStageArrayElements(const sc::SPIRType& type)
         {
             std::uint32_t count = 1;
             for (std::size_t index = 0; index < type.array.size(); ++index)
             {
-                count *= type.array_size_literal[index] ? (std::max)(type.array[index], 1U) : 1U;
+                if (!type.array_size_literal[index])
+                {
+                    return std::unexpected(translationError(
+                        ErrorCode::unsupported,
+                        "Metal does not translate SPIR-V stage interface arrays sized by a specialization constant."));
+                }
+                const std::uint32_t dim = type.array[index];
+                if (dim == 0 || dim > maxStageInterfaceLocations / count)
+                {
+                    return std::unexpected(translationError(
+                        ErrorCode::invalidArgument,
+                        "A SPIR-V stage input or output array exceeds the stage interface location limit."));
+                }
+                count *= dim;
             }
             return count;
         }
 
-        [[nodiscard]] Status appendStageVariable(const sc::SPIRType& type,
-                                                 std::uint32_t location,
-                                                 std::uint32_t firstComponent,
-                                                 std::vector<detail::StageInterfaceVariable>& out)
+        [[nodiscard]] Result<std::uint32_t> appendStageType(const sc::CompilerMSL& compiler,
+                                                            const sc::SPIRType& type,
+                                                            std::optional<std::uint32_t> baseLocation,
+                                                            std::uint32_t firstComponent,
+                                                            std::uint32_t depth,
+                                                            std::vector<detail::StageInterfaceVariable>& out)
         {
+            if (depth > 8U)
+            {
+                return std::unexpected(translationError(
+                    ErrorCode::invalidArgument, "A SPIR-V stage input or output exceeds nesting depth limits."));
+            }
+            auto elements = checkedStageArrayElements(type);
+            if (!elements)
+            {
+                return std::unexpected(std::move(elements.error()));
+            }
+            if (type.basetype == sc::SPIRType::Struct)
+            {
+                std::uint32_t totalConsumed = 0;
+                for (std::uint32_t element = 0; element < *elements; ++element)
+                {
+                    std::uint32_t elementConsumed = 0;
+                    for (std::uint32_t member = 0; member < type.member_types.size(); ++member)
+                    {
+                        if (compiler.has_member_decoration(type.self, member, spv::DecorationBuiltIn))
+                        {
+                            continue;
+                        }
+                        const bool hasMemberLoc =
+                            compiler.has_member_decoration(type.self, member, spv::DecorationLocation);
+                        std::optional<std::uint32_t> memberLocation;
+                        std::uint32_t memberComponent = 0;
+                        if (hasMemberLoc)
+                        {
+                            if (*elements > 1U)
+                            {
+                                return std::unexpected(translationError(
+                                    ErrorCode::unsupported,
+                                    "Arrayed SPIR-V stage structs with explicit member locations are not supported."));
+                            }
+                            memberLocation = compiler.get_member_decoration(type.self, member, spv::DecorationLocation);
+                            memberComponent =
+                                compiler.get_member_decoration(type.self, member, spv::DecorationComponent);
+                        }
+                        else if (baseLocation.has_value())
+                        {
+                            const std::uint32_t offset = totalConsumed + elementConsumed;
+                            if (*baseLocation > std::numeric_limits<std::uint32_t>::max() - offset)
+                            {
+                                return std::unexpected(translationError(
+                                    ErrorCode::invalidArgument,
+                                    "A SPIR-V stage input or output location overflows 32-bit bounds."));
+                            }
+                            memberLocation = *baseLocation + offset;
+                            memberComponent =
+                                compiler.has_member_decoration(type.self, member, spv::DecorationComponent)
+                                    ? compiler.get_member_decoration(type.self, member, spv::DecorationComponent)
+                                    : 0U;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+                        const auto& memberType = compiler.get_type(type.member_types[member]);
+                        auto consumed =
+                            appendStageType(compiler, memberType, memberLocation, memberComponent, depth + 1U, out);
+                        if (!consumed)
+                        {
+                            return std::unexpected(std::move(consumed.error()));
+                        }
+                        if (*consumed > maxStageInterfaceLocations - elementConsumed)
+                        {
+                            return std::unexpected(translationError(
+                                ErrorCode::invalidArgument,
+                                "A SPIR-V stage input or output exceeds the stage interface location limit."));
+                        }
+                        elementConsumed += *consumed;
+                    }
+                    if (elementConsumed > maxStageInterfaceLocations - totalConsumed)
+                    {
+                        return std::unexpected(translationError(
+                            ErrorCode::invalidArgument,
+                            "A SPIR-V stage input or output exceeds the stage interface location limit."));
+                    }
+                    totalConsumed += elementConsumed;
+                }
+                return totalConsumed;
+            }
+            if (!baseLocation.has_value())
+            {
+                return 0U;
+            }
             const auto component = componentType(type);
             if (!component)
             {
                 return std::unexpected(translationError(ErrorCode::unsupported,
                                                         "A SPIR-V stage input or output has an unsupported type."));
             }
-            const auto locations = elementCount(type) * type.columns;
+            const std::uint32_t columns = (std::max)(type.columns, 1U);
+            if (columns > maxStageInterfaceLocations / *elements)
+            {
+                return std::unexpected(
+                    translationError(ErrorCode::invalidArgument,
+                                     "A SPIR-V stage input or output exceeds the stage interface location limit."));
+            }
+            const std::uint32_t locations = *elements * columns;
+            if (locations > maxStageInterfaceLocations - out.size() ||
+                *baseLocation > std::numeric_limits<std::uint32_t>::max() - locations)
+            {
+                return std::unexpected(
+                    translationError(ErrorCode::invalidArgument,
+                                     "A SPIR-V stage input or output exceeds the stage interface location limit."));
+            }
             for (std::uint32_t offset = 0; offset < locations; ++offset)
             {
                 out.push_back(detail::StageInterfaceVariable{
-                    .location = location + offset,
+                    .location = *baseLocation + offset,
                     .firstComponent = firstComponent,
                     .componentCount = (std::min)(type.vecsize, detail::stageComponentsPerLocation),
                     .componentType = *component,
                 });
             }
-            return {};
+            return locations;
         }
 
         [[nodiscard]] Status reflectStageVariables(const sc::CompilerMSL& compiler,
@@ -378,35 +498,21 @@ namespace rachis::metal
         {
             for (const auto& resource : resources)
             {
-                const auto& type = compiler.get_type(resource.type_id);
-                if (type.basetype == sc::SPIRType::Struct)
+                if (compiler.has_decoration(resource.id, spv::DecorationBuiltIn))
                 {
-                    for (std::uint32_t member = 0; member < type.member_types.size(); ++member)
-                    {
-                        if (!compiler.has_member_decoration(type.self, member, spv::DecorationLocation))
-                        {
-                            continue;
-                        }
-                        const auto& memberType = compiler.get_type(type.member_types[member]);
-                        if (auto status = appendStageVariable(
-                                memberType,
-                                compiler.get_member_decoration(type.self, member, spv::DecorationLocation),
-                                compiler.get_member_decoration(type.self, member, spv::DecorationComponent),
-                                out);
-                            !status)
-                        {
-                            return status;
-                        }
-                    }
                     continue;
                 }
-                if (auto status = appendStageVariable(type,
-                                                      compiler.get_decoration(resource.id, spv::DecorationLocation),
-                                                      compiler.get_decoration(resource.id, spv::DecorationComponent),
-                                                      out);
-                    !status)
+                const auto& type = compiler.get_type(resource.type_id);
+                std::optional<std::uint32_t> baseLocation;
+                if (compiler.has_decoration(resource.id, spv::DecorationLocation))
                 {
-                    return status;
+                    baseLocation = compiler.get_decoration(resource.id, spv::DecorationLocation);
+                }
+                const auto firstComponent = compiler.get_decoration(resource.id, spv::DecorationComponent);
+                auto consumed = appendStageType(compiler, type, baseLocation, firstComponent, 0, out);
+                if (!consumed)
+                {
+                    return std::unexpected(std::move(consumed.error()));
                 }
             }
             std::ranges::sort(
@@ -423,21 +529,36 @@ namespace rachis::metal
             std::vector<std::uint32_t> locations;
             for (const auto& input : inputs)
             {
+                if (compiler.has_decoration(input.id, spv::DecorationBuiltIn))
+                {
+                    continue;
+                }
                 const auto& type = compiler.get_type(input.type_id);
                 if (type.basetype == sc::SPIRType::Struct)
                 {
                     return std::unexpected(translationError(ErrorCode::invalidArgument,
                                                             "Struct-typed SPIR-V vertex inputs are not supported."));
                 }
-                const auto first = compiler.get_decoration(input.id, spv::DecorationLocation);
-                const auto count = elementCount(type) * type.columns;
+                auto elements = checkedStageArrayElements(type);
+                if (!elements)
+                {
+                    return std::unexpected(std::move(elements.error()));
+                }
+                const std::uint32_t columns = (std::max)(type.columns, 1U);
+                if (columns > maxVertexAttributes / *elements)
+                {
+                    return std::unexpected(translationError(
+                        ErrorCode::invalidArgument, "A SPIR-V vertex input location exceeds the attribute limit."));
+                }
+                const std::uint32_t first = compiler.get_decoration(input.id, spv::DecorationLocation);
+                const std::uint32_t count = *elements * columns;
+                if (first >= maxVertexAttributes || count > maxVertexAttributes - first)
+                {
+                    return std::unexpected(translationError(
+                        ErrorCode::invalidArgument, "A SPIR-V vertex input location exceeds the attribute limit."));
+                }
                 for (std::uint32_t offset = 0; offset < count; ++offset)
                 {
-                    if (first + offset >= maxVertexAttributes)
-                    {
-                        return std::unexpected(translationError(
-                            ErrorCode::invalidArgument, "A SPIR-V vertex input location exceeds the attribute limit."));
-                    }
                     locations.push_back(first + offset);
                 }
             }
@@ -484,12 +605,20 @@ namespace rachis::metal
             std::ranges::sort(declared, {}, &MetalSpirvSpecializationConstant::id);
             for (const auto& constant : moduleDefaults)
             {
-                if (!std::ranges::binary_search(declared, constant.id, {}, &MetalSpirvSpecializationConstant::id))
+                const auto found =
+                    std::ranges::lower_bound(declared, constant.id, {}, &MetalSpirvSpecializationConstant::id);
+                if (found == declared.end() || found->id != constant.id)
                 {
                     return std::unexpected(translationError(
                         ErrorCode::invalidArgument,
                         "A specialization constant ID is not a bool or 32-bit scalar spec constant of the SPIR-V "
                         "module."));
+                }
+                if (found->format != constant.format)
+                {
+                    return std::unexpected(translationError(
+                        ErrorCode::invalidArgument,
+                        "A specialization constant format does not match the SPIR-V spec constant's scalar type."));
                 }
             }
             return declared;
@@ -606,7 +735,9 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(bindings.error()));
             }
-            auto assigned = assignMetalIndices(compiler, *model, *bindings);
+            const bool hasPushConstants = !resources.push_constant_buffers.empty();
+            auto assigned =
+                assignMetalIndices(compiler, *model, *bindings, hasPushConstants ? firstResourceBufferIndex : 0U);
             if (!assigned)
             {
                 return std::unexpected(std::move(assigned.error()));

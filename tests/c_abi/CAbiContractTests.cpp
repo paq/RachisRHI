@@ -5283,6 +5283,25 @@ TEST_CASE("C ABI creates SPIR-V compute modules at run time with derived interfa
     }
     requireOk(created, error);
 
+    rachis_shader_module_interface countOnly{};
+    countOnly.struct_size = sizeof(countOnly);
+    requireOk(rachis_shader_module_get_interface(device.get(), shader, &countOnly, &error), error);
+    CHECK(countOnly.binding_count == 2);
+    CHECK(countOnly.workgroup_x == valueCount);
+
+    std::array<rachis_shader_binding_requirement, 2> truncated{};
+    truncated[1].set = 0x55U;
+    truncated[1].binding = 0xAAU;
+    rachis_shader_module_interface truncatedInterface{};
+    truncatedInterface.struct_size = sizeof(truncatedInterface);
+    truncatedInterface.bindings = truncated.data();
+    truncatedInterface.binding_capacity = 1;
+    requireOk(rachis_shader_module_get_interface(device.get(), shader, &truncatedInterface, &error), error);
+    CHECK(truncatedInterface.binding_count == 2);
+    CHECK(truncated[0].binding == 13);
+    CHECK(truncated[1].set == 0x55U);
+    CHECK(truncated[1].binding == 0xAAU);
+
     std::array<rachis_shader_binding_requirement, 4> reflected{};
     rachis_shader_module_interface shaderInterface{};
     shaderInterface.struct_size = sizeof(shaderInterface);
