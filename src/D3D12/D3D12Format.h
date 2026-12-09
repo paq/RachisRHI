@@ -75,6 +75,8 @@ namespace rachis::d3d12::format
                         16};
         case Format::d32Float:
             return Info{DXGI_FORMAT_R32_TYPELESS, DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R32_FLOAT, 1, 1, 4, 1, true};
+        case Format::d16Unorm:
+            return Info{DXGI_FORMAT_R16_TYPELESS, DXGI_FORMAT_D16_UNORM, DXGI_FORMAT_R16_UNORM, 1, 1, 2, 1, true};
         case Format::d24UnormS8Uint:
             return Info{DXGI_FORMAT_R24G8_TYPELESS,
                         DXGI_FORMAT_D24_UNORM_S8_UINT,
@@ -211,6 +213,45 @@ namespace rachis::d3d12::format
                 DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_SINT, DXGI_FORMAT_R32G32B32A32_SINT, 1, 1, 16};
         case Format::r64Uint:
             return Info{DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_UINT, DXGI_FORMAT_R32G32_UINT, 1, 1, 8};
+        // Direct3D 12 has no ETC2, EAC, or ASTC formats.
+        case Format::etc2Rgb8Unorm:
+        case Format::etc2Rgb8UnormSrgb:
+        case Format::etc2Rgb8A1Unorm:
+        case Format::etc2Rgb8A1UnormSrgb:
+        case Format::etc2Rgba8Unorm:
+        case Format::etc2Rgba8UnormSrgb:
+        case Format::eacR11Unorm:
+        case Format::eacR11Snorm:
+        case Format::eacRg11Unorm:
+        case Format::eacRg11Snorm:
+        case Format::astc4x4Unorm:
+        case Format::astc4x4UnormSrgb:
+        case Format::astc5x4Unorm:
+        case Format::astc5x4UnormSrgb:
+        case Format::astc5x5Unorm:
+        case Format::astc5x5UnormSrgb:
+        case Format::astc6x5Unorm:
+        case Format::astc6x5UnormSrgb:
+        case Format::astc6x6Unorm:
+        case Format::astc6x6UnormSrgb:
+        case Format::astc8x5Unorm:
+        case Format::astc8x5UnormSrgb:
+        case Format::astc8x6Unorm:
+        case Format::astc8x6UnormSrgb:
+        case Format::astc8x8Unorm:
+        case Format::astc8x8UnormSrgb:
+        case Format::astc10x5Unorm:
+        case Format::astc10x5UnormSrgb:
+        case Format::astc10x6Unorm:
+        case Format::astc10x6UnormSrgb:
+        case Format::astc10x8Unorm:
+        case Format::astc10x8UnormSrgb:
+        case Format::astc10x10Unorm:
+        case Format::astc10x10UnormSrgb:
+        case Format::astc12x10Unorm:
+        case Format::astc12x10UnormSrgb:
+        case Format::astc12x12Unorm:
+        case Format::astc12x12UnormSrgb:
         case Format::unknown:
             return std::nullopt;
         }
