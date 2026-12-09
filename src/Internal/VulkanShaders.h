@@ -64,6 +64,8 @@ namespace rachis::vulkan
             std::vector<ShaderPushConstantRequirement> pushConstants;
             std::vector<std::uint32_t> vertexInputLocations;
             std::vector<SpecializationConstant> specializationConstants;
+            std::vector<std::uint32_t> specIds;
+            std::vector<std::uint32_t> non32BitSpecIds;
             std::optional<ShaderRecordConstantRange> shaderRecordConstants;
             bool writesPointSize = false;
             bool drawIndex = false;
@@ -125,6 +127,8 @@ namespace rachis::vulkan
             std::string label;
             ShaderInterfaceRecord shaderInterface;
             std::vector<SpecializationConstant> specializationConstants;
+            std::vector<std::uint32_t> specIds;
+            std::vector<std::uint32_t> non32BitSpecIds;
             std::vector<detail::StageInterfaceVariable> stageOutputs;
             std::vector<detail::StageInterfaceVariable> stageInputs;
             VulkanShaderLayoutProbe layout{};

@@ -1,5 +1,6 @@
 #include "Internal/VulkanPipelines.h"
 
+#include "Internal/ShaderSpecialization.h"
 #include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanRuntime.h"
@@ -398,6 +399,62 @@ namespace rachis::vulkan
                 .pData = specialization.values.data(),
             };
             return specialization;
+        }
+
+        [[nodiscard]] Status applyPipelineSpecialization(
+            std::span<VulkanShaderManager::NativeShaderModule* const> stages,
+            std::span<const SpecializationConstant> pipelineValues)
+        {
+            if (pipelineValues.empty())
+            {
+                return {};
+            }
+            auto normalized = detail::normalizeSpecializationConstants(pipelineValues);
+            if (!normalized)
+            {
+                return std::unexpected(std::move(normalized.error()));
+            }
+            for (const auto& constant : *normalized)
+            {
+                bool declared = false;
+                for (const auto* stage : stages)
+                {
+                    if (stage == nullptr)
+                    {
+                        continue;
+                    }
+                    if (std::ranges::binary_search(stage->non32BitSpecIds, constant.id))
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::invalidArgument,
+                            0,
+                            "A pipeline specialization value overrides a SPIR-V spec constant that is not a bool or "
+                            "a 32-bit scalar.",
+                        });
+                    }
+                    declared = declared || std::ranges::binary_search(stage->specIds, constant.id);
+                }
+                if (!declared)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A pipeline specialization constant ID is not declared by any shader stage of the pipeline.",
+                    });
+                }
+            }
+            for (auto* stage : stages)
+            {
+                if (stage == nullptr)
+                {
+                    continue;
+                }
+                stage->specializationConstants = detail::mergeSpecializationConstants(
+                    stage->specializationConstants, *normalized, [&](std::uint32_t id) {
+                        return std::ranges::binary_search(stage->specIds, id);
+                    });
+            }
+            return {};
         }
 
         [[nodiscard]] Status validateShaderInterface(const VulkanShaderManager::NativeShaderModule& shader,
@@ -1208,6 +1265,19 @@ namespace rachis::vulkan
                 });
             }
             prepared.computeShader = std::move(*shader);
+            const std::array<VulkanShaderManager::NativeShaderModule*, 1> stages{&*prepared.computeShader};
+            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            {
+                return std::unexpected(std::move(applied.error()));
+            }
+        }
+        else if (!desc.specializationConstants.empty())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A compute pipeline without a shader takes no specialization constants.",
+            });
         }
         try
         {
@@ -1840,6 +1910,24 @@ namespace rachis::vulkan
         if (auto resolved = resolveGraphicsShaders(desc, prepared); !resolved)
         {
             return std::unexpected(std::move(resolved.error()));
+        }
+        {
+            const auto stageOf = [](std::optional<VulkanShaderManager::NativeShaderModule>& shader) {
+                return shader.has_value() ? &*shader : nullptr;
+            };
+            const std::array<VulkanShaderManager::NativeShaderModule*, 7> stages{
+                stageOf(prepared.vertexShader),
+                stageOf(prepared.pixelShader),
+                stageOf(prepared.geometryShader),
+                stageOf(prepared.hullShader),
+                stageOf(prepared.domainShader),
+                stageOf(prepared.taskShader),
+                stageOf(prepared.meshShader),
+            };
+            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            {
+                return std::unexpected(std::move(applied.error()));
+            }
         }
         if (prepared.pixelShader.has_value() &&
             fragmentStorageOutputs(*prepared.pixelShader, prepared.layout) + desc.colorTargets.size() >

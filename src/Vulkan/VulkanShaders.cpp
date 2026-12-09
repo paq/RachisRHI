@@ -4124,7 +4124,16 @@ namespace rachis::vulkan
                     "library.",
                 });
             }
-            if (hasDirectBytecode && !desc.specializationConstants.empty())
+            if (desc.codeFormat == ShaderCodeFormat::metalSource)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "Vulkan does not compile Metal Shading Language; pass SPIR-V.",
+                });
+            }
+            if (hasDirectBytecode && desc.codeFormat == ShaderCodeFormat::native &&
+                !desc.specializationConstants.empty())
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -4133,6 +4142,23 @@ namespace rachis::vulkan
                 });
             }
             return {};
+        }
+
+        [[nodiscard]] ShaderInterfaceDesc reflectedShaderInterface(
+            const SpirvReflection& reflected, std::vector<ShaderPushConstantRequirement>& pushConstants)
+        {
+            if (reflected.pushConstantBytes != 0)
+            {
+                pushConstants.push_back({.offset = 0, .size = reflected.pushConstantBytes});
+            }
+            return ShaderInterfaceDesc{
+                .bindings = reflected.bindings,
+                .pushConstants = pushConstants,
+                .vertexInputLocations = reflected.vertexInputLocations,
+                .workgroupSize = reflected.workgroupSize,
+                .shaderRecordConstants = {},
+                .drawIndex = reflected.readsDrawIndex,
+            };
         }
 
         [[nodiscard]] Result<VkShaderModule> createNativeShaderModule(VkDevice device,
@@ -4353,11 +4379,6 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(specializationConstants.error()));
         }
-        auto shaderInterface = buildShaderInterface(desc.stage, desc.shaderInterface, capabilities_);
-        if (!shaderInterface)
-        {
-            return std::unexpected(std::move(shaderInterface.error()));
-        }
         auto bytecodeSource = resolveShaderBytecode(desc, *specializationConstants);
         if (!bytecodeSource)
         {
@@ -4374,6 +4395,14 @@ namespace rachis::vulkan
         if (!reflected)
         {
             return std::unexpected(std::move(reflected.error()));
+        }
+        std::vector<ShaderPushConstantRequirement> reflectedPushConstants;
+        const auto declaredInterface =
+            desc.reflectInterface ? reflectedShaderInterface(*reflected, reflectedPushConstants) : desc.shaderInterface;
+        auto shaderInterface = buildShaderInterface(desc.stage, declaredInterface, capabilities_);
+        if (!shaderInterface)
+        {
+            return std::unexpected(std::move(shaderInterface.error()));
         }
         auto matched = compareInterface(*shaderInterface, *reflected);
         if (!matched)
@@ -4412,6 +4441,9 @@ namespace rachis::vulkan
         record.shaderInterface.shaderRecordConstants = shaderInterface->shaderRecordConstants;
         record.shaderInterface.drawIndex = shaderInterface->drawIndex;
         record.specializationConstants = std::move(*specializationConstants);
+        record.specIds.assign(reflected->specIds.begin(), reflected->specIds.end());
+        std::ranges::sort(record.specIds);
+        record.non32BitSpecIds.assign(reflected->non32BitSpecIds.begin(), reflected->non32BitSpecIds.end());
         record.stageOutputs = std::move(reflected->stageOutputs);
         record.stageInputs = std::move(reflected->stageInputs);
         record.layout = shaderLayoutProbe(*reflected);
@@ -4501,6 +4533,8 @@ namespace rachis::vulkan
             .pushConstants = found->shaderInterface.pushConstants,
             .vertexInputLocations = found->shaderInterface.vertexInputLocations,
             .specializationConstants = found->specializationConstants,
+            .specIds = found->specIds,
+            .non32BitSpecIds = found->non32BitSpecIds,
             .shaderRecordConstants = found->shaderInterface.shaderRecordConstants,
             .writesPointSize = found->writesPointSize,
             .drawIndex = found->shaderInterface.drawIndex,
