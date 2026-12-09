@@ -2499,7 +2499,38 @@ namespace rachis::d3d12
 
     Status ResourceManager::destroyBuffer(BufferHandle buffer)
     {
+        {
+            const std::scoped_lock tableLock(impl_->buffersMutex);
+            auto* stored = impl_->buffers.find(buffer);
+            if (stored == nullptr)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The buffer handle is invalid or stale.",
+                });
+            }
+            if (!(*stored)->sparse)
+            {
+                auto record = *stored;
+                const std::scoped_lock mapLock(record->mapMutex);
+                if (record->mapped)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidState,
+                        0,
+                        "A mapped buffer must be unmapped before destruction.",
+                    });
+                }
+                record->alive = false;
+                markResourceMemoryDestroyed(record->trackedMemory);
+                static_cast<void>(impl_->buffers.erase(buffer));
+                return {};
+            }
+        }
+
         const std::scoped_lock mappingLock(impl_->sparseMappingsMutex);
+        test::noteSparseMappingsLock();
         const std::scoped_lock tableLock(impl_->buffersMutex);
         auto* stored = impl_->buffers.find(buffer);
         if (stored == nullptr)
@@ -3213,7 +3244,36 @@ namespace rachis::d3d12
 
     Status ResourceManager::destroyTexture(TextureHandle texture, bool externallyOwned)
     {
+        {
+            const std::scoped_lock tableLock(impl_->texturesMutex);
+            const auto* record = impl_->textures.find(texture);
+            if (record == nullptr)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The texture handle is invalid or stale.",
+                });
+            }
+            if (!(*record)->sparse)
+            {
+                if ((*record)->externallyOwned != externallyOwned)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidState,
+                        0,
+                        externallyOwned ? "The texture is owned by the application."
+                                        : "The texture is borrowed from a swapchain.",
+                    });
+                }
+                markResourceMemoryDestroyed((*record)->trackedMemory);
+                static_cast<void>(impl_->textures.erase(texture));
+                return {};
+            }
+        }
+
         const std::scoped_lock mappingLock(impl_->sparseMappingsMutex);
+        test::noteSparseMappingsLock();
         const std::scoped_lock tableLock(impl_->texturesMutex);
         const auto* record = impl_->textures.find(texture);
         if (record == nullptr)

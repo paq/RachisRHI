@@ -135,9 +135,12 @@ namespace rachis::d3d12
             LegacyTextureStateRecording legacyTextureStates;
             ComPtr<ID3D12CommandAllocator> legacyStateAllocator;
             ComPtr<ID3D12GraphicsCommandList> legacyStateCommandList;
+            ID3D12DescriptorHeap* boundResourceHeap = nullptr;
+            ID3D12DescriptorHeap* boundSamplerHeap = nullptr;
             std::uint64_t recordingId = 0;
             D3D12CommandBuffer* lease = nullptr;
             bool allocatorClean = false;
+            bool streamOutputTargetsBound = false;
         };
 
         void clearPoolEntryRetentions(PoolEntry& entry) noexcept
@@ -152,6 +155,9 @@ namespace rachis::d3d12
             entry.descriptorArena.reset();
             entry.descriptorArenaRecordingId = 0;
             entry.legacyTextureStates.clear();
+            entry.boundResourceHeap = nullptr;
+            entry.boundSamplerHeap = nullptr;
+            entry.streamOutputTargetsBound = false;
             entry.recordingId = 0;
         }
 
@@ -185,6 +191,9 @@ namespace rachis::d3d12
             entry.descriptorArena.reset();
             entry.descriptorArenaRecordingId = 0;
             entry.legacyTextureStates.clear();
+            entry.boundResourceHeap = nullptr;
+            entry.boundSamplerHeap = nullptr;
+            entry.streamOutputTargetsBound = false;
             entry.recordingId = 0;
             return retentions;
         }
@@ -695,7 +704,7 @@ namespace rachis::d3d12
             while (true)
             {
                 PendingEntry retired;
-                PoolEntryRetentions retentions;
+                std::optional<PoolEntryRetentions> retentions;
                 {
                     const std::scoped_lock lock(state.retirementMutex);
                     if (state.pending.empty() || state.pending.front().fenceValue > completed)
@@ -704,7 +713,7 @@ namespace rachis::d3d12
                     }
                     retired = std::move(state.pending.front());
                     state.pending.pop_front();
-                    retentions = takePoolEntryRetentions(*retired.entry);
+                    retentions.emplace(takePoolEntryRetentions(*retired.entry));
                     const std::scoped_lock poolLock(retired.pool->mutex);
                     retired.entry->allocatorClean = false;
                     retired.pool->available.push_back(retired.entry);
@@ -1411,10 +1420,36 @@ namespace rachis::d3d12
                                                                             QueueState& publicationState,
                                                                             TimelinePoint mappingPublication);
 
+        struct SparseTileBatchGroup final
+        {
+            ID3D12Resource* resource = nullptr;
+            ID3D12Heap* heap = nullptr;
+            std::uint32_t coordinateOffset = 0;
+            std::uint32_t coordinateCount = 0;
+            std::uint32_t rangeOffset = 0;
+            std::uint32_t rangeCount = 0;
+        };
+
+        struct PreparedSparseTileBatches final
+        {
+            SmallVector<SparseTileBatchGroup, 4> groups;
+            SmallVector<D3D12_TILED_RESOURCE_COORDINATE, 16> coordinates;
+            SmallVector<D3D12_TILE_REGION_SIZE, 16> regions;
+            SmallVector<D3D12_TILE_RANGE_FLAGS, 16> rangeFlags;
+            SmallVector<UINT, 16> heapOffsets;
+            SmallVector<UINT, 16> rangeTileCounts;
+        };
+
+        [[nodiscard]] static Result<PreparedSparseTileBatches> prepareSparseTileBatches(
+            std::span<const SparseTileUpdate> mappings);
+
+        static void executeSparseTileBatches(ID3D12CommandQueue& queue,
+                                             const PreparedSparseTileBatches& batch) noexcept;
+
         [[nodiscard]] Result<SparseMappingSubmission> enqueueSparseMappingsLocked(
             QueueState& mappingState,
             QueueState& publicationState,
-            std::span<const SparseTileUpdate> mappings,
+            const PreparedSparseTileBatches& preparedBatches,
             std::span<const TimelinePoint> dependencies,
             const std::shared_ptr<void>& owner);
     };
@@ -2105,15 +2140,23 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status checkSubmissionTextureLayouts(const SubmissionBatch& batch)
         {
+            if (std::ranges::all_of(batch.entries,
+                                    [](const PoolEntry* entry) { return entry->legacyTextureStates.empty(); }))
+            {
+                return {};
+            }
             try
             {
-                std::vector<const LegacyTextureStateRecording*> recordings;
+                SmallVector<const LegacyTextureStateRecording*, 8> recordings;
                 recordings.reserve(batch.entries.size());
                 for (const auto* entry : batch.entries)
                 {
-                    recordings.push_back(&entry->legacyTextureStates);
+                    if (!entry->legacyTextureStates.empty())
+                    {
+                        recordings.push_back(&entry->legacyTextureStates);
+                    }
                 }
-                return checkTextureLayoutEntries(recordings);
+                return checkTextureLayoutEntries(recordings.span());
             }
             catch (const std::bad_alloc&)
             {
@@ -2136,6 +2179,19 @@ namespace rachis::d3d12
             }
             try
             {
+                if (std::ranges::none_of(batch.entries, [](const PoolEntry* entry) {
+                        return entry->legacyTextureStates.tracksLegacyResourceStates();
+                    }))
+                {
+                    for (const auto* entry : batch.entries)
+                    {
+                        if (!entry->legacyTextureStates.empty())
+                        {
+                            batch.legacyTextureStates.stageLayouts(entry->legacyTextureStates);
+                        }
+                    }
+                    return {};
+                }
                 const auto queueStates = legacyQueueResourceStates(queueType);
                 std::vector<ID3D12CommandList*> lists;
                 lists.reserve(batch.entries.size() * 2);
@@ -3041,6 +3097,66 @@ namespace rachis::d3d12
         return native->entry()->recordingId;
     }
 
+    bool QueueManager::retainsUserResources(const detail::BackendCommandBuffer& commandBuffer) const noexcept
+    {
+        const auto* native = commandBuffer.kind() == detail::BackendCommandBufferKind::d3d12 &&
+                                     commandBuffer.deviceToken() == impl_->deviceToken
+                                 ? static_cast<const D3D12CommandBuffer*>(&commandBuffer)
+                                 : nullptr;
+        return native == nullptr || native->owner() == nullptr ||
+               !hasAny(native->owner()->flags, CommandPoolFlag::unretainedResources);
+    }
+
+    void QueueManager::bindDescriptorHeaps(detail::BackendCommandBuffer& commandBuffer,
+                                           ID3D12DescriptorHeap* resourceHeap,
+                                           ID3D12DescriptorHeap* samplerHeap) const noexcept
+    {
+        auto* const native = asD3D12Command(&commandBuffer, impl_->deviceToken);
+        if (native == nullptr || native->entry() == nullptr || native->entry()->commandList == nullptr)
+        {
+            return;
+        }
+        auto& entry = *native->entry();
+        if (entry.boundResourceHeap == resourceHeap && entry.boundSamplerHeap == samplerHeap)
+        {
+            return;
+        }
+        std::array<ID3D12DescriptorHeap*, 2> heaps{};
+        UINT count = 0;
+        if (resourceHeap != nullptr)
+        {
+            heaps[count++] = resourceHeap;
+        }
+        if (samplerHeap != nullptr)
+        {
+            heaps[count++] = samplerHeap;
+        }
+        entry.commandList->SetDescriptorHeaps(count, count != 0 ? heaps.data() : nullptr);
+        entry.boundResourceHeap = resourceHeap;
+        entry.boundSamplerHeap = samplerHeap;
+        test::noteDescriptorHeapBind();
+    }
+
+    void QueueManager::noteStreamOutputTargetsBound(detail::BackendCommandBuffer& commandBuffer) const noexcept
+    {
+        auto* const native = asD3D12Command(&commandBuffer, impl_->deviceToken);
+        if (native != nullptr && native->entry() != nullptr)
+        {
+            native->entry()->streamOutputTargetsBound = true;
+        }
+    }
+
+    bool QueueManager::clearStreamOutputTargetsIfBound(detail::BackendCommandBuffer& commandBuffer) const noexcept
+    {
+        auto* const native = asD3D12Command(&commandBuffer, impl_->deviceToken);
+        if (native == nullptr || native->entry() == nullptr || !native->entry()->streamOutputTargetsBound)
+        {
+            return false;
+        }
+        native->entry()->streamOutputTargetsBound = false;
+        return true;
+    }
+
     Result<std::shared_ptr<void>> QueueManager::recordingDescriptorArena(
         detail::BackendCommandBuffer& commandBuffer) const
     {
@@ -3165,7 +3281,17 @@ namespace rachis::d3d12
                     "Injected command resource retention failure.",
                 });
             }
-            if (retainOwner)
+            constexpr std::size_t recentDeduplicationWindow = 8;
+            const auto windowStart = entry.retainedResources.size() > recentDeduplicationWindow
+                                         ? entry.retainedResources.size() - recentDeduplicationWindow
+                                         : 0U;
+            const bool alreadyRetained =
+                retainOwner && std::any_of(entry.retainedResources.begin() + static_cast<std::ptrdiff_t>(windowStart),
+                                           entry.retainedResources.end(),
+                                           [raw = resource.get()](const std::shared_ptr<void>& existing) {
+                                               return existing.get() == raw;
+                                           });
+            if (retainOwner && !alreadyRetained)
             {
                 detail::reserveAdditional(entry.retainedResources, 1U);
             }
@@ -3175,7 +3301,7 @@ namespace rachis::d3d12
                 rollback();
                 return retainedResidencies;
             }
-            if (retainOwner)
+            if (retainOwner && !alreadyRetained)
             {
                 entry.retainedResources.push_back(std::move(resource));
             }
@@ -3477,31 +3603,102 @@ namespace rachis::d3d12
         return impl_->publishAcceptedMakeResident(state, **retention, *residencyValue);
     }
 
-    namespace
+    Result<QueueManager::Impl::PreparedSparseTileBatches> QueueManager::Impl::prepareSparseTileBatches(
+        std::span<const QueueManager::SparseTileUpdate> mappings)
     {
-
-        void updateTileMappings(ID3D12CommandQueue& queue, std::span<const QueueManager::SparseTileUpdate> mappings)
+        try
         {
-            for (const auto& mapping : mappings)
-            {
-                const D3D12_TILE_RANGE_FLAGS rangeFlag =
-                    mapping.heap == nullptr ? D3D12_TILE_RANGE_FLAG_NULL : D3D12_TILE_RANGE_FLAG_NONE;
-                const UINT heapTileOffset = mapping.heapTileOffset;
-                const UINT tileCount = mapping.tileCount;
-                queue.UpdateTileMappings(mapping.resource,
-                                         1,
-                                         &mapping.coordinate,
-                                         &mapping.region,
-                                         mapping.heap,
-                                         1,
-                                         &rangeFlag,
-                                         &heapTileOffset,
-                                         &tileCount,
-                                         D3D12_TILE_MAPPING_FLAG_NONE);
-            }
-        }
+            PreparedSparseTileBatches prepared;
+            prepared.coordinates.reserve(mappings.size());
+            prepared.regions.reserve(mappings.size());
+            prepared.rangeFlags.reserve(mappings.size());
+            prepared.heapOffsets.reserve(mappings.size());
+            prepared.rangeTileCounts.reserve(mappings.size());
 
-    } // namespace
+            std::size_t cursor = 0;
+            while (cursor < mappings.size())
+            {
+                auto* const resource = mappings[cursor].resource;
+                auto* const heap = mappings[cursor].heap;
+                const auto coordinateOffset = static_cast<std::uint32_t>(prepared.coordinates.size());
+                const auto rangeOffset = static_cast<std::uint32_t>(prepared.rangeFlags.size());
+#ifdef RACHIS_TESTING
+                if (!prepared.groups.empty() &&
+                    test::nextSparseBatchAllocationFailure().exchange(false, std::memory_order_relaxed))
+                {
+                    throw std::bad_alloc();
+                }
+#endif
+
+                while (cursor < mappings.size() && mappings[cursor].resource == resource &&
+                       mappings[cursor].heap == heap)
+                {
+                    const auto& mapping = mappings[cursor];
+                    prepared.coordinates.push_back(mapping.coordinate);
+                    prepared.regions.push_back(mapping.region);
+
+                    const D3D12_TILE_RANGE_FLAGS flag =
+                        heap == nullptr ? D3D12_TILE_RANGE_FLAG_NULL : D3D12_TILE_RANGE_FLAG_NONE;
+                    const UINT startOffset = heap == nullptr ? 0U : mapping.heapTileOffset;
+                    const bool hasRangeInGroup = prepared.rangeFlags.size() > rangeOffset;
+                    const bool canMergeWithPrevious =
+                        hasRangeInGroup && prepared.rangeFlags.back() == flag &&
+                        mapping.tileCount <= std::numeric_limits<UINT>::max() - prepared.rangeTileCounts.back() &&
+                        (heap == nullptr ||
+                         static_cast<std::uint64_t>(prepared.heapOffsets.back()) + prepared.rangeTileCounts.back() ==
+                             startOffset);
+                    if (canMergeWithPrevious)
+                    {
+                        prepared.rangeTileCounts.back() += mapping.tileCount;
+                    }
+                    else
+                    {
+                        prepared.rangeFlags.push_back(flag);
+                        prepared.heapOffsets.push_back(startOffset);
+                        prepared.rangeTileCounts.push_back(mapping.tileCount);
+                    }
+                    ++cursor;
+                }
+
+                prepared.groups.push_back(SparseTileBatchGroup{
+                    .resource = resource,
+                    .heap = heap,
+                    .coordinateOffset = coordinateOffset,
+                    .coordinateCount = static_cast<std::uint32_t>(prepared.coordinates.size()) - coordinateOffset,
+                    .rangeOffset = rangeOffset,
+                    .rangeCount = static_cast<std::uint32_t>(prepared.rangeFlags.size()) - rangeOffset,
+                });
+            }
+            return prepared;
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Failed to allocate sparse tile-mapping batch storage.",
+            });
+        }
+    }
+
+    void QueueManager::Impl::executeSparseTileBatches(ID3D12CommandQueue& queue,
+                                                      const PreparedSparseTileBatches& batch) noexcept
+    {
+        for (const auto& group : batch.groups)
+        {
+            queue.UpdateTileMappings(group.resource,
+                                     group.coordinateCount,
+                                     batch.coordinates.data() + group.coordinateOffset,
+                                     batch.regions.data() + group.coordinateOffset,
+                                     group.heap,
+                                     group.rangeCount,
+                                     batch.rangeFlags.data() + group.rangeOffset,
+                                     batch.heapOffsets.data() + group.rangeOffset,
+                                     batch.rangeTileCounts.data() + group.rangeOffset,
+                                     D3D12_TILE_MAPPING_FLAG_NONE);
+            test::noteSparseUpdateTileMappingsCall();
+        }
+    }
 
     HRESULT QueueManager::Impl::enqueueSparseMappingDependencyWaits(QueueState& mappingState,
                                                                     std::span<const TimelinePoint> dependencies)
@@ -3558,7 +3755,7 @@ namespace rachis::d3d12
     Result<QueueManager::SparseMappingSubmission> QueueManager::Impl::enqueueSparseMappingsLocked(
         QueueState& mappingState,
         QueueState& publicationState,
-        std::span<const SparseTileUpdate> mappings,
+        const PreparedSparseTileBatches& preparedBatches,
         std::span<const TimelinePoint> dependencies,
         const std::shared_ptr<void>& owner)
     {
@@ -3598,7 +3795,7 @@ namespace rachis::d3d12
             return std::unexpected(
                 nativeError(ErrorCode::deviceLost, waitResult, "ID3D12CommandQueue::Wait(sparse mapping)"));
         }
-        updateTileMappings(*mappingState.queue.Get(), mappings);
+        executeSparseTileBatches(*mappingState.queue.Get(), preparedBatches);
         mappingState.hasUnpublishedWork = true;
 
         const auto mappingValue = mappingState.nextFenceValue++;
@@ -3643,15 +3840,23 @@ namespace rachis::d3d12
             });
         }
 
+        auto preparedBatches = Impl::prepareSparseTileBatches(mappings);
+        if (!preparedBatches)
+        {
+            return std::unexpected(std::move(preparedBatches.error()));
+        }
+
         auto& mappingState = impl_->queue(QueueType::graphics);
         auto& publicationState = impl_->queue(queueType);
         if (&publicationState == &mappingState)
         {
             const std::scoped_lock submissionLock(mappingState.submissionMutex);
-            return impl_->enqueueSparseMappingsLocked(mappingState, publicationState, mappings, dependencies, owner);
+            return impl_->enqueueSparseMappingsLocked(
+                mappingState, publicationState, *preparedBatches, dependencies, owner);
         }
         const std::scoped_lock submissionLocks(mappingState.submissionMutex, publicationState.submissionMutex);
-        return impl_->enqueueSparseMappingsLocked(mappingState, publicationState, mappings, dependencies, owner);
+        return impl_->enqueueSparseMappingsLocked(
+            mappingState, publicationState, *preparedBatches, dependencies, owner);
     }
 
     Result<ResidencyState> QueueManager::residencyState(

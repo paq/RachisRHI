@@ -81,11 +81,12 @@ namespace rachis::d3d12
             test::noteBufferFillChunkBarrier();
         }
 
-        void bindClearDescriptorHeaps(ID3D12GraphicsCommandList& commandList, const BindingManager& bindings)
+        void bindClearDescriptorHeaps(QueueManager& queues,
+                                      detail::BackendCommandBuffer& commandBuffer,
+                                      const BindingManager& bindings) noexcept
         {
             const auto heaps = bindings.nativeDescriptorHeaps();
-            ID3D12DescriptorHeap* const nativeHeaps[]{heaps.resources, heaps.samplers};
-            commandList.SetDescriptorHeaps(static_cast<UINT>(std::size(nativeHeaps)), nativeHeaps);
+            queues.bindDescriptorHeaps(commandBuffer, heaps.resources, heaps.samplers);
         }
 
         [[nodiscard]] TextureSubresourceRange storageViewSubresources(const TextureDesc& texture,
@@ -259,7 +260,7 @@ namespace rachis::d3d12
             return retained;
         }
 
-        bindClearDescriptorHeaps(**commandList, bindings);
+        bindClearDescriptorHeaps(queues, commandBuffer, bindings);
         const std::array values{value, value, value, value};
         for (const auto& pair : descriptors)
         {
@@ -350,7 +351,7 @@ namespace rachis::d3d12
             return retained;
         }
 
-        bindClearDescriptorHeaps(**commandList, bindings);
+        bindClearDescriptorHeaps(queues, commandBuffer, bindings);
         if (format->type == StorageTextureClearType::float32 && !clearsFloatBits(*format))
         {
             const Format resolvedFormat =

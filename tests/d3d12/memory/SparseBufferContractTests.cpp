@@ -823,3 +823,237 @@ TEST_CASE("an unpublished sparse mapping generation cannot be copied or supersed
     REQUIRE(device.destroyBuffer(*sparse).has_value());
     REQUIRE(device.destroyResourceHeap(*heap).has_value());
 }
+
+TEST_CASE("D3D12 coalesces contiguous sparse tile updates and skips sparseMappingsMutex on non-sparse work",
+          "[size:medium][rhi][buffer][sparse][mapping][warp]")
+{
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::standard,
+        .requireValidation = false,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+    const auto capabilities = rachis::test::requireCapabilities(device);
+    if (!capabilities.sparseBuffers)
+    {
+        SKIP("Sparse buffers are unsupported on this adapter.");
+    }
+
+    constexpr std::uint64_t tileSize = 64ULL * 1024ULL;
+    auto sparse = device.createSparseBuffer({
+        .size = tileSize * 4U,
+        .usage = rachis::BufferUsage::storage | rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::deviceLocal,
+    });
+    auto heap = device.createResourceHeap({
+        .size = tileSize * 4U,
+        .memoryType = rachis::MemoryType::deviceLocal,
+        .resourceClass = rachis::ResourceHeapClass::buffer,
+        .flags = rachis::ResourceHeapFlag::sparseBacking,
+    });
+    REQUIRE(sparse.has_value());
+    REQUIRE(heap.has_value());
+
+    const std::array mapFourRegions{
+        rachis::SparseBufferTileMapping{
+            .buffer = *sparse, .bufferTileOffset = 0, .tileCount = 1, .heap = *heap, .heapTileOffset = 0},
+        rachis::SparseBufferTileMapping{
+            .buffer = *sparse, .bufferTileOffset = 1, .tileCount = 1, .heap = *heap, .heapTileOffset = 1},
+        rachis::SparseBufferTileMapping{
+            .buffer = *sparse, .bufferTileOffset = 2, .tileCount = 1, .heap = *heap, .heapTileOffset = 2},
+        rachis::SparseBufferTileMapping{
+            .buffer = *sparse, .bufferTileOffset = 3, .tileCount = 1, .heap = *heap, .heapTileOffset = 3},
+    };
+    const auto callsBeforeMap =
+        rachis::d3d12::test::sparseUpdateTileMappingsCallCount().load(std::memory_order_relaxed);
+    const auto mappedPoint = device.enqueueSparseBufferMappings(rachis::QueueType::compute, mapFourRegions);
+    REQUIRE(mappedPoint.has_value());
+    CHECK(rachis::d3d12::test::sparseUpdateTileMappingsCallCount().load(std::memory_order_relaxed) - callsBeforeMap ==
+          1U);
+    REQUIRE(device.wait(*mappedPoint).has_value());
+
+    const auto locksBeforeNonSparse = rachis::d3d12::test::sparseMappingsLockCount().load(std::memory_order_relaxed);
+    auto nonSparseSrc = device.createBuffer({
+        .size = 1024,
+        .usage = rachis::BufferUsage::copySource,
+        .memoryType = rachis::MemoryType::upload,
+    });
+    auto nonSparseDst = device.createBuffer({
+        .size = 1024,
+        .usage = rachis::BufferUsage::copyDestination | rachis::BufferUsage::copySource,
+        .memoryType = rachis::MemoryType::deviceLocal,
+    });
+    auto nonSparseTex = device.createTexture({
+        .width = 4,
+        .height = 4,
+        .format = rachis::Format::rgba8Unorm,
+        .usage = rachis::TextureUsage::copyDestination | rachis::TextureUsage::copySource,
+    });
+    REQUIRE(nonSparseSrc.has_value());
+    REQUIRE(nonSparseDst.has_value());
+    REQUIRE(nonSparseTex.has_value());
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+    REQUIRE(command.has_value());
+    REQUIRE(
+        device.copyBuffer(*command, {.source = *nonSparseSrc, .destination = *nonSparseDst, .size = 256}).has_value());
+    REQUIRE(device
+                .bufferBarrier(*command,
+                               {
+                                   .buffer = *nonSparseDst,
+                                   .stagesBefore = rachis::PipelineStage::copy,
+                                   .stagesAfter = rachis::PipelineStage::copy,
+                                   .accessBefore = rachis::Access::copyDestination,
+                                   .accessAfter = rachis::Access::copySource,
+                               })
+                .has_value());
+    REQUIRE(device
+                .textureBarrier(*command,
+                                {
+                                    .texture = *nonSparseTex,
+                                    .stagesBefore = rachis::PipelineStage::none,
+                                    .stagesAfter = rachis::PipelineStage::copy,
+                                    .accessBefore = rachis::Access::none,
+                                    .accessAfter = rachis::Access::copyDestination,
+                                    .layoutBefore = rachis::TextureLayout::undefined,
+                                    .layoutAfter = rachis::TextureLayout::copyDestination,
+                                })
+                .has_value());
+    REQUIRE(device
+                .copyBufferToTexture(*command,
+                                     {
+                                         .buffer = *nonSparseSrc,
+                                         .bytesPerRow = 256,
+                                         .rowsPerImage = 4,
+                                         .texture = *nonSparseTex,
+                                         .extent = {4, 4, 1},
+                                     })
+                .has_value());
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted.has_value());
+    REQUIRE(device.wait(*submitted).has_value());
+    device.collectGarbage();
+
+    REQUIRE(device.destroyTexture(*nonSparseTex).has_value());
+    REQUIRE(device.destroyBuffer(*nonSparseDst).has_value());
+    REQUIRE(device.destroyBuffer(*nonSparseSrc).has_value());
+    CHECK(rachis::d3d12::test::sparseMappingsLockCount().load(std::memory_order_relaxed) == locksBeforeNonSparse);
+
+    const std::array unmapFourRegions{
+        rachis::SparseBufferTileMapping{.buffer = *sparse, .bufferTileOffset = 0, .tileCount = 1},
+        rachis::SparseBufferTileMapping{.buffer = *sparse, .bufferTileOffset = 1, .tileCount = 1},
+        rachis::SparseBufferTileMapping{.buffer = *sparse, .bufferTileOffset = 2, .tileCount = 1},
+        rachis::SparseBufferTileMapping{.buffer = *sparse, .bufferTileOffset = 3, .tileCount = 1},
+    };
+    const auto callsBeforeUnmap =
+        rachis::d3d12::test::sparseUpdateTileMappingsCallCount().load(std::memory_order_relaxed);
+    const auto unmappedPoint = device.enqueueSparseBufferMappings(rachis::QueueType::compute, unmapFourRegions);
+    REQUIRE(unmappedPoint.has_value());
+    CHECK(rachis::d3d12::test::sparseUpdateTileMappingsCallCount().load(std::memory_order_relaxed) - callsBeforeUnmap ==
+          1U);
+    REQUIRE(device.wait(*unmappedPoint).has_value());
+
+    REQUIRE(device.destroyBuffer(*sparse).has_value());
+    REQUIRE(device.destroyResourceHeap(*heap).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}
+
+TEST_CASE("D3D12 sparse batch allocation failure at a later group leaves earlier resources untouched",
+          "[size:medium][rhi][buffer][sparse][mapping][failure][warp]")
+{
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::standard,
+        .requireValidation = false,
+        .enableDred = true,
+        .diagnosticCallback = &printDiagnostic,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+    if (!rachis::test::requireCapabilities(device).sparseBuffers)
+    {
+        SKIP("Sparse buffers are unsupported on this adapter.");
+    }
+
+    constexpr std::uint64_t tileSize = 64ULL * 1024ULL;
+    constexpr std::uint32_t secondGroupRegions = 17;
+    auto bufferA = device.createSparseBuffer({
+        .size = tileSize,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::deviceLocal,
+    });
+    auto bufferB = device.createSparseBuffer({
+        .size = tileSize * secondGroupRegions,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::deviceLocal,
+    });
+    auto heap = device.createResourceHeap({
+        .size = tileSize * (1U + secondGroupRegions),
+        .memoryType = rachis::MemoryType::deviceLocal,
+        .resourceClass = rachis::ResourceHeapClass::buffer,
+        .flags = rachis::ResourceHeapFlag::sparseBacking,
+    });
+    auto upload = device.createBuffer({
+        .size = tileSize,
+        .usage = rachis::BufferUsage::copySource,
+        .memoryType = rachis::MemoryType::upload,
+    });
+    REQUIRE(bufferA.has_value());
+    REQUIRE(bufferB.has_value());
+    REQUIRE(heap.has_value());
+    REQUIRE(upload.has_value());
+
+    std::vector<rachis::SparseBufferTileMapping> batch;
+    batch.reserve(1U + secondGroupRegions);
+    batch.push_back({
+        .buffer = *bufferA,
+        .bufferTileOffset = 0,
+        .tileCount = 1,
+        .heap = *heap,
+        .heapTileOffset = 0,
+    });
+    for (std::uint32_t tile = 0; tile < secondGroupRegions; ++tile)
+    {
+        batch.push_back({
+            .buffer = *bufferB,
+            .bufferTileOffset = tile,
+            .tileCount = 1,
+            .heap = *heap,
+            .heapTileOffset = 1U + tile,
+        });
+    }
+
+    const auto callsBefore = rachis::d3d12::test::sparseUpdateTileMappingsCallCount().load(std::memory_order_relaxed);
+    rachis::d3d12::test::nextSparseBatchAllocationFailure().store(true, std::memory_order_relaxed);
+    const auto failed = device.enqueueSparseBufferMappings(rachis::QueueType::graphics, batch);
+    REQUIRE_FALSE(failed.has_value());
+    CHECK(failed.error().code == rachis::ErrorCode::outOfMemory);
+    CHECK(rachis::d3d12::test::sparseUpdateTileMappingsCallCount().load(std::memory_order_relaxed) == callsBefore);
+
+    {
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+        REQUIRE(command.has_value());
+        const auto copy = device.copyBuffer(*command, {.source = *upload, .destination = *bufferA, .size = tileSize});
+        REQUIRE_FALSE(copy.has_value());
+        CHECK(copy.error().code == rachis::ErrorCode::invalidState);
+    }
+
+    const auto succeeded = device.enqueueSparseBufferMappings(rachis::QueueType::graphics, batch);
+    REQUIRE(succeeded.has_value());
+    REQUIRE(device.wait(*succeeded).has_value());
+    device.collectGarbage();
+
+    REQUIRE(device.destroyBuffer(*upload).has_value());
+    REQUIRE(device.destroyBuffer(*bufferB).has_value());
+    REQUIRE(device.destroyBuffer(*bufferA).has_value());
+    REQUIRE(device.destroyResourceHeap(*heap).has_value());
+    device.collectGarbage();
+
+    const auto diagnostics = device.diagnosticCounts();
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}

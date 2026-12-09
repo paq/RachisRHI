@@ -1,4 +1,5 @@
 #include "D3D12/D3D12TestHooks.h"
+#include "HeapAllocationCounter.h"
 #include "Rachis/Device.h"
 #include "RhiTestSupport.h"
 
@@ -359,6 +360,127 @@ TEST_CASE("binding-set batches validate atomically and retain every dynamic desc
 
     const auto diagnostics = device.diagnosticCounts();
     CHECK(diagnostics.warnings == 0);
+    CHECK(diagnostics.errors == 0);
+    CHECK(diagnostics.corruptions == 0);
+}
+
+TEST_CASE("D3D12 single-set binding batches allocate one compact retention owner per bind",
+          "[size:medium][rhi][binding][batch][warp]")
+{
+    if (!rachis::test::ThreadHeapAllocationCounter::available())
+    {
+        SKIP("Heap allocations are counted through the MSVC debug heap.");
+    }
+    auto created = rachis::createDevice(rachis::DeviceDesc{
+        .adapterPreference = rachis::AdapterPreference::warp,
+        .validation = rachis::ValidationLevel::standard,
+        .requireValidation = false,
+        .diagnosticCallback = &printDiagnostic,
+    });
+    REQUIRE(created.has_value());
+    auto device = std::move(*created);
+
+    const auto bytecode = loadShader();
+    REQUIRE_FALSE(bytecode.empty());
+    auto shader = device.createShaderModule(rachis::ShaderModuleDesc{
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = bytecode,
+        .entryPoint = "main",
+        .shaderInterface = rachis::test::computeShaderInterface(
+            {64, 1, 1},
+            std::array{
+                rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::uniformBuffer, 1},
+                rachis::ShaderBindingRequirement{0, 1, rachis::ShaderResourceType::storageBuffer, 1},
+                rachis::ShaderBindingRequirement{1, 0, rachis::ShaderResourceType::uniformBuffer, 1},
+            }),
+    });
+    REQUIRE(shader.has_value());
+
+    const std::array firstEntries{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute},
+        rachis::BindingLayoutEntry{1, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute},
+    };
+    const std::array secondEntries{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute},
+    };
+    auto firstLayout = device.createBindingLayout(rachis::BindingLayoutDesc{.entries = firstEntries});
+    auto secondLayout = device.createBindingLayout(rachis::BindingLayoutDesc{.entries = secondEntries});
+    REQUIRE(firstLayout.has_value());
+    REQUIRE(secondLayout.has_value());
+    const std::array layouts{*firstLayout, *secondLayout};
+    auto pipelineLayout = device.createPipelineLayout(rachis::PipelineLayoutDesc{.bindingLayouts = layouts});
+    REQUIRE(pipelineLayout.has_value());
+    auto pipeline = device.createComputePipeline(rachis::ComputePipelineDesc{
+        .layout = *pipelineLayout,
+        .computeShader = *shader,
+    });
+    REQUIRE(pipeline.has_value());
+
+    auto constantBuffer = device.createBuffer(rachis::BufferDesc{
+        .size = bindingRangeSize,
+        .usage = rachis::BufferUsage::constant,
+        .memoryType = rachis::MemoryType::upload,
+    });
+    auto storage = device.createBuffer(rachis::BufferDesc{
+        .size = bindingRangeSize,
+        .usage = rachis::BufferUsage::storage,
+        .memoryType = rachis::MemoryType::deviceLocal,
+    });
+    REQUIRE(constantBuffer.has_value());
+    REQUIRE(storage.has_value());
+
+    const std::array firstWrites{
+        rachis::BindingWrite{.binding = 0,
+                             .resource = rachis::BufferBinding{.buffer = *constantBuffer, .size = bindingRangeSize}},
+        rachis::BindingWrite{.binding = 1,
+                             .resource = rachis::BufferBinding{.buffer = *storage,
+                                                               .size = bindingRangeSize,
+                                                               .structureByteStride = sizeof(std::uint32_t)}},
+    };
+    const std::array secondWrites{
+        rachis::BindingWrite{.binding = 0,
+                             .resource = rachis::BufferBinding{.buffer = *constantBuffer, .size = bindingRangeSize}},
+    };
+    auto set0 = rachis::test::createBindingSet(device, {.layout = *firstLayout, .writes = firstWrites});
+    auto set1 = rachis::test::createBindingSet(device, {.layout = *secondLayout, .writes = secondWrites});
+    REQUIRE(set0.has_value());
+    REQUIRE(set1.has_value());
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+    REQUIRE(command.has_value());
+    REQUIRE(device.bindComputePipeline(*command, *pipeline).has_value());
+
+    constexpr std::size_t iterations = 32;
+    for (std::size_t index = 0; index < iterations; ++index)
+    {
+        REQUIRE(device.bindComputeBindingSet(*command, 0, *set0).has_value());
+        REQUIRE(device.bindComputeBindingSet(*command, 1, *set1).has_value());
+    }
+
+    bool allSucceeded = true;
+    rachis::test::ThreadHeapAllocationCounter counter;
+    const auto allocations = counter.count([&] {
+        for (std::size_t index = 0; index < iterations; ++index)
+        {
+            allSucceeded = allSucceeded && device.bindComputeBindingSet(*command, 0, *set0).has_value();
+        }
+    });
+    REQUIRE(allSucceeded);
+    constexpr std::size_t retentionGrowthAllowance = 4;
+    CAPTURE(allocations);
+    CHECK(allocations <= iterations + retentionGrowthAllowance);
+
+    REQUIRE(device.destroyPipeline(*pipeline).has_value());
+    REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
+    REQUIRE(device.destroyShaderModule(*shader).has_value());
+    REQUIRE(device.destroyBindingSet(*set0).has_value());
+    REQUIRE(device.destroyBindingSet(*set1).has_value());
+    REQUIRE(device.destroyBindingLayout(*firstLayout).has_value());
+    REQUIRE(device.destroyBindingLayout(*secondLayout).has_value());
+    REQUIRE(device.destroyBuffer(*constantBuffer).has_value());
+    REQUIRE(device.destroyBuffer(*storage).has_value());
+
+    const auto diagnostics = device.diagnosticCounts();
     CHECK(diagnostics.errors == 0);
     CHECK(diagnostics.corruptions == 0);
 }
