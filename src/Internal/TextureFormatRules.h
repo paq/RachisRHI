@@ -2,6 +2,9 @@
 
 #include "Rachis/Resource.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <optional>
 #include <type_traits>
 
 namespace rachis::detail
@@ -14,7 +17,138 @@ namespace rachis::detail
 
     [[nodiscard]] constexpr bool formatHasDepth(Format format) noexcept
     {
-        return format == Format::d32Float || formatHasStencil(format);
+        return format == Format::d32Float || format == Format::d16Unorm || formatHasStencil(format);
+    }
+
+    inline constexpr std::size_t formatCount = static_cast<std::size_t>(Format::astc12x12UnormSrgb) + 1U;
+
+    [[nodiscard]] constexpr bool formatIsEtc2(Format format) noexcept
+    {
+        switch (format)
+        {
+        case Format::etc2Rgb8Unorm:
+        case Format::etc2Rgb8UnormSrgb:
+        case Format::etc2Rgb8A1Unorm:
+        case Format::etc2Rgb8A1UnormSrgb:
+        case Format::etc2Rgba8Unorm:
+        case Format::etc2Rgba8UnormSrgb:
+        case Format::eacR11Unorm:
+        case Format::eacR11Snorm:
+        case Format::eacRg11Unorm:
+        case Format::eacRg11Snorm:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    [[nodiscard]] constexpr bool formatIsAstc(Format format) noexcept
+    {
+        switch (format)
+        {
+        case Format::astc4x4Unorm:
+        case Format::astc4x4UnormSrgb:
+        case Format::astc5x4Unorm:
+        case Format::astc5x4UnormSrgb:
+        case Format::astc5x5Unorm:
+        case Format::astc5x5UnormSrgb:
+        case Format::astc6x5Unorm:
+        case Format::astc6x5UnormSrgb:
+        case Format::astc6x6Unorm:
+        case Format::astc6x6UnormSrgb:
+        case Format::astc8x5Unorm:
+        case Format::astc8x5UnormSrgb:
+        case Format::astc8x6Unorm:
+        case Format::astc8x6UnormSrgb:
+        case Format::astc8x8Unorm:
+        case Format::astc8x8UnormSrgb:
+        case Format::astc10x5Unorm:
+        case Format::astc10x5UnormSrgb:
+        case Format::astc10x6Unorm:
+        case Format::astc10x6UnormSrgb:
+        case Format::astc10x8Unorm:
+        case Format::astc10x8UnormSrgb:
+        case Format::astc10x10Unorm:
+        case Format::astc10x10UnormSrgb:
+        case Format::astc12x10Unorm:
+        case Format::astc12x10UnormSrgb:
+        case Format::astc12x12Unorm:
+        case Format::astc12x12UnormSrgb:
+            return true;
+        default:
+            return false;
+        }
+    }
+
+    struct CompressedBlock final
+    {
+        std::uint32_t width = 1;
+        std::uint32_t height = 1;
+        std::uint32_t bytes = 0;
+    };
+
+    // Block footprint of the ETC2, EAC, and ASTC formats. ASTC blocks are 16 bytes for every
+    // block size, so wider blocks only lower the bit rate. Backends keep their own BC tables.
+    [[nodiscard]] constexpr std::optional<CompressedBlock> etc2OrAstcBlock(Format format) noexcept
+    {
+        switch (format)
+        {
+        case Format::etc2Rgb8Unorm:
+        case Format::etc2Rgb8UnormSrgb:
+        case Format::etc2Rgb8A1Unorm:
+        case Format::etc2Rgb8A1UnormSrgb:
+        case Format::eacR11Unorm:
+        case Format::eacR11Snorm:
+            return CompressedBlock{4, 4, 8};
+        case Format::etc2Rgba8Unorm:
+        case Format::etc2Rgba8UnormSrgb:
+        case Format::eacRg11Unorm:
+        case Format::eacRg11Snorm:
+        case Format::astc4x4Unorm:
+        case Format::astc4x4UnormSrgb:
+            return CompressedBlock{4, 4, 16};
+        case Format::astc5x4Unorm:
+        case Format::astc5x4UnormSrgb:
+            return CompressedBlock{5, 4, 16};
+        case Format::astc5x5Unorm:
+        case Format::astc5x5UnormSrgb:
+            return CompressedBlock{5, 5, 16};
+        case Format::astc6x5Unorm:
+        case Format::astc6x5UnormSrgb:
+            return CompressedBlock{6, 5, 16};
+        case Format::astc6x6Unorm:
+        case Format::astc6x6UnormSrgb:
+            return CompressedBlock{6, 6, 16};
+        case Format::astc8x5Unorm:
+        case Format::astc8x5UnormSrgb:
+            return CompressedBlock{8, 5, 16};
+        case Format::astc8x6Unorm:
+        case Format::astc8x6UnormSrgb:
+            return CompressedBlock{8, 6, 16};
+        case Format::astc8x8Unorm:
+        case Format::astc8x8UnormSrgb:
+            return CompressedBlock{8, 8, 16};
+        case Format::astc10x5Unorm:
+        case Format::astc10x5UnormSrgb:
+            return CompressedBlock{10, 5, 16};
+        case Format::astc10x6Unorm:
+        case Format::astc10x6UnormSrgb:
+            return CompressedBlock{10, 6, 16};
+        case Format::astc10x8Unorm:
+        case Format::astc10x8UnormSrgb:
+            return CompressedBlock{10, 8, 16};
+        case Format::astc10x10Unorm:
+        case Format::astc10x10UnormSrgb:
+            return CompressedBlock{10, 10, 16};
+        case Format::astc12x10Unorm:
+        case Format::astc12x10UnormSrgb:
+            return CompressedBlock{12, 10, 16};
+        case Format::astc12x12Unorm:
+        case Format::astc12x12UnormSrgb:
+            return CompressedBlock{12, 12, 16};
+        default:
+            return std::nullopt;
+        }
     }
 
     inline constexpr FormatFeature allTextureDimensionFeatures =
