@@ -442,15 +442,16 @@ namespace rachis::vulkan
         [[nodiscard]] Status validateVertexInterface(const VulkanShaderManager::NativeShaderModule& shader,
                                                      std::span<const std::uint32_t> declaredLocations)
         {
-            std::vector<std::uint32_t> declared{declaredLocations.begin(), declaredLocations.end()};
-            std::ranges::sort(declared);
-            if (declared != shader.vertexInputLocations)
+            for (const auto location : shader.vertexInputLocations)
             {
-                return std::unexpected(Error{
-                    ErrorCode::validationError,
-                    0,
-                    "The graphics pipeline's vertex locations do not exactly match the shader interface.",
-                });
+                if (std::ranges::find(declaredLocations, location) == declaredLocations.end())
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::validationError,
+                        0,
+                        "The graphics pipeline's vertex layout omits a location the vertex shader reads.",
+                    });
+                }
             }
             return {};
         }
@@ -2420,8 +2421,8 @@ namespace rachis::vulkan
             buffer.stepMode == VertexStepMode::vertex || buffer.stepMode == VertexStepMode::instance;
         const bool validStepRate = (buffer.stepMode == VertexStepMode::vertex && buffer.instanceStepRate == 1) ||
                                    (buffer.stepMode == VertexStepMode::instance && buffer.instanceStepRate != 0);
-        if (buffer.stride == 0 || buffer.stride > capabilities_.vertexInput.maxBufferStride ||
-            buffer.attributes.empty() || !validStepMode || !validStepRate)
+        if (buffer.stride > capabilities_.vertexInput.maxBufferStride || buffer.attributes.empty() || !validStepMode ||
+            !validStepRate)
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -2461,8 +2462,10 @@ namespace rachis::vulkan
             const auto attributeSize = detail::vertexFormatSize(attribute.format);
             const bool locationAlreadyDeclared =
                 std::ranges::find(declaredLocations, attribute.shaderLocation) != declaredLocations.end();
+            // A zero stride fetches the same element for every vertex or instance.
             const bool fitsWithinStride =
-                attributeSize != 0 && attribute.offset <= stride && attributeSize <= stride - attribute.offset;
+                attributeSize != 0 &&
+                (stride == 0 || (attribute.offset <= stride && attributeSize <= stride - attribute.offset));
             if (attribute.shaderLocation >= maxVertexAttributes || locationAlreadyDeclared || !fitsWithinStride)
             {
                 return std::unexpected(Error{

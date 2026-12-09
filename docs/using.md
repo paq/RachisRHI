@@ -5,7 +5,7 @@
 - **Setup & basics:** [CMake targets](#cmake-targets) · [Windows runtime DLLs](#windows-runtime-dlls) · [Headers](#headers) · [Creating a device](#creating-a-device) · [Errors](#errors)
 - **Shaders & pipelines:** [Shaders](#shaders) ([Optional shader stages](#optional-shader-stages), [Stage inputs and outputs](#stage-inputs-and-outputs)) · [Vertex input](#vertex-input) · [Graphics pipeline limits on Metal](#graphics-pipeline-limits-on-metal) · [Point lists](#point-lists) · [Multiview rendering](#multiview-rendering)
 - **Presentation:** [Surfaces](#surfaces)
-- **Resources & lifetimes:** [Handles and lifetime](#handles-and-lifetime) · [Texture layouts](#texture-layouts) · [Readback buffers](#readback-buffers) · [Acceleration structures](#acceleration-structures) · [Sharing resources](#sharing-resources)
+- **Resources & lifetimes:** [Handles and lifetime](#handles-and-lifetime) · [Texture layouts](#texture-layouts) · [Cube texture views](#cube-texture-views) · [Readback buffers](#readback-buffers) · [Acceleration structures](#acceleration-structures) · [Sharing resources](#sharing-resources)
 - **Bindings & barriers:** [Samplers](#samplers) · [Binding pools](#binding-pools) · [Variable-count binding arrays](#variable-count-binding-arrays) · [Direct3D 12 without enhanced barriers](#direct3d-12-without-enhanced-barriers)
 - **Execution & operations:** [Threads](#threads) · [Queries](#queries) · [Device loss](#device-loss) · [Diagnostics](#diagnostics) · [Examples](#examples)
 
@@ -144,7 +144,8 @@ Each `rachis::Error` carries:
 RachisRHI consumes precompiled shader bytecode—DXIL for Direct3D 12, SPIR-V for Vulkan, and packed Metal libraries (`.pnms`) for Metal—paired with an explicit `ShaderModuleDesc` or `ShaderLibraryDesc` (`Rachis/Pipeline.h`). The RHI does not compile HLSL/Slang at runtime and enforces these interface rules at module/library creation:
 
 - **SPIR-V structural checks:** Submitted SPIR-V must be valid (`spirv-val`). Before accepting a module or library, Vulkan inspects function boundaries, entry points, declared shader interfaces, and defined targets of entry points, execution modes, calls, names, and decorations—rejecting truncated modules or missing referenced definitions without re-implementing a full validator.
-- **Vertex attribute locations:** `vertexInputLocations` must list every input location consumed by a vertex shader (`float4x4 world : TEXCOORD1` spans locations `1..4`; `float4 weights[2] : TEXCOORD1` spans `1..2`), and every location must be `< rachis::maxVertexAttributes` (`16`). Vulkan assigns vertex attribute locations strictly according to SPIR-V rules and rejects inputs exceeding the limit or struct-typed vertex inputs.
+- **Vertex attribute locations:** `vertexInputLocations` must list every input location consumed by a vertex shader (`float4x4 world : TEXCOORD1` spans locations `1..4`; `float4 weights[2] : TEXCOORD1` spans `1..2`), and every location must be `< rachis::maxVertexAttributes` (`16`). Vulkan assigns vertex attribute locations strictly according to SPIR-V rules and rejects inputs exceeding the limit or struct-typed vertex inputs. Compilers may strip an input the entry point never reads. Metal does not compare `vertexInputLocations` with the compiled function: it reads the attributes the Metal compiler left active (`MTLFunction.vertexAttributes`). Vulkan accepts `vertexInputLocations` that list more locations than the SPIR-V entry point declares, but not fewer. On both, graphics pipelines match vertex layouts against the compiled inputs, so a stripped input needs no attribute; Direct3D 12 matches against `vertexInputLocations`.
+- **Push constants:** A shader interface may declare push-constant bytes the stage never reads (for example, a block shared by every entry point in a file), but it must declare every byte the stage does read. A pipeline layout must make every declared byte visible to that stage; it may also hold ranges, bytes, or stages that no shader reads, as in Vulkan.
 - **Specialization constants:** Only 32-bit scalar `SpecializationConstant` entries (`boolean`, `signedInt32`, `unsignedInt32`, `float32`) are supported. Vulkan rejects 8-bit, 16-bit, or 64-bit specialization entries with `ErrorCode::invalidArgument`; omit an entry to keep its shader default.
 - **Packed Metal libraries:** `.pnms` blobs combine `.metallib` bytecode with Metal reflection metadata and are produced exclusively by `RachisShaderBinaryTool`.
 
@@ -290,8 +291,11 @@ For every vertex attribute format, alignment is $\min(4, \text{formatBytes})$ (`
 
 - `VertexAttribute::offset` must be a multiple of that attribute's alignment.
 - `VertexBufferLayout::stride` and `VertexBufferBinding::offset` must be multiples of the maximum alignment required by any attribute in that buffer slot. For example, three `unorm8x2` attributes permit stride `6`, whereas adding a `unorm8x4` attribute increases the required stride and binding offset multiple to `4`.
+- A non-zero stride must hold each of the slot's attributes (`offset` plus the format size). A stride of `0` feeds the same values to every vertex and instance, whatever the step mode (`MTLVertexStepFunctionConstant` on Metal, a zero binding stride on Vulkan, and a zero `StrideInBytes` on Direct3D 12); its attributes need only an `offset` within `maxAttributeOffset`.
 
 Violations fail with `ErrorCode::invalidArgument`, and `bindVertexBuffers` updates bindings atomically (a failed call leaves prior bindings unchanged).
+
+A graphics pipeline's vertex layout must provide every location the vertex shader reads (on Metal, every attribute the compiler left active; on Vulkan, every input the SPIR-V declares). It may provide more: attributes at locations the shader does not read are ignored. A layout missing a read location fails with `ErrorCode::validationError`.
 
 ---
 
@@ -368,6 +372,12 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
   - Shared textures imported into another device have unknown external entry layout—only intra-command-buffer transitions are checked until the caller re-establishes known state.
   - `generateMipmaps` transitions the base mip from `baseLayout` and leaves all touched mips in `finalLayout`.
   - `activateTextureAlias` sets all activated subresources to `layoutAfter`.
+
+---
+
+## Cube texture views
+
+A square 2D texture with `6n` array layers can be sampled through a `TextureViewDimension::cube` view (six layers starting at layer `0`, in the order +X, -X, +Y, -Y, +Z, -Z) or a `TextureViewDimension::cubeArray` view (a multiple of six layers starting at a multiple of six). `createTexture` makes every such texture cube-compatible itself (`VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` on Vulkan, a cube or cube-array `MTLTexture` on Metal), so `TextureDesc` needs no extra flag. Cube views are sampled-only; other usages fail with `ErrorCode::invalidArgument`. On Metal, depth-format textures are not cube-compatible and cube views of them fail with `ErrorCode::invalidArgument`.
 
 ---
 

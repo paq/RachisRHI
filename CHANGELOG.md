@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Pipeline layouts may hold push-constant ranges, bytes, or stages that no shader reads, as in Vulkan; a layout must still make every byte a stage's shader reads visible to that stage. Shader interfaces may also declare push-constant bytes the stage never reads, such as a block shared by every entry point in a file.
+- Graphics pipelines accept vertex layouts with attributes the vertex shader does not read and ignore them; a layout must still provide every location the shader reads.
+- Metal: graphics pipelines match vertex layouts against the attributes the Metal compiler leaves active (`MTLFunction.vertexAttributes`) instead of requiring `ShaderInterfaceDesc::vertexInputLocations` to equal them, so shaders whose unread inputs the compiler strips create modules and pipelines.
+- Vulkan: `ShaderInterfaceDesc::vertexInputLocations` may list inputs the compiler stripped from the SPIR-V, and graphics pipelines match vertex layouts against the SPIR-V inputs. `rachis_add_shader(... REFLECT)` no longer fails on a Vulkan entry point that does not read a push-constant block another entry point in its source reads; that entry point's interface declares no push constants.
+- Vertex buffer layouts accept a stride of `0` (also through the C ABI's `rachis_vertex_buffer_layout::stride`), which feeds one value to every vertex and instance: `MTLVertexStepFunctionConstant` on Metal, a zero binding stride on Vulkan, and a zero `StrideInBytes` on Direct3D 12.
+- Document cube and cube-array views of `6n`-layer 2D textures, and test sampling them on every backend.
+
 ## 0.7.0
 
 - C ABI version 7 (`RACHIS_ABI_VERSION` 7, `librachis.so.7` / `librachis.7.dylib`):

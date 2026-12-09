@@ -3608,15 +3608,8 @@ namespace rachis::vulkan
             {
                 declaredPush = (std::max)(declaredPush, range.offset + range.size);
             }
-            if ((declaredPush == 0) != (reflected.pushConstantBytes == 0))
-            {
-                return std::unexpected(Error{
-                    ErrorCode::invalidArgument,
-                    0,
-                    "Declared push-constant ranges do not match the reflected SPIR-V push-constant block.",
-                });
-            }
-            if (declaredPush != 0 && declaredPush < reflected.pushConstantBytes)
+            // A stage may declare push constants it never reads, but must declare every byte it does read.
+            if (declaredPush < reflected.pushConstantBytes)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -3625,12 +3618,18 @@ namespace rachis::vulkan
                 });
             }
 
-            if (declared.vertexInputLocations != reflected.vertexInputLocations)
+            // Declared locations may include inputs the compiler stripped from the SPIR-V because the entry point
+            // never reads them; graphics pipelines match vertex layouts against the SPIR-V inputs.
+            const bool declaresEveryInput =
+                std::ranges::all_of(reflected.vertexInputLocations, [&](std::uint32_t location) {
+                    return std::ranges::binary_search(declared.vertexInputLocations, location);
+                });
+            if (!declaresEveryInput)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
-                    "Declared vertex input locations do not match the reflected SPIR-V locations.",
+                    "Declared vertex input locations omit a location the SPIR-V entry point declares.",
                 });
             }
             if (declared.drawIndex != reflected.readsDrawIndex)
@@ -4408,6 +4407,7 @@ namespace rachis::vulkan
         record.shaderInterface.bindings = std::move(shaderInterface->bindings);
         record.shaderInterface.pushConstants = std::move(shaderInterface->pushConstants);
         record.shaderInterface.vertexInputLocations = std::move(shaderInterface->vertexInputLocations);
+        record.spirvVertexInputLocations = reflected->vertexInputLocations;
         record.shaderInterface.workgroupSize = shaderInterface->workgroupSize;
         record.shaderInterface.shaderRecordConstants = shaderInterface->shaderRecordConstants;
         record.shaderInterface.drawIndex = shaderInterface->drawIndex;
@@ -4499,7 +4499,7 @@ namespace rachis::vulkan
             .entryPoint = found->entryPoint,
             .bindings = found->shaderInterface.bindings,
             .pushConstants = found->shaderInterface.pushConstants,
-            .vertexInputLocations = found->shaderInterface.vertexInputLocations,
+            .vertexInputLocations = found->spirvVertexInputLocations,
             .specializationConstants = found->specializationConstants,
             .shaderRecordConstants = found->shaderInterface.shaderRecordConstants,
             .writesPointSize = found->writesPointSize,

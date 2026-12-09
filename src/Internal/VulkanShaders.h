@@ -124,6 +124,9 @@ namespace rachis::vulkan
             std::string entryPoint;
             std::string label;
             ShaderInterfaceRecord shaderInterface;
+            // Sorted vertex input locations the SPIR-V entry point declares; graphics pipelines match vertex layouts
+            // against these.
+            std::vector<std::uint32_t> spirvVertexInputLocations;
             std::vector<SpecializationConstant> specializationConstants;
             std::vector<detail::StageInterfaceVariable> stageOutputs;
             std::vector<detail::StageInterfaceVariable> stageInputs;

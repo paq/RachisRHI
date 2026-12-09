@@ -477,7 +477,7 @@ TEST_CASE("Vulkan graphics pipeline binding rejects ray-tracing pipelines",
     CHECK(diagnostics.corruptions == 0);
 }
 
-TEST_CASE("Vulkan ray-tracing pipelines require layout push constants that exactly match each shader",
+TEST_CASE("Vulkan ray-tracing pipelines require layout push constants that cover each shader",
           "[size:medium][rhi][vulkan][ray-tracing-pipeline]")
 {
     auto created = rachis::createDevice(vulkanDesc());
@@ -530,11 +530,9 @@ TEST_CASE("Vulkan ray-tracing pipelines require layout push constants that exact
 
     const std::array<rachis::PushConstantRange, 0> missing{};
     const std::array computeOnly{rachis::PushConstantRange{rachis::ShaderStage::compute, 0, 16}};
-    const std::array wider{rachis::PushConstantRange{rachis::ShaderStage::rayGeneration, 0, 32}};
     const std::array narrower{rachis::PushConstantRange{rachis::ShaderStage::rayGeneration, 0, 8}};
     for (const auto ranges : {std::span<const rachis::PushConstantRange>(missing),
                               std::span<const rachis::PushConstantRange>(computeOnly),
-                              std::span<const rachis::PushConstantRange>(wider),
                               std::span<const rachis::PushConstantRange>(narrower)})
     {
         CAPTURE(ranges.size(), ranges.empty() ? 0U : ranges[0].size);
@@ -558,23 +556,35 @@ TEST_CASE("Vulkan ray-tracing pipelines require layout push constants that exact
         REQUIRE(device.destroyPipelineLayout(*layout).has_value());
     }
 
+    // A layout may cover more push-constant bytes, or more stages, than the shader reads.
     const std::array exact{rachis::PushConstantRange{rachis::ShaderStage::rayGeneration, 0, 16}};
-    auto layout = device.createPipelineLayout({.bindingLayouts = bindingLayouts, .pushConstantRanges = exact});
-    REQUIRE(layout.has_value());
-    auto pipeline = device.createRayTracingPipeline({
-        .layout = *layout,
-        .groups = groups,
-        .maxAttributeSize = 8,
-        .maxRecursionDepth = 1,
-    });
-    if (!pipeline)
+    const std::array wider{rachis::PushConstantRange{rachis::ShaderStage::rayGeneration, 0, 32}};
+    const std::array extraStage{
+        rachis::PushConstantRange{rachis::ShaderStage::rayGeneration | rachis::ShaderStage::miss, 0, 16},
+        rachis::PushConstantRange{rachis::ShaderStage::closestHit, 16, 16},
+    };
+    for (const auto ranges : {std::span<const rachis::PushConstantRange>(exact),
+                              std::span<const rachis::PushConstantRange>(wider),
+                              std::span<const rachis::PushConstantRange>(extraStage)})
     {
-        INFO(pipeline.error().message);
+        CAPTURE(ranges.size(), ranges[0].size);
+        auto layout = device.createPipelineLayout({.bindingLayouts = bindingLayouts, .pushConstantRanges = ranges});
+        REQUIRE(layout.has_value());
+        auto pipeline = device.createRayTracingPipeline({
+            .layout = *layout,
+            .groups = groups,
+            .maxAttributeSize = 8,
+            .maxRecursionDepth = 1,
+        });
+        if (!pipeline)
+        {
+            INFO(pipeline.error().message);
+        }
+        REQUIRE(pipeline.has_value());
+        REQUIRE(device.destroyPipeline(*pipeline).has_value());
+        REQUIRE(device.destroyPipelineLayout(*layout).has_value());
     }
-    REQUIRE(pipeline.has_value());
 
-    REQUIRE(device.destroyPipeline(*pipeline).has_value());
-    REQUIRE(device.destroyPipelineLayout(*layout).has_value());
     REQUIRE(device.destroyBindingLayout(*bindingLayout).has_value());
     REQUIRE(device.destroyShaderModule(*shader).has_value());
 

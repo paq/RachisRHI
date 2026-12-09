@@ -304,7 +304,7 @@ TEST_CASE("Metal pipeline layouts charge the draw index and only the stages the 
     }
 }
 
-TEST_CASE("Metal shader modules check declared vertex inputs against the vertex function",
+TEST_CASE("Metal graphics pipelines match vertex layouts against the vertex function's active inputs",
           "[size:large][rhi][metal][pipeline][vertex-input][regression]")
 {
     auto created = rachis::createDevice(metalDesc());
@@ -324,21 +324,26 @@ TEST_CASE("Metal shader modules check declared vertex inputs against the vertex 
             .shaderInterface = rachis::test::shaderInterface({}, {}, locations),
         });
     };
+    // The declared locations need not equal the function's active attributes; pipelines match vertex layouts
+    // against the active attributes (0 and 1) instead.
     const std::array firstOnly{0U};
-    auto underDeclared = createVertex(firstOnly);
-    REQUIRE_FALSE(underDeclared);
-    CHECK(underDeclared.error().code == rachis::ErrorCode::invalidArgument);
     const std::array overDeclared{0U, 1U, 2U};
-    auto extra = createVertex(overDeclared);
-    REQUIRE_FALSE(extra);
-    CHECK(extra.error().code == rachis::ErrorCode::invalidArgument);
+    for (const auto locations : {std::span<const std::uint32_t>(firstOnly),
+                                 std::span<const std::uint32_t>(overDeclared),
+                                 std::span<const std::uint32_t>{}})
+    {
+        auto loose = createVertex(locations);
+        if (!loose)
+        {
+            UNSCOPED_INFO(loose.error().message);
+        }
+        REQUIRE(loose);
+        REQUIRE(device.destroyShaderModule(*loose).has_value());
+    }
     const std::array duplicated{0U, 1U, 1U};
     auto duplicate = createVertex(duplicated);
     REQUIRE_FALSE(duplicate);
     CHECK(duplicate.error().code == rachis::ErrorCode::invalidArgument);
-    auto undeclared = createVertex({});
-    REQUIRE_FALSE(undeclared);
-    CHECK(undeclared.error().code == rachis::ErrorCode::invalidArgument);
     auto pixelWithInputs = device.createShaderModule({
         .stage = rachis::ShaderStage::pixel,
         .bytecode = vertexPs,
@@ -394,6 +399,41 @@ TEST_CASE("Metal shader modules check declared vertex inputs against the vertex 
     }
     REQUIRE(full);
     REQUIRE(device.destroyPipeline(*full).has_value());
+
+    // An attribute the function has no input for is ignored.
+    const std::array extraAttributes{
+        rachis::VertexAttribute{rachis::VertexFormat::float32x2, 0, 0},
+        rachis::VertexAttribute{rachis::VertexFormat::float32x3, 8, 1},
+        rachis::VertexAttribute{rachis::VertexFormat::float32, 0, 5},
+    };
+    const std::array extraLayouts{rachis::VertexBufferLayout{.stride = 20, .attributes = extraAttributes}};
+    auto extra = device.createGraphicsPipeline({
+        .layout = *layout,
+        .vertexShader = *vertex,
+        .pixelShader = *pixel,
+        .vertexBuffers = extraLayouts,
+        .colorTargets = colorTargets,
+    });
+    if (!extra)
+    {
+        UNSCOPED_INFO(extra.error().message);
+    }
+    REQUIRE(extra);
+    REQUIRE(device.destroyPipeline(*extra).has_value());
+
+    // A module that declares fewer locations still needs every active attribute in the layout.
+    auto underDeclared = createVertex(firstOnly);
+    REQUIRE(underDeclared);
+    auto stillPartial = device.createGraphicsPipeline({
+        .layout = *layout,
+        .vertexShader = *underDeclared,
+        .pixelShader = *pixel,
+        .vertexBuffers = partialLayouts,
+        .colorTargets = colorTargets,
+    });
+    REQUIRE_FALSE(stillPartial);
+    CHECK(stillPartial.error().code == rachis::ErrorCode::validationError);
+    REQUIRE(device.destroyShaderModule(*underDeclared).has_value());
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
