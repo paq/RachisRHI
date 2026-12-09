@@ -6,6 +6,7 @@
 #include <d3d12.h>
 
 #include <algorithm>
+#include <bit>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -101,6 +102,8 @@ namespace rachis::d3d12
         return (state & ~queueStates) == 0;
     }
 
+    inline constexpr auto externallyUnknownTextureLayout = static_cast<TextureLayout>(0xFFU);
+
     class LegacyTextureStateTracker final
     {
     public:
@@ -166,12 +169,8 @@ namespace rachis::d3d12
 
         void markLayoutUnknown() noexcept
         {
-            layoutUnknown_ = true;
-        }
-
-        [[nodiscard]] bool layoutUnknown() const noexcept
-        {
-            return layoutUnknown_;
+            initialLayout_ = externallyUnknownTextureLayout;
+            std::ranges::fill(layouts_, externallyUnknownTextureLayout);
         }
 
         [[nodiscard]] TextureLayout layoutLocked(std::uint32_t subresource) const noexcept
@@ -202,7 +201,6 @@ namespace rachis::d3d12
         std::vector<D3D12_RESOURCE_STATES> states_;
         std::vector<TextureLayout> layouts_;
         TextureLayout initialLayout_ = TextureLayout::common;
-        bool layoutUnknown_ = false;
         bool tracksLegacyResourceStates_ = true;
     };
 
@@ -227,6 +225,15 @@ namespace rachis::d3d12
         void clear() noexcept
         {
             entries_.clear();
+        }
+
+        void erase(const LegacyTextureStateTracker* tracker) noexcept
+        {
+            const auto position = std::ranges::lower_bound(entries_, tracker, std::ranges::less{}, &Entry::tracker);
+            if (position != entries_.end() && position->tracker == tracker)
+            {
+                entries_.erase(position);
+            }
         }
 
         [[nodiscard]] std::optional<std::size_t> find(const LegacyTextureStateTracker* tracker) const noexcept
@@ -297,11 +304,30 @@ namespace rachis::d3d12
         std::vector<std::uint8_t> layoutSet;
         std::vector<std::uint8_t> layoutEntryRequired;
         std::vector<TextureLayout> layoutEntry;
+        std::vector<TextureLayout> layoutEntryAlternative;
         std::vector<TextureLayout> layoutCurrent;
 
         [[nodiscard]] std::optional<TextureLayout> layoutLeft(std::uint32_t subresource) const noexcept
         {
             return layoutSet[subresource] != 0 ? std::optional{layoutCurrent[subresource]} : std::nullopt;
+        }
+
+        [[nodiscard]] bool entryAccepts(std::uint32_t subresource, TextureLayout layout) const noexcept
+        {
+            return layout != TextureLayout::undefined &&
+                   (layoutEntry[subresource] == layout || layoutEntryAlternative[subresource] == layout);
+        }
+
+        [[nodiscard]] std::optional<TextureLayout> earlierRequirement(std::uint32_t subresource,
+                                                                      TextureLayout layout,
+                                                                      TextureLayout alternative) const noexcept
+        {
+            if (layoutSet[subresource] != 0 || layoutEntryRequired[subresource] == 0 ||
+                entryAccepts(subresource, layout) || entryAccepts(subresource, alternative))
+            {
+                return std::nullopt;
+            }
+            return layoutEntry[subresource];
         }
 
         void recordLayout(std::uint32_t subresource, TextureLayout before, TextureLayout after) noexcept
@@ -313,9 +339,37 @@ namespace rachis::d3d12
                 {
                     layoutEntryRequired[subresource] = 1;
                     layoutEntry[subresource] = before;
+                    layoutEntryAlternative[subresource] = TextureLayout::undefined;
                 }
             }
             layoutCurrent[subresource] = after;
+        }
+
+        void requireLayout(std::uint32_t subresource, TextureLayout layout, TextureLayout alternative) noexcept
+        {
+            if (layoutSet[subresource] != 0)
+            {
+                return;
+            }
+            if (layoutEntryRequired[subresource] == 0)
+            {
+                layoutEntryRequired[subresource] = 1;
+                layoutEntry[subresource] = layout;
+                layoutEntryAlternative[subresource] = alternative;
+                return;
+            }
+            const auto accepted = [&](TextureLayout candidate) {
+                return candidate != TextureLayout::undefined && (candidate == layout || candidate == alternative);
+            };
+            if (accepted(layoutEntry[subresource]) && accepted(layoutEntryAlternative[subresource]))
+            {
+                return;
+            }
+            if (!accepted(layoutEntry[subresource]))
+            {
+                layoutEntry[subresource] = layoutEntryAlternative[subresource];
+            }
+            layoutEntryAlternative[subresource] = TextureLayout::undefined;
         }
     };
 
@@ -342,6 +396,7 @@ namespace rachis::d3d12
                     .layoutSet = std::vector<std::uint8_t>(count, 0),
                     .layoutEntryRequired = std::vector<std::uint8_t>(count, 0),
                     .layoutEntry = std::vector<TextureLayout>(count, TextureLayout::undefined),
+                    .layoutEntryAlternative = std::vector<TextureLayout>(count, TextureLayout::undefined),
                     .layoutCurrent = std::vector<TextureLayout>(count, TextureLayout::undefined),
                 };
             });
@@ -375,42 +430,119 @@ namespace rachis::d3d12
 
         [[nodiscard]] std::optional<LegacyResourceState> findBufferState(const ID3D12Resource* resource) const noexcept
         {
-            const auto position =
-                std::ranges::lower_bound(bufferStates_, resource, std::ranges::less{}, &BufferStateEntry::resource);
-            if (position != bufferStates_.end() && position->resource == resource)
+            if (resource == nullptr || bufferStateTable_.empty())
             {
-                return position->state;
+                return std::nullopt;
             }
-            return std::nullopt;
+            const auto mask = bufferStateTable_.size() - 1U;
+            auto index = hashBufferResource(resource) & mask;
+            while (true)
+            {
+                const auto& slot = bufferStateTable_[index];
+                if (slot.resource == nullptr)
+                {
+                    return std::nullopt;
+                }
+                if (slot.resource == resource)
+                {
+                    return slot.state;
+                }
+                index = (index + 1U) & mask;
+            }
         }
 
         [[nodiscard]] std::size_t bufferStateCount() const noexcept
         {
-            return bufferStates_.size();
+            return bufferStateCount_;
         }
 
-        void reserveBufferStates(std::size_t count)
+        void reserveAdditionalBufferStates(std::size_t additional)
         {
-            bufferStates_.reserve(count);
+            if (additional == 0)
+            {
+                return;
+            }
+            const auto maxCount = (std::numeric_limits<std::size_t>::max)() / 2U;
+            if (additional > maxCount - bufferStateCount_)
+            {
+                throw std::bad_alloc();
+            }
+            const auto requiredCapacity = (bufferStateCount_ + additional) * 2U;
+            if (bufferStateTable_.size() >= requiredCapacity)
+            {
+                return;
+            }
+            const auto minimumCapacity = (std::max)(std::size_t{16}, bufferStateTable_.size() * 2U);
+            const auto newCapacity = std::bit_ceil((std::max)(requiredCapacity, minimumCapacity));
+            std::vector<BufferStateEntry> grown(newCapacity);
+            const auto mask = newCapacity - 1U;
+            for (const auto& entry : bufferStateTable_)
+            {
+                if (entry.resource == nullptr)
+                {
+                    continue;
+                }
+                auto index = hashBufferResource(entry.resource) & mask;
+                while (grown[index].resource != nullptr)
+                {
+                    index = (index + 1U) & mask;
+                }
+                grown[index] = entry;
+            }
+            bufferStateTable_ = std::move(grown);
         }
 
         void setBufferState(const ID3D12Resource* resource, LegacyResourceState state) noexcept
         {
-            const auto position =
-                std::ranges::lower_bound(bufferStates_, resource, std::ranges::less{}, &BufferStateEntry::resource);
-            if (position != bufferStates_.end() && position->resource == resource)
+            if (resource == nullptr || bufferStateTable_.empty())
             {
-                position->state = state;
                 return;
             }
-            bufferStates_.insert(position, BufferStateEntry{.resource = resource, .state = state});
+            const auto mask = bufferStateTable_.size() - 1U;
+            auto index = hashBufferResource(resource) & mask;
+            while (true)
+            {
+                auto& slot = bufferStateTable_[index];
+                if (slot.resource == nullptr)
+                {
+                    slot = BufferStateEntry{.resource = resource, .state = state};
+                    ++bufferStateCount_;
+                    return;
+                }
+                if (slot.resource == resource)
+                {
+                    slot.state = state;
+                    return;
+                }
+                index = (index + 1U) & mask;
+            }
+        }
+
+        void truncate(std::size_t size) noexcept
+        {
+            while (uses_.size() > size)
+            {
+                indices_.erase(uses_.back().tracker.get());
+                uses_.pop_back();
+            }
         }
 
         void clear() noexcept
         {
             uses_.clear();
             indices_.clear();
-            bufferStates_.clear();
+            if (bufferStateCount_ != 0)
+            {
+                if (bufferStateTable_.size() > 256U)
+                {
+                    bufferStateTable_.clear();
+                }
+                else
+                {
+                    std::ranges::fill(bufferStateTable_, BufferStateEntry{});
+                }
+                bufferStateCount_ = 0;
+            }
             hasLegacyResourceStates_ = false;
         }
 
@@ -421,10 +553,53 @@ namespace rachis::d3d12
             LegacyResourceState state = LegacyResourceState::common;
         };
 
+        [[nodiscard]] static std::size_t hashBufferResource(const ID3D12Resource* resource) noexcept
+        {
+            auto value = static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(resource));
+            value ^= value >> 33U;
+            value *= 0xff51afd7ed558ccdULL;
+            value ^= value >> 33U;
+            value *= 0xc4ceb9fe1a85ec53ULL;
+            value ^= value >> 33U;
+            return static_cast<std::size_t>(value);
+        }
+
         std::vector<LegacyTextureStateUse> uses_;
         LegacyTextureStateIndex indices_;
-        std::vector<BufferStateEntry> bufferStates_;
+        std::vector<BufferStateEntry> bufferStateTable_;
+        std::size_t bufferStateCount_ = 0;
         bool hasLegacyResourceStates_ = false;
+    };
+
+    class LegacyTextureStateInsertionGuard final
+    {
+    public:
+        explicit LegacyTextureStateInsertionGuard(LegacyTextureStateRecording* recording) noexcept
+            : recording_(recording), size_(recording != nullptr ? recording->uses().size() : 0)
+        {
+        }
+
+        ~LegacyTextureStateInsertionGuard()
+        {
+            if (recording_ != nullptr)
+            {
+                recording_->truncate(size_);
+            }
+        }
+
+        LegacyTextureStateInsertionGuard(const LegacyTextureStateInsertionGuard&) = delete;
+        LegacyTextureStateInsertionGuard& operator=(const LegacyTextureStateInsertionGuard&) = delete;
+        LegacyTextureStateInsertionGuard(LegacyTextureStateInsertionGuard&&) = delete;
+        LegacyTextureStateInsertionGuard& operator=(LegacyTextureStateInsertionGuard&&) = delete;
+
+        void commit() noexcept
+        {
+            recording_ = nullptr;
+        }
+
+    private:
+        LegacyTextureStateRecording* recording_ = nullptr;
+        std::size_t size_ = 0;
     };
 
     [[nodiscard]] constexpr std::string_view textureLayoutName(TextureLayout layout) noexcept
@@ -476,6 +651,33 @@ namespace rachis::d3d12
         };
     }
 
+    [[nodiscard]] inline std::string textureLayoutChoiceName(TextureLayout layout, TextureLayout alternative)
+    {
+        auto name = std::string(textureLayoutName(layout));
+        if (alternative != TextureLayout::undefined)
+        {
+            name += " or ";
+            name += textureLayoutName(alternative);
+        }
+        return name;
+    }
+
+    [[nodiscard]] inline Error textureLayoutRequirementMismatch(std::string_view operation,
+                                                                TextureLayout layout,
+                                                                TextureLayout alternative,
+                                                                TextureLayout current,
+                                                                std::uint32_t subresource,
+                                                                std::string_view where)
+    {
+        return Error{
+            ErrorCode::invalidState,
+            0,
+            std::string(operation) + " requires the " + textureLayoutChoiceName(layout, alternative) + " layout, but " +
+                std::string(where) + " subresource " + std::to_string(subresource) + " in " +
+                std::string(textureLayoutName(current)) + ".",
+        };
+    }
+
     [[nodiscard]] inline Status checkTextureLayoutEntries(
         std::span<const LegacyTextureStateRecording* const> recordings)
     {
@@ -503,12 +705,22 @@ namespace rachis::d3d12
                 const std::scoped_lock lock(use.tracker->mutex());
                 for (std::uint32_t subresource = 0; subresource < use.tracker->subresourceCount(); ++subresource)
                 {
-                    if (use.layoutEntryRequired[subresource] != 0 && !use.tracker->layoutUnknown())
+                    if (use.layoutEntryRequired[subresource] != 0)
                     {
                         const auto current = state.touched[subresource] != 0 ? state.layouts[subresource]
                                                                              : use.tracker->layoutLocked(subresource);
-                        if (current != use.layoutEntry[subresource])
+                        if (current != externallyUnknownTextureLayout && !use.entryAccepts(subresource, current))
                         {
+                            if (use.layoutEntryAlternative[subresource] != TextureLayout::undefined)
+                            {
+                                return std::unexpected(
+                                    textureLayoutRequirementMismatch("A copy in the command buffer",
+                                                                     use.layoutEntry[subresource],
+                                                                     use.layoutEntryAlternative[subresource],
+                                                                     current,
+                                                                     subresource,
+                                                                     "the work submitted before it leaves"));
+                            }
                             return std::unexpected(textureLayoutMismatch(use.layoutEntry[subresource],
                                                                          current,
                                                                          subresource,

@@ -114,10 +114,12 @@ namespace rachis::d3d12
 
         [[nodiscard]] HRESULT createNativeDevice(IDXGIAdapter1* adapter, REFIID riid, void** device) noexcept
         {
+#ifdef RACHIS_TESTING
             if (device != nullptr)
             {
                 test::nativeFullDeviceCreationCount().fetch_add(1, std::memory_order_relaxed);
             }
+#endif
             if (const auto observer = test::nativeDeviceCreationObserver().load(std::memory_order_acquire);
                 observer != nullptr)
             {
@@ -486,7 +488,7 @@ namespace rachis::d3d12
             {
                 properties.depthResolveModes = ResolveModeMask::minimum | ResolveModeMask::maximum;
             }
-            if (format == Format::d24UnormS8Uint && isDepthStencilAttachment &&
+            if (detail::formatHasStencil(format) && isDepthStencilAttachment &&
                 supportsInterface<ID3D12Device1>(device))
             {
                 properties.depthResolveModes = ResolveModeMask::minimum | ResolveModeMask::maximum;
@@ -622,6 +624,7 @@ namespace rachis::d3d12
             capabilities.indirectDrawBaseInstance = true;
             capabilities.multiDrawIndirect = true;
             capabilities.drawIndirectCount = true;
+            capabilities.shaderDrawIndex = true;
             capabilities.multiViewport = true;
             capabilities.occlusionQueries = true;
             capabilities.pipelineStatisticsQueries = true;
@@ -630,6 +633,7 @@ namespace rachis::d3d12
             capabilities.streamOutputStatisticsQueries = true;
             capabilities.conditionalExecution = true;
             capabilities.partiallyBoundBindingArrays = true;
+            capabilities.updateAfterBindBindingArrays = true;
             capabilities.persistentMapping = true;
             capabilities.mappedMemory = {
                 .hostCoherent = true,
@@ -743,6 +747,8 @@ namespace rachis::d3d12
                 capabilities.subgroup = {
                     .minSize = options1.WaveLaneCountMin,
                     .maxSize = options1.WaveLaneCountMax,
+                    .requiredSizeStages =
+                        capabilities.shaderModel >= ApiVersion{6, 6} ? ShaderStage::compute : ShaderStage::none,
                 };
             }
         }
@@ -864,13 +870,20 @@ namespace rachis::d3d12
         void detectInt64AtomicsAndMeshPipelineStatistics(ID3D12Device& device,
                                                          DeviceCapabilities& capabilities) noexcept
         {
+            const bool supportsShaderModel66 = capabilities.shaderModel >= ApiVersion{6, 6};
+            D3D12_FEATURE_DATA_D3D12_OPTIONS11 options11{};
+            const bool descriptorHeapAtomics =
+                SUCCEEDED(device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS11, &options11, sizeof(options11))) &&
+                options11.AtomicInt64OnDescriptorHeapResourceSupported != FALSE;
+            capabilities.shaderInt64AtomicStorageBuffer =
+                capabilities.shaderInt64 && supportsShaderModel66 && descriptorHeapAtomics;
+
             D3D12_FEATURE_DATA_D3D12_OPTIONS9 options9{};
             if (FAILED(device.CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS9, &options9, sizeof(options9))))
             {
                 return;
             }
 
-            const bool supportsShaderModel66 = capabilities.shaderModel >= ApiVersion{6, 6};
             capabilities.shaderInt64AtomicGroupShared = capabilities.shaderInt64 && supportsShaderModel66 &&
                                                         options9.AtomicInt64OnGroupSharedSupported != FALSE;
             capabilities.shaderInt64AtomicTypedResource = capabilities.shaderInt64 && supportsShaderModel66 &&
@@ -1044,13 +1057,6 @@ namespace rachis::d3d12
             }
         }
 
-        struct ActiveInfoQueueFilter final
-        {
-            ID3D12InfoQueue1* queue = nullptr;
-            std::uint64_t liveDevices = 0;
-            bool pushed = false;
-        };
-
         struct DebugLayerProcessState final
         {
             std::mutex mutex;
@@ -1060,7 +1066,6 @@ namespace rachis::d3d12
             std::uint64_t devicesWithoutDebugLayer = 0;
             std::uint64_t devicesWithoutGpuValidation = 0;
             std::uint64_t activeDredDevices = 0;
-            std::vector<ActiveInfoQueueFilter> activeInfoQueueFilters;
         };
 
         void applyDredPolicyWhileLocked(DebugLayerProcessState& state, DredEnablementPolicy policy) noexcept
@@ -1192,136 +1197,18 @@ namespace rachis::d3d12
             bool withDred_ = false;
         };
 
-        class InfoQueueFilterRegistration final
-        {
-        public:
-            InfoQueueFilterRegistration() noexcept = default;
-
-            ~InfoQueueFilterRegistration()
-            {
-                release();
-            }
-
-            InfoQueueFilterRegistration(const InfoQueueFilterRegistration&) = delete;
-            InfoQueueFilterRegistration& operator=(const InfoQueueFilterRegistration&) = delete;
-
-            InfoQueueFilterRegistration(InfoQueueFilterRegistration&& other) noexcept
-                : state_(std::exchange(other.state_, nullptr)), queue_(std::move(other.queue_))
-            {
-            }
-
-            InfoQueueFilterRegistration& operator=(InfoQueueFilterRegistration&& other) noexcept
-            {
-                if (this != &other)
-                {
-                    release();
-                    state_ = std::exchange(other.state_, nullptr);
-                    queue_ = std::move(other.queue_);
-                }
-                return *this;
-            }
-
-            [[nodiscard]] static Result<InfoQueueFilterRegistration> acquire(DebugLayerProcessState& state,
-                                                                             const ComPtr<ID3D12InfoQueue1>& queue)
-            {
-                const std::scoped_lock lock(state.mutex);
-                auto existing =
-                    std::ranges::find(state.activeInfoQueueFilters, queue.Get(), &ActiveInfoQueueFilter::queue);
-                if (existing != state.activeInfoQueueFilters.end())
-                {
-                    ++existing->liveDevices;
-                    return InfoQueueFilterRegistration(&state, queue);
-                }
-
-                std::array ignoredMessages{
-                    D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE,
-                    D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE,
-                };
-                D3D12_INFO_QUEUE_FILTER filter{};
-                filter.DenyList.NumIDs = static_cast<UINT>(ignoredMessages.size());
-                filter.DenyList.pIDList = ignoredMessages.data();
-                const UINT stackBefore = queue->GetStorageFilterStackSize();
-                const HRESULT pushResult = queue->PushCopyOfStorageFilter();
-                if (FAILED(pushResult))
-                {
-                    return std::unexpected(nativeError(
-                        ErrorCode::validationError, pushResult, "ID3D12InfoQueue1::PushCopyOfStorageFilter"));
-                }
-                const bool pushed = queue->GetStorageFilterStackSize() > stackBefore;
-                const HRESULT filterResult = queue->AddStorageFilterEntries(&filter);
-                if (FAILED(filterResult))
-                {
-                    if (pushed && queue->GetStorageFilterStackSize() > 0)
-                    {
-                        queue->PopStorageFilter();
-                    }
-                    return std::unexpected(nativeError(
-                        ErrorCode::validationError, filterResult, "ID3D12InfoQueue1::AddStorageFilterEntries"));
-                }
-                try
-                {
-                    state.activeInfoQueueFilters.push_back(ActiveInfoQueueFilter{
-                        .queue = queue.Get(),
-                        .liveDevices = 1,
-                        .pushed = pushed,
-                    });
-                }
-                catch (const std::bad_alloc&)
-                {
-                    if (pushed && queue->GetStorageFilterStackSize() > 0)
-                    {
-                        queue->PopStorageFilter();
-                    }
-                    return std::unexpected(Error{
-                        ErrorCode::outOfMemory,
-                        0,
-                        "Failed to register D3D12 info-queue storage filter state.",
-                    });
-                }
-                return InfoQueueFilterRegistration(&state, queue);
-            }
-
-        private:
-            InfoQueueFilterRegistration(DebugLayerProcessState* state, ComPtr<ID3D12InfoQueue1> queue) noexcept
-                : state_(state), queue_(std::move(queue))
-            {
-            }
-
-            void release() noexcept
-            {
-                if (state_ == nullptr || queue_ == nullptr)
-                {
-                    return;
-                }
-                const std::scoped_lock lock(state_->mutex);
-                const auto existing =
-                    std::ranges::find(state_->activeInfoQueueFilters, queue_.Get(), &ActiveInfoQueueFilter::queue);
-                if (existing != state_->activeInfoQueueFilters.end())
-                {
-                    if (--existing->liveDevices == 0)
-                    {
-                        const bool pushed = existing->pushed;
-                        state_->activeInfoQueueFilters.erase(existing);
-                        if (pushed && queue_->GetStorageFilterStackSize() > 0)
-                        {
-                            queue_->PopStorageFilter();
-                        }
-                    }
-                }
-                state_ = nullptr;
-                queue_.Reset();
-            }
-
-            DebugLayerProcessState* state_ = nullptr;
-            ComPtr<ID3D12InfoQueue1> queue_;
-        };
-
         class DxcoreAdapterClassifier final
         {
         public:
             DxcoreAdapterClassifier() noexcept
-                : module_(LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32))
             {
+#ifdef RACHIS_TESTING
+                if (test::forceDxcoreUnavailable().load(std::memory_order_relaxed))
+                {
+                    return;
+                }
+#endif
+                module_ = LoadLibraryExW(L"dxcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
                 if (module_ == nullptr)
                 {
                     return;
@@ -1538,12 +1425,6 @@ namespace rachis::d3d12
                 return std::unexpected(nativeError(ErrorCode::validationError, queryResult, "ID3D12InfoQueue1 query"));
             }
 
-            auto filterRegistration = InfoQueueFilterRegistration::acquire(debugLayerProcessState(), infoQueue_);
-            if (!filterRegistration)
-            {
-                return std::unexpected(std::move(filterRegistration.error()));
-            }
-
             const HRESULT registerResult = infoQueue_->RegisterMessageCallback(
                 &D3D12Device::messageCallback, D3D12_MESSAGE_CALLBACK_FLAG_NONE, this, &callbackCookie_);
             if (FAILED(registerResult))
@@ -1551,7 +1432,6 @@ namespace rachis::d3d12
                 return std::unexpected(nativeError(
                     ErrorCode::validationError, registerResult, "ID3D12InfoQueue1::RegisterMessageCallback"));
             }
-            infoQueueFilterRegistration_ = std::move(*filterRegistration);
             return {};
         }
 
@@ -1819,7 +1699,8 @@ namespace rachis::d3d12
                                                    capabilities_.limits.maxFramebufferLayers,
                                                    capabilities_.maxMultiviewViewCount,
                                                    capabilities_.rayTracing,
-                                                   capabilities_.rayTracingLimits);
+                                                   capabilities_.rayTracingLimits,
+                                                   capabilities_.subgroup);
             if (!pipelines)
             {
                 return pipelines;
@@ -2116,6 +1997,27 @@ namespace rachis::d3d12
             return resources_.copyBufferRegions(queues_, commandBuffer, source, destination, regions);
         }
 
+        [[nodiscard]] Status fillBuffer(detail::BackendCommandBuffer& commandBuffer,
+                                        BufferHandle buffer,
+                                        std::uint64_t offset,
+                                        std::uint64_t size,
+                                        std::uint32_t value) override
+        {
+            return resources_.fillBuffer(queues_, bindings_, commandBuffer, buffer, offset, size, value);
+        }
+
+        [[nodiscard]] Status clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
+                                                 TextureViewHandle view,
+                                                 const StorageTextureClearValue& value) override
+        {
+            auto native = views_.nativeTextureView(view);
+            if (!native)
+            {
+                return std::unexpected(std::move(native.error()));
+            }
+            return resources_.clearStorageTexture(queues_, bindings_, commandBuffer, *native, value);
+        }
+
         [[nodiscard]] Status bufferBarrier(detail::BackendCommandBuffer& commandBuffer,
                                            const BufferBarrier& barrier) override
         {
@@ -2201,6 +2103,39 @@ namespace rachis::d3d12
             const TopLevelAccelerationStructureInPlaceUpdateDesc& desc) override
         {
             return resources_.updateTopLevelAccelerationStructureInPlace(queues_, commandBuffer, desc);
+        }
+
+        [[nodiscard]] Result<AccelerationStructureInstanceLayout> queryAccelerationStructureInstanceLayout()
+            const override
+        {
+            return resources_.queryAccelerationStructureInstanceLayout();
+        }
+
+        [[nodiscard]] Result<std::uint64_t> queryAccelerationStructureReference(
+            AccelerationStructureHandle bottomLevel) const override
+        {
+            return resources_.queryAccelerationStructureReference(bottomLevel);
+        }
+
+        [[nodiscard]] Status buildTopLevelAccelerationStructureFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferBuildDesc& desc) override
+        {
+            return resources_.buildTopLevelAccelerationStructureFromBuffer(queues_, commandBuffer, desc);
+        }
+
+        [[nodiscard]] Status updateTopLevelAccelerationStructureFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferUpdateDesc& desc) override
+        {
+            return resources_.updateTopLevelAccelerationStructureFromBuffer(queues_, commandBuffer, desc);
+        }
+
+        [[nodiscard]] Status updateTopLevelAccelerationStructureInPlaceFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc) override
+        {
+            return resources_.updateTopLevelAccelerationStructureInPlaceFromBuffer(queues_, commandBuffer, desc);
         }
 
         [[nodiscard]] Status compactAccelerationStructure(detail::BackendCommandBuffer& commandBuffer,
@@ -3331,6 +3266,11 @@ namespace rachis::d3d12
                                              LPCSTR description,
                                              void* context) noexcept
         {
+            if (id == D3D12_MESSAGE_ID_CLEARRENDERTARGETVIEW_MISMATCHINGCLEARVALUE ||
+                id == D3D12_MESSAGE_ID_CLEARDEPTHSTENCILVIEW_MISMATCHINGCLEARVALUE)
+            {
+                return;
+            }
             auto& self = *static_cast<D3D12Device*>(context);
             const auto portableSeverity = diagnosticSeverity(severity);
             self.countDiagnostic(portableSeverity);
@@ -3366,7 +3306,6 @@ namespace rachis::d3d12
         }
 
         ProcessDeviceRegistration debugLayerRegistration_;
-        InfoQueueFilterRegistration infoQueueFilterRegistration_;
         ComPtr<ID3D12Device> device_;
         ComPtr<IDXGIAdapter3> budgetAdapter_;
         SwapchainManager swapchains_;
@@ -3460,24 +3399,41 @@ namespace rachis::d3d12
 
         std::vector<AdapterInfo> result;
         result.reserve(pending.size() + 1);
+#ifdef RACHIS_TESTING
+        std::uint64_t dxcoreHits = 0;
+        std::uint64_t fallbackProbes = 0;
+#endif
         for (const auto& entry : pending)
         {
             auto info = adapterInfo(entry.desc);
             if (entry.dxcoreType.has_value())
             {
                 info.type = *entry.dxcoreType;
+#ifdef RACHIS_TESTING
+                ++dxcoreHits;
+#endif
             }
             else if (const auto pciMatched = classifyByMatchingPciId(entry.desc.VendorId, entry.desc.DeviceId);
                      pciMatched.has_value())
             {
                 info.type = *pciMatched;
+#ifdef RACHIS_TESTING
+                ++dxcoreHits;
+#endif
             }
             else
             {
                 info.type = probeHardwareAdapterType(*entry.adapter);
+#ifdef RACHIS_TESTING
+                ++fallbackProbes;
+#endif
             }
             result.push_back(std::move(info));
         }
+#ifdef RACHIS_TESTING
+        test::lastAdapterEnumerationDxcoreHits().store(dxcoreHits, std::memory_order_relaxed);
+        test::lastAdapterEnumerationFallbackProbes().store(fallbackProbes, std::memory_order_relaxed);
+#endif
 
         auto warp = warpAdapter(*factory->Get());
         if (warp)

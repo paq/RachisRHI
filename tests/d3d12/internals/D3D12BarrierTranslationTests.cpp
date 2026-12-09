@@ -345,6 +345,26 @@ TEST_CASE("D3D12 enhanced barriers sync pre-rasterization stages with vertex sha
             (EnhancedBarrierSync::vertexShading | EnhancedBarrierSync::pixelShading));
 }
 
+TEST_CASE("D3D12 enhanced barriers sync compute-stage unordered access with unordered-access-view clears",
+          "[size:small][rhi][d3d12][barrier][clear]")
+{
+    using rachis::Access;
+    REQUIRE(translateEnhancedSync(PipelineStage::computeShader, Access::unorderedAccess) ==
+            (EnhancedBarrierSync::computeShading | EnhancedBarrierSync::clearUnorderedAccessView));
+    REQUIRE(translateEnhancedSync(PipelineStage::computeShader | PipelineStage::pixelShader,
+                                  Access::unorderedAccess | Access::shaderResource) ==
+            (EnhancedBarrierSync::computeShading | EnhancedBarrierSync::pixelShading |
+             EnhancedBarrierSync::clearUnorderedAccessView));
+    REQUIRE(translateEnhancedSync(PipelineStage::computeShader, Access::shaderResource) ==
+            EnhancedBarrierSync::computeShading);
+    REQUIRE(translateEnhancedSync(PipelineStage::computeShader, Access::none) == EnhancedBarrierSync::computeShading);
+    REQUIRE(translateEnhancedSync(PipelineStage::computeShader) == EnhancedBarrierSync::computeShading);
+    REQUIRE(translateEnhancedSync(PipelineStage::pixelShader, Access::unorderedAccess) ==
+            EnhancedBarrierSync::pixelShading);
+    REQUIRE(translateEnhancedSync(PipelineStage::copy, Access::copyDestination) == EnhancedBarrierSync::copy);
+    REQUIRE(translateEnhancedSync(PipelineStage::all, Access::unorderedAccess) == EnhancedBarrierSync::all);
+}
+
 TEST_CASE("D3D12 enhanced barriers map each texture layout to one native layout on every queue that accepts it",
           "[size:small][rhi][d3d12][barrier]")
 {
@@ -546,20 +566,29 @@ TEST_CASE("D3D12 enhanced barriers translate vertexInput according to index vs v
           EnhancedBarrierSync::vertexShading);
     CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer) == EnhancedBarrierSync::indexInput);
     CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::indexBuffer) ==
-          EnhancedBarrierSync::indexInput);
+          EnhancedBarrierSync::draw);
     CHECK(translateEnhancedSync(PipelineStage::vertexShader | PipelineStage::pixelShader, Access::vertexBuffer) ==
-          EnhancedBarrierSync::vertexShading);
+          EnhancedBarrierSync::draw);
     CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::indexBuffer | Access::vertexBuffer) ==
           (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
     CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader,
                                 Access::indexBuffer | Access::vertexBuffer) ==
           (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
     CHECK(translateEnhancedSync(PipelineStage::vertexInput | PipelineStage::vertexShader, Access::constantBuffer) ==
-          EnhancedBarrierSync::vertexShading);
+          EnhancedBarrierSync::draw);
     CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::none) ==
           (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
     CHECK(translateEnhancedSync(PipelineStage::vertexInput, Access::common) ==
           (EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading));
+    CHECK(translateEnhancedSync(PipelineStage::copy | PipelineStage::computeShader, Access::shaderResource) ==
+          EnhancedBarrierSync::all);
+    CHECK(enhancedSyncCompatibleWithAccess(
+        translateEnhancedSync(PipelineStage::copy | PipelineStage::computeShader, Access::shaderResource),
+        translateEnhancedAccess(Access::shaderResource)));
+    CHECK(translateEnhancedSync(PipelineStage::computeShader, Access::unorderedAccess) ==
+          (EnhancedBarrierSync::computeShading | EnhancedBarrierSync::clearUnorderedAccessView));
+    CHECK(enhancedSyncCompatibleWithAccess(translateEnhancedSync(PipelineStage::computeShader, Access::unorderedAccess),
+                                           translateEnhancedAccess(Access::unorderedAccess)));
     CHECK(translateEnhancedTextureAccess(TextureLayout::depthStencilWrite,
                                          Access::depthStencilRead | Access::depthStencilWrite) ==
           EnhancedBarrierAccess::depthStencilWrite);
@@ -670,7 +699,6 @@ TEST_CASE("D3D12 legacy buffer barrier planner uses tracked non-common intra-com
     REQUIRE(toIndirect.kind == LegacyBufferBarrierKind::transition);
     CHECK(toIndirect.stateAfter == (LegacyResourceState::indirectArgument | LegacyResourceState::copySource));
 
-    // Subsequent transition declaring only copySource uses the exact tracked INDIRECT_ARGUMENT | COPY_SOURCE state.
     const auto fromIndirectCopyRead = planLegacyBufferBarrier(
         MemoryType::deviceLocal, toIndirect.stateAfter, Access::copySource, Access::common, QueueType::graphics);
     REQUIRE(fromIndirectCopyRead.kind == LegacyBufferBarrierKind::transition);
@@ -678,7 +706,6 @@ TEST_CASE("D3D12 legacy buffer barrier planner uses tracked non-common intra-com
           (LegacyResourceState::indirectArgument | LegacyResourceState::copySource));
     CHECK(fromIndirectCopyRead.stateAfter == LegacyResourceState::common);
 
-    // Once transitioned back to COMMON, implicit promotion before the next explicit barrier works again.
     const auto afterImplicitPromotion = planLegacyBufferBarrier(MemoryType::deviceLocal,
                                                                 fromIndirectCopyRead.stateAfter,
                                                                 Access::copyDestination,
@@ -687,4 +714,72 @@ TEST_CASE("D3D12 legacy buffer barrier planner uses tracked non-common intra-com
     REQUIRE(afterImplicitPromotion.kind == LegacyBufferBarrierKind::transition);
     CHECK(afterImplicitPromotion.stateBefore == LegacyResourceState::copyDest);
     CHECK(afterImplicitPromotion.stateAfter == LegacyResourceState::copySource);
+}
+
+TEST_CASE("D3D12 enhanced alias activations order a clear of the old resource before a clear of the new one",
+          "[size:small][rhi][d3d12][barrier]")
+{
+    constexpr auto clearScope = EnhancedBarrierSync::computeShading | EnhancedBarrierSync::clearUnorderedAccessView;
+
+    SECTION("buffer aliases carry the clear scope through both barriers")
+    {
+        const BufferAliasActivation activation{
+            .before = BufferHandle{1},
+            .after = BufferHandle{2},
+            .stagesBefore = PipelineStage::computeShader,
+            .stagesAfter = PipelineStage::computeShader,
+            .accessBefore = Access::unorderedAccess,
+            .accessAfter = Access::unorderedAccess,
+        };
+        const auto plan = planEnhancedBufferAliasActivation(activation);
+        CHECK(plan.deactivation.syncBefore == clearScope);
+        CHECK(plan.deactivation.syncAfter == clearScope);
+        CHECK(plan.deactivation.accessBefore == EnhancedBarrierAccess::unorderedAccess);
+        CHECK(plan.deactivation.accessAfter == EnhancedBarrierAccess::noAccess);
+        CHECK(plan.activation.syncBefore == clearScope);
+        CHECK(plan.activation.syncAfter == clearScope);
+        CHECK(plan.activation.accessBefore == EnhancedBarrierAccess::noAccess);
+        CHECK(plan.activation.accessAfter == EnhancedBarrierAccess::unorderedAccess);
+    }
+
+    SECTION("texture aliases carry the clear scope through both barriers")
+    {
+        const TextureAliasActivation activation{
+            .before = TextureHandle{1},
+            .after = TextureHandle{2},
+            .stagesBefore = PipelineStage::computeShader,
+            .stagesAfter = PipelineStage::computeShader,
+            .accessBefore = Access::unorderedAccess,
+            .accessAfter = Access::unorderedAccess,
+            .layoutBefore = TextureLayout::unorderedAccess,
+            .layoutAfter = TextureLayout::unorderedAccess,
+        };
+        const auto plan = planEnhancedTextureAliasActivation(
+            activation, TextureUsage::storage | TextureUsage::copyDestination, QueueType::compute);
+        REQUIRE(plan.stepCount == 2);
+        CHECK(plan.steps[0].syncBefore == clearScope);
+        CHECK(plan.steps[0].syncAfter == clearScope);
+        CHECK(plan.steps[1].syncBefore == clearScope);
+        CHECK(plan.steps[1].syncAfter == clearScope);
+    }
+
+    SECTION("an attachment's metadata initialization waits for a clear of the old resource")
+    {
+        const TextureAliasActivation activation{
+            .before = TextureHandle{1},
+            .after = TextureHandle{2},
+            .stagesBefore = PipelineStage::computeShader,
+            .stagesAfter = PipelineStage::renderTarget,
+            .accessBefore = Access::unorderedAccess,
+            .accessAfter = Access::renderTarget,
+            .layoutBefore = TextureLayout::unorderedAccess,
+            .layoutAfter = TextureLayout::renderTarget,
+        };
+        const auto plan =
+            planEnhancedTextureAliasActivation(activation, TextureUsage::renderTarget, QueueType::graphics);
+        REQUIRE(plan.stepCount == 3);
+        CHECK(plan.steps[0].syncBefore == clearScope);
+        CHECK(plan.steps[1].syncBefore == clearScope);
+        CHECK(plan.steps[1].syncAfter == EnhancedBarrierSync::renderTarget);
+    }
 }

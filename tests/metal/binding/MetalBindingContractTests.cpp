@@ -566,7 +566,55 @@ TEST_CASE("Metal binding-set updates are copy-on-write and pipeline layouts rese
     auto overflowWithPush =
         device.createPipelineLayout({.bindingLayouts = std::array{*fullBuffersLayout}, .pushConstantRanges = push});
     REQUIRE_FALSE(overflowWithPush);
-    CHECK(overflowWithPush.error().code == rachis::ErrorCode::invalidArgument);
+    CHECK(overflowWithPush.error().code == rachis::ErrorCode::unsupported);
+
+    const std::array arrayEntry{rachis::BindingLayoutEntry{
+        .binding = 0,
+        .type = rachis::BindingType::readOnlyStorageBuffer,
+        .visibility = rachis::ShaderStage::compute,
+        .count = rachis::unboundedBindingCount,
+        .flags = rachis::BindingFlag::variableDescriptorCount | rachis::BindingFlag::partiallyBound,
+    }};
+    auto arrayLayout = device.createBindingLayout({.entries = arrayEntry});
+    REQUIRE(arrayLayout);
+    auto overflowAcrossSets =
+        device.createPipelineLayout({.bindingLayouts = std::array{*fullBuffersLayout, *arrayLayout}});
+    REQUIRE_FALSE(overflowAcrossSets);
+    CHECK(overflowAcrossSets.error().code == rachis::ErrorCode::unsupported);
+    fullBufferEntries.push_back(
+        rachis::BindingLayoutEntry{31, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 1});
+    auto oversizedLayout = device.createBindingLayout({.entries = fullBufferEntries});
+    REQUIRE_FALSE(oversizedLayout);
+    CHECK(oversizedLayout.error().code == rachis::ErrorCode::invalidArgument);
+
+    std::array buffersAndArray{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 31},
+        rachis::BindingLayoutEntry{
+            .binding = 31,
+            .type = rachis::BindingType::sampledTexture,
+            .visibility = rachis::ShaderStage::compute,
+            .count = rachis::unboundedBindingCount,
+            .flags = rachis::BindingFlag::variableDescriptorCount | rachis::BindingFlag::partiallyBound,
+        },
+    };
+    auto arrayPastBufferSlots = device.createBindingLayout({.entries = buffersAndArray});
+    REQUIRE_FALSE(arrayPastBufferSlots);
+    CHECK(arrayPastBufferSlots.error().code == rachis::ErrorCode::invalidArgument);
+    buffersAndArray[1].visibility = rachis::ShaderStage::pixel;
+    auto arrayInOtherStage = device.createBindingLayout({.entries = buffersAndArray});
+    REQUIRE(arrayInOtherStage);
+    buffersAndArray[0].count = 30;
+    buffersAndArray[1].visibility = rachis::ShaderStage::compute;
+    auto arrayInLastBufferSlot = device.createBindingLayout({.entries = buffersAndArray});
+    REQUIRE(arrayInLastBufferSlot);
+    for (const auto fitting : {*arrayInOtherStage, *arrayInLastBufferSlot})
+    {
+        auto fittingPipelineLayout = device.createPipelineLayout({.bindingLayouts = std::array{fitting}});
+        REQUIRE(fittingPipelineLayout);
+        REQUIRE(device.destroyPipelineLayout(*fittingPipelineLayout));
+        REQUIRE(device.destroyBindingLayout(fitting));
+    }
+    REQUIRE(device.destroyBindingLayout(*arrayLayout));
     REQUIRE(device.destroyBindingLayout(*fullBuffersLayout));
 
     auto pushBindings = device.createBindingLayout({
@@ -1951,9 +1999,9 @@ TEST_CASE("Metal variable descriptor arrays reach each published class limit and
     REQUIRE(capabilities->partiallyBoundBindingArrays);
     REQUIRE(capabilities->variableDescriptorCountBindingArrays);
     const auto& limits = capabilities->limits;
-    CHECK(limits.maxVariableBufferDescriptors == 31);
-    CHECK(limits.maxVariableResourceDescriptors == 128);
-    CHECK(limits.maxVariableSamplerDescriptors == 16);
+    CHECK(limits.maxVariableBufferDescriptors == 500000);
+    CHECK(limits.maxVariableResourceDescriptors == 500000);
+    CHECK(limits.maxVariableSamplerDescriptors == (rachis::metal::boundAppleGpuFamily() >= 9 ? 1024U : 996U));
 
     struct VariableArrayCase final
     {
@@ -1970,36 +2018,35 @@ TEST_CASE("Metal variable descriptor arrays reach each published class limit and
     };
     for (const auto& variableCase : cases)
     {
-        for (const std::uint32_t binding : {0U, 1U})
+        INFO("type=" << static_cast<int>(variableCase.type) << " limit=" << variableCase.limit);
+        const std::array entries{
+            rachis::BindingLayoutEntry{
+                .binding = 5,
+                .type = variableCase.type,
+                .visibility = rachis::ShaderStage::compute,
+                .count = rachis::unboundedBindingCount,
+                .flags = rachis::BindingFlag::variableDescriptorCount | rachis::BindingFlag::partiallyBound,
+            },
+        };
+        auto layout = device.createBindingLayout({.entries = entries});
+        REQUIRE(layout);
+        const std::array sizes{
+            rachis::BindingPoolSize{.type = variableCase.type, .descriptorCount = variableCase.limit}};
+        auto pool = device.createBindingPool({.maxBindingSets = 1, .sizes = sizes});
+        REQUIRE(pool);
+        auto atLimit =
+            device.createBindingSet({.layout = *layout, .variableDescriptorCount = variableCase.limit, .pool = *pool});
+        CHECK(atLimit.has_value());
+        if (atLimit)
         {
-            INFO("type=" << static_cast<int>(variableCase.type) << " limit=" << variableCase.limit
-                         << " binding=" << binding);
-            REQUIRE(variableCase.limit > binding);
-            const std::array entries{
-                rachis::BindingLayoutEntry{
-                    .binding = binding,
-                    .type = variableCase.type,
-                    .visibility = rachis::ShaderStage::compute,
-                    .count = rachis::unboundedBindingCount,
-                    .flags = rachis::BindingFlag::variableDescriptorCount | rachis::BindingFlag::partiallyBound,
-                },
-            };
-            auto layout = device.createBindingLayout({.entries = entries});
-            REQUIRE(layout);
-            const auto reachable = variableCase.limit - binding;
-            auto atLimit =
-                rachis::test::createBindingSet(device, {.layout = *layout, .variableDescriptorCount = reachable});
-            CHECK(atLimit.has_value());
-            if (atLimit)
-            {
-                CHECK(device.destroyBindingSet(*atLimit).has_value());
-            }
-            auto overLimit =
-                rachis::test::createBindingSet(device, {.layout = *layout, .variableDescriptorCount = reachable + 1});
-            REQUIRE_FALSE(overLimit);
-            CHECK(overLimit.error().code == rachis::ErrorCode::invalidArgument);
-            REQUIRE(device.destroyBindingLayout(*layout).has_value());
+            CHECK(device.destroyBindingSet(*atLimit).has_value());
         }
+        auto overLimit = rachis::test::createBindingSet(
+            device, {.layout = *layout, .variableDescriptorCount = variableCase.limit + 1});
+        REQUIRE_FALSE(overLimit);
+        CHECK(overLimit.error().code == rachis::ErrorCode::invalidArgument);
+        REQUIRE(device.destroyBindingPool(*pool).has_value());
+        REQUIRE(device.destroyBindingLayout(*layout).has_value());
     }
     CHECK(device.diagnosticCounts().errors == 0);
 }

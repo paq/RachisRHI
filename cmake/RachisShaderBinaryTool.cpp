@@ -49,18 +49,19 @@ namespace
 
     void printUsage(std::ostream& stream)
     {
-        stream << "Usage:\n"
-               << "  RachisShaderBinaryTool --help\n"
-               << "  RachisShaderBinaryTool embed-header --input <binary> --output <header> --symbol <identifier>\n"
-               << "  RachisShaderBinaryTool pack-pnms --json <reflection.json> --metallib <shader.metallib> --output "
-                  "<shader.pnms>\n"
-               << "  RachisShaderBinaryTool cook-metallib --slangc <slangc> --source <shader> --entry <entry> --output "
-                  "<shader.metallib> --json <reflection.json> --pnms <shader.pnms> [--stage <stage>] "
-                  "[--metal-source <shader.metal>] [--depfile <shader.d>] [--no-warnings-as-errors] "
-                  "[--define <NAME=VALUE> ...]\n"
-               << "  RachisShaderBinaryTool reflect-interface --name <identifier> --stage <stage> --entry <entry> "
-                  "--output <header> --reflection <backend>=<reflection.json> ... [--layout <backend>=<file> ...] "
-                  "[--spirv-reflection vulkan=<module.spv>] [--tag <tag>]\n";
+        stream
+            << "Usage:\n"
+            << "  RachisShaderBinaryTool --help\n"
+            << "  RachisShaderBinaryTool embed-header --input <binary> --output <header> --symbol <identifier>\n"
+            << "  RachisShaderBinaryTool pack-pnms --json <reflection.json> --metallib <shader.metallib> --output "
+               "<shader.pnms>\n"
+            << "  RachisShaderBinaryTool cook-metallib --slangc <slangc> --source <shader> --entry <entry> --output "
+               "<shader.metallib> --json <reflection.json> --pnms <shader.pnms> [--stage <stage>] "
+               "[--profile <sm_6_x>] [--metal-source <shader.metal>] [--depfile <shader.d>] "
+               "[--no-warnings-as-errors] [--define <NAME=VALUE> ...] [--include-dir <directory> ...]\n"
+            << "  RachisShaderBinaryTool reflect-interface --name <identifier> --stage <stage> --entry <entry> "
+               "--output <header> --reflection <backend>=<reflection.json> ... [--layout <backend>=<file> ...] "
+               "[--spirv-reflection vulkan=<module.spv>] [--bytecode <d3d12|vulkan|metal>=<file> ...] [--tag <tag>]\n";
     }
 
     [[nodiscard]] std::expected<std::vector<std::byte>, std::string> readBinaryFile(const std::string& rawPath)
@@ -599,9 +600,11 @@ namespace
         std::optional<std::string> jsonPath;
         std::optional<std::string> pnmsPath;
         std::optional<std::string> stage;
+        std::optional<std::string> profile;
         std::optional<std::string> metalSourcePath;
         std::optional<std::string> depfilePath;
         std::vector<std::string> defines{};
+        std::vector<std::string> includeDirectories{};
         bool noWarningsAsErrors = false;
     };
 
@@ -647,6 +650,10 @@ namespace
         {
             return assignOnce(arguments.stage, value);
         }
+        if (flag == "--profile")
+        {
+            return assignOnce(arguments.profile, value);
+        }
         if (flag == "--metal-source")
         {
             return assignOnce(arguments.metalSourcePath, value);
@@ -658,6 +665,11 @@ namespace
         if (flag == "--define")
         {
             arguments.defines.emplace_back(value);
+            return true;
+        }
+        if (flag == "--include-dir")
+        {
+            arguments.includeDirectories.emplace_back(value);
             return true;
         }
         return false;
@@ -697,11 +709,18 @@ namespace
         std::string jsonPath;
         std::string pnmsPath;
         std::optional<std::string> stage;
+        std::string profile;
         std::optional<std::string> metalSourcePath;
         std::optional<std::string> depfilePath;
         std::vector<std::string> defines{};
+        std::vector<std::string> includeDirectories{};
         bool noWarningsAsErrors = false;
     };
+
+    [[nodiscard]] bool isSupportedShaderProfile(std::string_view profile) noexcept
+    {
+        return profile.size() == 6 && profile.starts_with("sm_6_") && profile[5] >= '0' && profile[5] <= '6';
+    }
 
     [[nodiscard]] std::expected<CookMetallibOptions, std::string> parseCookMetallibOptions(
         std::span<const std::string_view> args)
@@ -717,6 +736,10 @@ namespace
         {
             return std::unexpected("--slangc, --source, --entry, --output, --json, and --pnms are required.");
         }
+        if (arguments->profile.has_value() && !isSupportedShaderProfile(*arguments->profile))
+        {
+            return std::unexpected("--profile must be sm_6_0, sm_6_1, sm_6_2, sm_6_3, sm_6_4, sm_6_5, or sm_6_6.");
+        }
         return CookMetallibOptions{
             .slangcPath = std::move(*arguments->slangcPath),
             .sourcePath = std::move(*arguments->sourcePath),
@@ -725,9 +748,11 @@ namespace
             .jsonPath = std::move(*arguments->jsonPath),
             .pnmsPath = std::move(*arguments->pnmsPath),
             .stage = std::move(arguments->stage),
+            .profile = arguments->profile.value_or("sm_6_0"),
             .metalSourcePath = std::move(arguments->metalSourcePath),
             .depfilePath = std::move(arguments->depfilePath),
             .defines = std::move(arguments->defines),
+            .includeDirectories = std::move(arguments->includeDirectories),
             .noWarningsAsErrors = arguments->noWarningsAsErrors,
         };
     }
@@ -798,6 +823,15 @@ namespace
         }
     }
 
+    void appendIncludeArgs(std::vector<std::string>& args, const CookMetallibOptions& options)
+    {
+        for (const auto& directory : options.includeDirectories)
+        {
+            args.push_back("-I");
+            args.push_back(directory);
+        }
+    }
+
     void appendEntryArgs(std::vector<std::string>& args, const CookMetallibOptions& options)
     {
         args.push_back("-entry");
@@ -818,7 +852,7 @@ namespace
             "spirv",
             "-no-codegen",
             "-profile",
-            "sm_6_0",
+            options.profile,
             "-matrix-layout-column-major",
             "-fvk-use-entrypoint-name",
             "-Wno-39029",
@@ -826,6 +860,7 @@ namespace
             "-Wno-40100",
         };
         appendDefineArgs(args, options.defines);
+        appendIncludeArgs(args, options);
         appendEntryArgs(args, options);
         args.insert(args.end(), {"-reflection-json", tempFiles.spirvProbeJson});
         return args;
@@ -841,7 +876,7 @@ namespace
             "-o",
             tempFiles.metalProbeSource,
             "-profile",
-            "sm_6_0",
+            options.profile,
             "-matrix-layout-column-major",
             "-fvk-use-entrypoint-name",
             "-fvk-b-shift",
@@ -861,6 +896,7 @@ namespace
             "-Wno-40100",
         };
         appendDefineArgs(args, options.defines);
+        appendIncludeArgs(args, options);
         appendEntryArgs(args, options);
         args.insert(args.end(), {"-reflection-json", tempFiles.metalProbeJson});
         return args;
@@ -978,7 +1014,7 @@ namespace
             "-target",
             std::string(target),
             "-profile",
-            "sm_6_0",
+            options.profile,
             "-matrix-layout-column-major",
             "-restrictive-capability-check",
             "-fvk-use-entrypoint-name",
@@ -1008,6 +1044,7 @@ namespace
             args.push_back("all");
         }
         appendDefineArgs(args, options.defines);
+        appendIncludeArgs(args, options);
         appendEntryArgs(args, options);
         return args;
     }
@@ -1060,6 +1097,16 @@ namespace
         return rebased->has_value();
     }
 
+    [[nodiscard]] std::expected<bool, std::string> probeUsesUnboundedArrays(const CookTempFiles& tempFiles)
+    {
+        const auto probeSource = readBinaryFile(tempFiles.metalProbeSource);
+        if (!probeSource.has_value())
+        {
+            return std::unexpected("slangc Metal reflection probe wrote no Metal source: " + probeSource.error());
+        }
+        return !rachis::shader_tool::collectMetalUnboundedArrayParameters(viewAsText(*probeSource)).empty();
+    }
+
     [[nodiscard]] std::vector<std::string> buildMetalCompilerArgs(const CookMetallibOptions& options,
                                                                   const std::string& metalSourcePath)
     {
@@ -1081,7 +1128,8 @@ namespace
 
     [[nodiscard]] int compileRebasedMetallib(const CookMetallibOptions& options,
                                              const rachis::shader_tool::MetalSpaceShifts& shifts,
-                                             const CookTempFiles& tempFiles)
+                                             const CookTempFiles& tempFiles,
+                                             std::vector<rachis::shader_tool::MetalArgumentBufferArray>& arrays)
     {
         auto metalSourceArgs = buildMetalCompileArgs(options, shifts, "metal");
         metalSourceArgs.insert(metalSourceArgs.end(),
@@ -1106,7 +1154,29 @@ namespace
             std::cerr << rebased.error() << '\n';
             return 1;
         }
-        const std::string source = rebased->value_or(std::string(viewAsText(*generated)));
+        const std::string rebasedSource = rebased->value_or(std::string(viewAsText(*generated)));
+        const auto spirvReflection = readBinaryFile(tempFiles.spirvProbeJson);
+        const auto metalReflection = readBinaryFile(tempFiles.rawReflectionJson);
+        if (!spirvReflection.has_value() || !metalReflection.has_value())
+        {
+            std::cerr << "The Metal argument-buffer plan could not read the reflection JSON.\n";
+            return 1;
+        }
+        auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(
+            rebasedSource, viewAsText(*spirvReflection), viewAsText(*metalReflection), options.entryPoint);
+        if (!planned.has_value())
+        {
+            std::cerr << planned.error() << '\n';
+            return 1;
+        }
+        auto rewritten = rachis::shader_tool::rewriteMetalArgumentBufferArrays(rebasedSource, *planned);
+        if (!rewritten.has_value())
+        {
+            std::cerr << rewritten.error() << '\n';
+            return 1;
+        }
+        arrays = std::move(*planned);
+        const std::string& source = *rewritten;
         const std::span<const std::byte> sourceBytes(reinterpret_cast<const std::byte*>(source.data()), source.size());
         if (const auto written = writeBinaryFile(tempFiles.rebasedMetalSource, sourceBytes); !written.has_value())
         {
@@ -1127,14 +1197,16 @@ namespace
     [[nodiscard]] std::expected<std::string, std::string> readAndEnrichRawReflection(
         const std::string& rawReflectionJsonPath,
         std::span<const rachis::shader_tool::MetalLogicalParameterBinding> bindings,
-        std::string_view entryPoint)
+        std::string_view entryPoint,
+        std::span<const rachis::shader_tool::MetalArgumentBufferArray> argumentBuffers)
     {
         const auto rawReflectionBytes = readBinaryFile(rawReflectionJsonPath);
         if (!rawReflectionBytes.has_value())
         {
             return std::unexpected(rawReflectionBytes.error());
         }
-        return rachis::shader_tool::enrichMetalReflectionJson(viewAsText(*rawReflectionBytes), bindings, entryPoint);
+        return rachis::shader_tool::enrichMetalReflectionJson(
+            viewAsText(*rawReflectionBytes), bindings, entryPoint, argumentBuffers);
     }
 
     [[nodiscard]] std::expected<void, std::string> writePnmsManifest(const CookMetallibOptions& options,
@@ -1178,9 +1250,16 @@ namespace
             std::cerr << readsVertexId.error() << '\n';
             return 1;
         }
-        if (*readsVertexId)
+        const auto usesUnboundedArrays = probeUsesUnboundedArrays(tempFiles);
+        if (!usesUnboundedArrays.has_value())
         {
-            if (const int rc = compileRebasedMetallib(options, cookPlan->shifts, tempFiles); rc != 0)
+            std::cerr << usesUnboundedArrays.error() << '\n';
+            return 1;
+        }
+        std::vector<rachis::shader_tool::MetalArgumentBufferArray> argumentBuffers;
+        if (*readsVertexId || *usesUnboundedArrays)
+        {
+            if (const int rc = compileRebasedMetallib(options, cookPlan->shifts, tempFiles, argumentBuffers); rc != 0)
             {
                 return rc;
             }
@@ -1201,8 +1280,16 @@ namespace
             }
         }
 
+        std::vector<rachis::shader_tool::MetalLogicalParameterBinding> bindings;
+        for (const auto& binding : cookPlan->bindings)
+        {
+            if (std::ranges::none_of(argumentBuffers, [&](const auto& array) { return array.name == binding.name; }))
+            {
+                bindings.push_back(binding);
+            }
+        }
         const auto enrichedJson =
-            readAndEnrichRawReflection(tempFiles.rawReflectionJson, cookPlan->bindings, options.entryPoint);
+            readAndEnrichRawReflection(tempFiles.rawReflectionJson, bindings, options.entryPoint, argumentBuffers);
         if (!enrichedJson.has_value())
         {
             std::cerr << enrichedJson.error() << '\n';
@@ -1228,9 +1315,9 @@ namespace
         if (args.size() == 1 && args[0] == "--help")
         {
             std::cout << "--slangc <slangc> --source <shader> --entry <entry> --output <shader.metallib> "
-                         "--json <reflection.json> --pnms <shader.pnms> [--stage <stage>] "
+                         "--json <reflection.json> --pnms <shader.pnms> [--stage <stage>] [--profile <sm_6_x>] "
                          "[--metal-source <shader.metal>] [--depfile <shader.d>] [--no-warnings-as-errors] "
-                         "[--define <NAME=VALUE> ...]\n";
+                         "[--define <NAME=VALUE> ...] [--include-dir <directory> ...]\n";
             return 0;
         }
 
@@ -1253,6 +1340,7 @@ namespace
         std::vector<std::pair<rachis::shader_tool::InterfaceBackend, std::string>> reflections;
         std::vector<std::pair<rachis::shader_tool::InterfaceBackend, std::string>> layouts;
         std::vector<std::pair<rachis::shader_tool::InterfaceBackend, std::string>> spirvReflections;
+        std::vector<std::pair<rachis::shader_tool::InterfaceBackend, std::string>> bytecodes;
     };
 
     [[nodiscard]] std::expected<ReflectInterfaceOptions, std::string> parseReflectInterfaceOptions(
@@ -1289,7 +1377,7 @@ namespace
                 const auto stage = rachis::shader_tool::parseInterfaceStage(value);
                 if (!stage.has_value())
                 {
-                    return std::unexpected("--stage must be vertex, pixel, or compute.");
+                    return std::unexpected("--stage must be vertex, pixel, compute, task, or mesh.");
                 }
                 options.stage = *stage;
                 hasStage = true;
@@ -1324,6 +1412,22 @@ namespace
                     }
                 }
                 options.reflections.emplace_back(*backend, std::string(value.substr(separator + 1)));
+            }
+            else if (flag == "--bytecode")
+            {
+                const auto separator = value.find('=');
+                const auto backend = separator == std::string_view::npos
+                                         ? std::nullopt
+                                         : rachis::shader_tool::parseInterfaceBackend(value.substr(0, separator));
+                if (!backend.has_value() || separator + 1 == value.size())
+                {
+                    return std::unexpected("--bytecode takes <d3d12|vulkan|metal>=<file>.");
+                }
+                if (std::ranges::any_of(options.bytecodes, [&](const auto& item) { return item.first == *backend; }))
+                {
+                    return std::unexpected("--bytecode names a backend twice.");
+                }
+                options.bytecodes.emplace_back(*backend, std::string(value.substr(separator + 1)));
             }
             else if (flag == "--spirv-reflection")
             {
@@ -1367,7 +1471,8 @@ namespace
         {
             std::cout << "--name <identifier> --stage <stage> --entry <entry> --output <header> "
                          "--reflection <backend>=<reflection.json> ... [--layout <backend>=<file> ...] "
-                         "[--spirv-reflection vulkan=<module.spv>] [--tag <tag>]\n";
+                         "[--spirv-reflection vulkan=<module.spv>] [--bytecode <d3d12|vulkan|metal>=<file> ...] "
+                         "[--tag <tag>]\n";
             return 0;
         }
         const auto options = parseReflectInterfaceOptions(args);
@@ -1413,11 +1518,23 @@ namespace
                                           : rachis::shader_tool::attachSlangDataLayouts(
                                                 *reflected,
                                                 viewAsText(*layoutBytes),
+                                                options->entryPoint,
                                                 backend == rachis::shader_tool::InterfaceBackend::metal);
                 if (!attached.has_value())
                 {
                     std::cerr << layoutPath.value_or(path) << ": " << attached.error() << '\n';
                     return 1;
+                }
+                if (backend == rachis::shader_tool::InterfaceBackend::vulkan)
+                {
+                    const auto drawIndex =
+                        rachis::shader_tool::spirvReadsDrawIndex(*layoutBytes, options->entryPoint, options->stage);
+                    if (!drawIndex.has_value())
+                    {
+                        std::cerr << *layoutPath << ": " << drawIndex.error() << '\n';
+                        return 1;
+                    }
+                    reflected->drawIndex = *drawIndex;
                 }
             }
             backends.push_back({.backend = backend, .reflected = std::move(*reflected)});
@@ -1438,6 +1555,57 @@ namespace
                 return 1;
             }
             backends.push_back({.backend = backend, .reflected = std::move(*reflected)});
+        }
+        for (const auto& [backend, path] : options->bytecodes)
+        {
+            auto* const target = [&]() -> rachis::shader_tool::BackendInterface* {
+                for (auto& item : backends)
+                {
+                    if (item.backend == backend)
+                    {
+                        return &item;
+                    }
+                }
+                return nullptr;
+            }();
+            if (target == nullptr)
+            {
+                std::cerr << "--bytecode names a backend that no --reflection or --spirv-reflection reflects.\n";
+                return 1;
+            }
+            const auto bytes = readBinaryFile(path);
+            if (!bytes.has_value())
+            {
+                std::cerr << bytes.error() << '\n';
+                return 1;
+            }
+            const auto drawIndex =
+                backend == rachis::shader_tool::InterfaceBackend::d3d12
+                    ? rachis::shader_tool::dxilReadsDrawIndex(*bytes)
+                : backend == rachis::shader_tool::InterfaceBackend::metal
+                    ? rachis::shader_tool::metalManifestReadsDrawIndex(*bytes, options->entryPoint, options->stage)
+                    : rachis::shader_tool::spirvReadsDrawIndex(*bytes, options->entryPoint, options->stage);
+            if (!drawIndex.has_value())
+            {
+                std::cerr << path << ": " << drawIndex.error() << '\n';
+                return 1;
+            }
+            if (*drawIndex && !rachis::shader_tool::interfaceStageReadsDrawIndex(options->stage))
+            {
+                std::cerr << path << ": "
+                          << rachis::shader_tool::drawIndexStageError(options->stage, options->entryPoint) << '\n';
+                return 1;
+            }
+            target->reflected.drawIndex = *drawIndex;
+            if (backend == rachis::shader_tool::InterfaceBackend::d3d12)
+            {
+                if (const auto placed = rachis::shader_tool::placeEntryParametersFromDxil(target->reflected, *bytes);
+                    !placed.has_value())
+                {
+                    std::cerr << path << ": " << placed.error() << '\n';
+                    return 1;
+                }
+            }
         }
         const auto header = rachis::shader_tool::generateShaderInterfaceHeader(
             options->name, options->stage, options->entryPoint, backends, options->tag);

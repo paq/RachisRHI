@@ -1,5 +1,6 @@
 #include "Internal/VulkanPipelines.h"
 
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanRuntime.h"
 #include "Internal/VulkanValidationHelpers.h"
@@ -426,6 +427,14 @@ namespace rachis::vulkan
                     });
                 }
             }
+            if (shader.drawIndex && !layout.drawIndex)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::validationError,
+                    0,
+                    "The shader reads the draw index, but the pipeline layout does not reserve it.",
+                });
+            }
             return validation_detail::validateShaderPushConstantCoverage(
                 shader.pushConstants, layout.pushConstantRanges, shader.stage);
         }
@@ -606,10 +615,15 @@ namespace rachis::vulkan
         bindings_ = bindings;
         formatCache_.reset();
         activeFormatCache_ = sharedFormatCache != nullptr ? sharedFormatCache : &formatCache_;
+        maxComputeWorkgroupSubgroups_ = 0;
+        maxFragmentCombinedOutputResources_ = std::numeric_limits<std::uint32_t>::max();
         if (physical != VK_NULL_HANDLE && instanceTable != nullptr)
         {
+            VkPhysicalDeviceVulkan13Properties v13{};
+            v13.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES;
             VkPhysicalDeviceIDProperties id{};
             id.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ID_PROPERTIES;
+            id.pNext = &v13;
 
             VkPhysicalDeviceProperties2 properties2{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PROPERTIES_2,
@@ -623,6 +637,11 @@ namespace rachis::vulkan
             std::memcpy(pipelineCacheUuid_.data(), properties2.properties.pipelineCacheUUID, VK_UUID_SIZE);
             std::memcpy(deviceUuid_.data(), id.deviceUUID, VK_UUID_SIZE);
             std::memcpy(driverUuid_.data(), id.driverUUID, VK_UUID_SIZE);
+            maxComputeWorkgroupSubgroups_ = v13.maxComputeWorkgroupSubgroups;
+            if (const auto combined = properties2.properties.limits.maxFragmentCombinedOutputResources; combined != 0)
+            {
+                maxFragmentCombinedOutputResources_ = combined;
+            }
         }
         if (device_ != VK_NULL_HANDLE && table_ != nullptr)
         {
@@ -1128,7 +1147,17 @@ namespace rachis::vulkan
             .hasCache = desc.cache.isValid(),
             .cacheKey = desc.cacheKey,
             .cachePolicy = desc.cachePolicy,
+            .requiredSubgroupSize = desc.requiredSubgroupSize,
         };
+        if (desc.requiredSubgroupSize != 0 && shaders_ != nullptr && desc.computeShader.isValid())
+        {
+            if (const auto shaderInterface = shaders_->shaderModuleInterface(desc.computeShader);
+                shaderInterface && shaderInterface->workgroupSize.has_value())
+            {
+                const auto& size = *shaderInterface->workgroupSize;
+                prepared.workgroupInvocations = size.x * size.y * size.z;
+            }
+        }
         if (desc.cache.isValid())
         {
             auto cacheRecord = findCacheRecord(desc.cache);
@@ -1368,17 +1397,58 @@ namespace rachis::vulkan
         return locked;
     }
 
+    Status VulkanPipelineManager::validateRequiredSubgroupSize(const PreparedComputeCompilation& prepared) const
+    {
+        const auto size = prepared.requiredSubgroupSize;
+        if (size == 0)
+        {
+            return {};
+        }
+        if (!hasAny(capabilities_.subgroup.requiredSizeStages, ShaderStage::compute) ||
+            size < capabilities_.subgroup.minSize || size > capabilities_.subgroup.maxSize)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "This Vulkan device cannot run compute pipelines with the required subgroup size.",
+            });
+        }
+        if (maxComputeWorkgroupSubgroups_ != 0 &&
+            prepared.workgroupInvocations > static_cast<std::uint64_t>(maxComputeWorkgroupSubgroups_) * size)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "The compute shader's workgroup needs more subgroups of the required size than this Vulkan device "
+                "allows in one workgroup.",
+            });
+        }
+        return {};
+    }
+
     Result<VkPipeline> VulkanPipelineManager::createNativeComputePipeline(
         const VulkanShaderManager::NativeShaderModule& shader,
         VkPipelineLayout pipelineLayout,
-        VkPipelineCache nativeCache) const
+        VkPipelineCache nativeCache,
+        std::uint32_t requiredSubgroupSize) const
     {
         const auto specialization = makeSpecialization(shader.specializationConstants);
+        const VkPipelineShaderStageRequiredSubgroupSizeCreateInfo requiredSize{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_REQUIRED_SUBGROUP_SIZE_CREATE_INFO,
+            .pNext = {},
+            .requiredSubgroupSize = requiredSubgroupSize,
+        };
+        auto stage = makeShaderStageCreateInfo(VK_SHADER_STAGE_COMPUTE_BIT, shader, specialization);
+        if (requiredSubgroupSize != 0)
+        {
+            stage.pNext = &requiredSize;
+            stage.flags |= VK_PIPELINE_SHADER_STAGE_CREATE_REQUIRE_FULL_SUBGROUPS_BIT;
+        }
         const auto createInfo = VkComputePipelineCreateInfo{
             .sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO,
             .pNext = {},
             .flags = {},
-            .stage = makeShaderStageCreateInfo(VK_SHADER_STAGE_COMPUTE_BIT, shader, specialization),
+            .stage = stage,
             .layout = pipelineLayout,
             .basePipelineHandle = {},
             .basePipelineIndex = {},
@@ -1512,6 +1582,10 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(valid.error()));
         }
+        if (auto valid = validateRequiredSubgroupSize(prepared); !valid)
+        {
+            return std::unexpected(std::move(valid.error()));
+        }
 
         IsolatedShaderModules isolated(device_, table_);
         const bool isolates = isolatesShaderModules(layout);
@@ -1529,8 +1603,10 @@ namespace rachis::vulkan
             return std::unexpected(std::move(lockedCache.error()));
         }
 
-        auto pipeline =
-            createNativeComputePipeline(shader, layout.pipelineLayout, isolates ? VK_NULL_HANDLE : lockedCache->native);
+        auto pipeline = createNativeComputePipeline(shader,
+                                                    layout.pipelineLayout,
+                                                    isolates ? VK_NULL_HANDLE : lockedCache->native,
+                                                    prepared.requiredSubgroupSize);
         if (!pipeline)
         {
             return std::unexpected(std::move(pipeline.error()));
@@ -1627,6 +1703,38 @@ namespace rachis::vulkan
 
     } // namespace
 
+    namespace
+    {
+
+        [[nodiscard]] std::uint64_t fragmentStorageOutputs(const VulkanShaderManager::NativeShaderModule& pixel,
+                                                           const std::optional<VulkanNativePipelineLayout>& layout)
+        {
+            std::uint64_t outputs = 0;
+            for (const auto& binding : pixel.bindings)
+            {
+                if (binding.type != ShaderResourceType::storageBuffer &&
+                    binding.type != ShaderResourceType::storageTexture)
+                {
+                    continue;
+                }
+                if (binding.count != unboundedBindingCount)
+                {
+                    outputs += binding.count;
+                }
+                else if (layout.has_value() && binding.set < layout->sets.size())
+                {
+                    outputs += layout->sets[binding.set].variableDescriptorCapacity;
+                }
+                else
+                {
+                    outputs += 1;
+                }
+            }
+            return outputs;
+        }
+
+    } // namespace
+
     Status VulkanPipelineManager::resolveGraphicsShaders(const GraphicsPipelineDesc& desc,
                                                          PreparedGraphicsCompilation& prepared) const
     {
@@ -1718,11 +1826,31 @@ namespace rachis::vulkan
                     "A graphics pipeline references an invalid or stale layout or shader module.",
                 });
             }
+            if (desc.pixelShader.isValid() && desc.colorTargets.size() > layout->fragmentOutputCapacity)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "The color attachments of this graphics pipeline and the fragment-stage descriptors of its "
+                    "layout exceed the device's per-stage resource limit.",
+                });
+            }
             prepared.layout = std::move(*layout);
         }
         if (auto resolved = resolveGraphicsShaders(desc, prepared); !resolved)
         {
             return std::unexpected(std::move(resolved.error()));
+        }
+        if (prepared.pixelShader.has_value() &&
+            fragmentStorageOutputs(*prepared.pixelShader, prepared.layout) + desc.colorTargets.size() >
+                maxFragmentCombinedOutputResources_)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "The color attachments of this graphics pipeline and the storage buffers and storage textures of its "
+                "pixel shader exceed the device's maxFragmentCombinedOutputResources limit.",
+            });
         }
         if (auto copied = copyVariableSizeState(desc, prepared.desc); !copied)
         {
@@ -2531,7 +2659,7 @@ namespace rachis::vulkan
     {
         if (depthStencil.format != Format::unknown)
         {
-            if (depthStencil.format != Format::d32Float && depthStencil.format != Format::d24UnormS8Uint)
+            if (!detail::formatHasDepth(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -2560,12 +2688,12 @@ namespace rachis::vulkan
                 "testing.",
             });
         }
-        if (depthStencil.stencilTestEnabled && depthStencil.format != Format::d24UnormS8Uint)
+        if (depthStencil.stencilTestEnabled && !detail::formatHasStencil(depthStencil.format))
         {
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
-                "Stencil testing requires the portable d24UnormS8Uint depth-stencil format.",
+                "Stencil testing requires a depth-stencil format with a stencil plane.",
             });
         }
         return {};
@@ -2798,7 +2926,7 @@ namespace rachis::vulkan
         {
             const auto depthFormat =
                 depthStencilFormat == Format::unknown ? VK_FORMAT_UNDEFINED : vulkanFormat(depthStencilFormat);
-            const auto stencilFormat = depthStencilFormat == Format::d24UnormS8Uint ? depthFormat : VK_FORMAT_UNDEFINED;
+            const auto stencilFormat = detail::formatHasStencil(depthStencilFormat) ? depthFormat : VK_FORMAT_UNDEFINED;
             return VkPipelineRenderingCreateInfo{
                 .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                 .pNext = {},
@@ -2946,7 +3074,8 @@ namespace rachis::vulkan
     Result<PipelineHandle> VulkanPipelineManager::publishGraphicsPipeline(
         const PreparedGraphicsCompilation& prepared,
         const std::shared_ptr<PipelineKeepAlive>& keepAlive,
-        std::vector<std::uint32_t> vertexStrides)
+        std::vector<std::uint32_t> vertexStrides,
+        bool readsDrawIndex)
     {
         const auto& desc = prepared.desc;
         const auto& layout = *prepared.layout;
@@ -2972,6 +3101,7 @@ namespace rachis::vulkan
                 .usesBlendConstants = anyTargetUsesBlendConstants(desc.colorTargets),
                 .dynamicDepthBias = desc.dynamicDepthBiasEnabled,
                 .depthBoundsTest = desc.depthStencil.depthBoundsTestEnabled,
+                .readsDrawIndex = readsDrawIndex,
                 .sampleCount = desc.sampleCount,
                 .viewMask = desc.viewMask,
                 .depthStencilFormat = desc.depthStencil.format,
@@ -3040,6 +3170,15 @@ namespace rachis::vulkan
         if (!shaders)
         {
             return std::unexpected(std::move(shaders.error()));
+        }
+        if (shaders->task.has_value() && shaders->mesh.has_value() && shaders->mesh->drawIndex)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "On Vulkan, only the task shader of a task and mesh pipeline can read the draw index. Pass it to the "
+                "mesh shader in the task payload.",
+            });
         }
         const auto* lastPreRasterizationStage = shaders->geometry.has_value() ? &*shaders->geometry
                                                 : shaders->domain.has_value() ? &*shaders->domain
@@ -3116,7 +3255,12 @@ namespace rachis::vulkan
 
         const auto keepAlive = adoptGraphicsPipeline(*pipeline, layout.owner, *shaders);
         labelPipeline(*pipeline, desc.label);
-        return publishGraphicsPipeline(prepared, keepAlive, std::move(vertexLayout->strides));
+        const bool readsDrawIndex =
+            std::ranges::any_of(std::array{&shaders->vertex, &shaders->task, &shaders->mesh},
+                                [](const std::optional<VulkanShaderManager::NativeShaderModule>* stage) {
+                                    return stage->has_value() && (*stage)->drawIndex;
+                                });
+        return publishGraphicsPipeline(prepared, keepAlive, std::move(vertexLayout->strides), readsDrawIndex);
     }
 
     Result<PipelineHandle> VulkanPipelineManager::createGraphicsPipeline(const GraphicsPipelineDesc& desc)

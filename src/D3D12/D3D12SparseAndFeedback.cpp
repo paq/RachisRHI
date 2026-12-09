@@ -708,7 +708,6 @@ namespace rachis::d3d12
                     },
                 .tileCount = mapping.tileCount,
                 .heapTileOffset = mapping.heapTileOffset,
-                .requiresGraphicsQueue = false,
             };
         }
 
@@ -1381,8 +1380,6 @@ namespace rachis::d3d12
                     },
                 .tileCount = static_cast<std::uint32_t>(totalTiles),
                 .heapTileOffset = mapping.heapTileOffset,
-                .requiresGraphicsQueue =
-                    hasAny(texture.desc.usage, TextureUsage::renderTarget | TextureUsage::depthStencil),
             };
         }
 
@@ -1490,8 +1487,6 @@ namespace rachis::d3d12
                     },
                 .tileCount = texture.sparseProperties.mipTailTileCount,
                 .heapTileOffset = mapping.heapTileOffset,
-                .requiresGraphicsQueue =
-                    hasAny(texture.desc.usage, TextureUsage::renderTarget | TextureUsage::depthStencil),
             };
         }
 

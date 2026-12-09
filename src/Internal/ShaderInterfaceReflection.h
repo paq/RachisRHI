@@ -7,6 +7,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <expected>
 #include <optional>
 #include <span>
@@ -30,10 +31,15 @@ namespace rachis::shader_tool
         vertex,
         pixel,
         compute,
+        task,
+        mesh,
     };
 
     inline constexpr std::uint32_t d3d12PushConstantRegister = 0;
     inline constexpr std::uint32_t d3d12PushConstantSpace = 4;
+    inline constexpr std::uint32_t drawIndexRegister = 0;
+    inline constexpr std::uint32_t drawIndexSpace = 5;
+    inline constexpr std::uint32_t bindingSetLimit = 4;
     inline constexpr std::uint32_t unboundedResourceCount = 0xFFFFFFFFU;
 
     struct ReflectedBinding final
@@ -43,6 +49,7 @@ namespace rachis::shader_tool
         std::uint32_t binding = 0;
         std::string_view type;
         std::uint32_t count = 1;
+        bool entryParameter = false;
 
         [[nodiscard]] bool operator==(const ReflectedBinding&) const = default;
     };
@@ -55,6 +62,7 @@ namespace rachis::shader_tool
         std::optional<std::array<std::uint32_t, 3>> workgroupSize;
         std::vector<DataResource> dataResources;
         std::vector<DataBlock> blocks;
+        bool drawIndex = false;
     };
 
     struct BackendInterface final
@@ -94,7 +102,49 @@ namespace rachis::shader_tool
         {
             return InterfaceStage::compute;
         }
+        if (name == "task")
+        {
+            return InterfaceStage::task;
+        }
+        if (name == "mesh")
+        {
+            return InterfaceStage::mesh;
+        }
         return std::nullopt;
+    }
+
+    [[nodiscard]] constexpr bool interfaceStageHasWorkgroup(InterfaceStage stage) noexcept
+    {
+        return stage == InterfaceStage::compute || stage == InterfaceStage::task || stage == InterfaceStage::mesh;
+    }
+
+    [[nodiscard]] constexpr bool interfaceStageReadsDrawIndex(InterfaceStage stage) noexcept
+    {
+        return stage == InterfaceStage::vertex || stage == InterfaceStage::task || stage == InterfaceStage::mesh;
+    }
+
+    [[nodiscard]] constexpr std::string_view interfaceStageName(InterfaceStage stage) noexcept
+    {
+        switch (stage)
+        {
+        case InterfaceStage::vertex:
+            return "vertex";
+        case InterfaceStage::pixel:
+            return "pixel";
+        case InterfaceStage::compute:
+            return "compute";
+        case InterfaceStage::task:
+            return "task";
+        case InterfaceStage::mesh:
+            return "mesh";
+        }
+        return "compute";
+    }
+
+    [[nodiscard]] inline std::string drawIndexStageError(InterfaceStage stage, std::string_view entryPoint)
+    {
+        return "The " + std::string(interfaceStageName(stage)) + " entry point '" + std::string(entryPoint) +
+               "' reads the draw index, which only vertex, task, and mesh shaders can read.";
     }
 
     [[nodiscard]] constexpr std::string_view interfaceBackendName(InterfaceBackend backend) noexcept
@@ -150,38 +200,121 @@ namespace rachis::shader_tool
             {
                 return nullptr;
             }
-            const auto& list = *entries->asArray();
-            for (const auto& entry : list)
+            for (const auto& entry : *entries->asArray())
             {
                 if (jsonString(entry.find("name")) == entryPoint)
                 {
                     return &entry;
                 }
             }
-            return list.size() == 1 ? &list.front() : nullptr;
+            return nullptr;
         }
 
-        [[nodiscard]] inline std::optional<std::vector<std::string>> usedParameterNames(const JsonValue& entry)
+        [[nodiscard]] inline bool isUsedRecord(const JsonValue& record)
+        {
+            const auto* used = record.find("used");
+            if (used == nullptr)
+            {
+                return false;
+            }
+            if (const auto* flag = used->asBool(); flag != nullptr)
+            {
+                return *flag;
+            }
+            const auto value = used->asUint32();
+            return value.has_value() && *value != 0;
+        }
+
+        struct ParameterUsage final
+        {
+            std::vector<std::string> listed;
+            std::vector<std::string> used;
+        };
+
+        [[nodiscard]] inline std::optional<ParameterUsage> parameterUsage(const JsonValue& entry)
         {
             const auto* bindings = entry.find("bindings");
             if (bindings == nullptr || bindings->asArray() == nullptr)
             {
                 return std::nullopt;
             }
-            std::vector<std::string> used;
+            ParameterUsage usage;
             for (const auto& item : *bindings->asArray())
             {
+                const auto name = jsonString(item.find("name"));
+                usage.listed.emplace_back(name);
                 const auto records = bindingRecords(item);
-                const bool isUsed = std::ranges::any_of(records, [](const JsonValue* record) {
-                    const auto flag = jsonUint32(*record, "used");
-                    return flag.has_value() && *flag != 0;
-                });
-                if (isUsed)
+                if (std::ranges::any_of(records, [](const JsonValue* record) { return isUsedRecord(*record); }))
                 {
-                    used.emplace_back(jsonString(item.find("name")));
+                    usage.used.emplace_back(name);
                 }
             }
-            return used;
+            return usage;
+        }
+
+        struct InterfaceParameter final
+        {
+            const JsonValue* node = nullptr;
+            bool entryParameter = false;
+        };
+
+        inline void appendParameters(const JsonValue* list,
+                                     bool entryParameter,
+                                     std::vector<InterfaceParameter>& parameters)
+        {
+            if (list == nullptr || list->asArray() == nullptr)
+            {
+                return;
+            }
+            for (const auto& parameter : *list->asArray())
+            {
+                parameters.push_back(InterfaceParameter{.node = &parameter, .entryParameter = entryParameter});
+            }
+        }
+
+        [[nodiscard]] inline std::vector<InterfaceParameter> interfaceParameters(const JsonValue& root,
+                                                                                 const JsonValue* entry)
+        {
+            std::vector<InterfaceParameter> parameters;
+            appendParameters(root.find("parameters"), false, parameters);
+            if (entry == nullptr)
+            {
+                return parameters;
+            }
+            appendParameters(entry->find("parameters"), true, parameters);
+            const auto entryCount = parameters.size();
+            const auto* scope = entry->find("scope");
+            const auto* scopeList = scope != nullptr ? scope->find("parameters") : nullptr;
+            if (scopeList == nullptr || scopeList->asArray() == nullptr)
+            {
+                return parameters;
+            }
+            for (const auto& parameter : *scopeList->asArray())
+            {
+                const auto name = jsonString(parameter.find("name"));
+                const auto listed =
+                    !name.empty() && std::ranges::any_of(std::span(parameters).subspan(0, entryCount),
+                                                         [&](const InterfaceParameter& existing) {
+                                                             return existing.entryParameter &&
+                                                                    jsonString(existing.node->find("name")) == name;
+                                                         });
+                if (!listed)
+                {
+                    parameters.push_back(InterfaceParameter{.node = &parameter, .entryParameter = true});
+                }
+            }
+            return parameters;
+        }
+
+        [[nodiscard]] inline bool isParameterUsed(const std::optional<ParameterUsage>& usage,
+                                                  const std::string& name,
+                                                  bool entryParameter)
+        {
+            if (!usage.has_value() || std::ranges::find(usage->used, name) != usage->used.end())
+            {
+                return true;
+            }
+            return entryParameter && std::ranges::find(usage->listed, name) == usage->listed.end();
         }
 
         [[nodiscard]] inline bool isPushConstantParameter(const JsonValue& parameter, InterfaceBackend backend)
@@ -253,6 +386,26 @@ namespace rachis::shader_tool
                 }
             }
             return std::nullopt;
+        }
+
+        [[nodiscard]] inline std::expected<bool, std::string> classifyDrawIndexSpace(
+            const JsonValue& parameter, InterfaceBackend backend, const std::optional<RegisterSlot>& slot)
+        {
+            if (!slot.has_value() || slot->set != drawIndexSpace)
+            {
+                return false;
+            }
+            const auto* type = parameter.find("type");
+            if (backend != InterfaceBackend::vulkan && slot->binding == drawIndexRegister && type != nullptr &&
+                isDrawIndexPayload(*type))
+            {
+                return true;
+            }
+            return std::unexpected(
+                "The resource '" + std::string(jsonString(parameter.find("name"))) +
+                "' uses register space 5, which is reserved for the draw index. Only the constant buffer of "
+                "Rachis/DrawIndex.hlsli, one uint at register(b0, space5), may use it, and only on Direct3D 12 and "
+                "Metal.");
         }
 
         [[nodiscard]] inline bool isTextureShape(std::string_view shape) noexcept
@@ -417,8 +570,28 @@ namespace rachis::shader_tool
             return {};
         }
 
+        [[nodiscard]] inline std::expected<void, std::string> validateBindingSets(
+            const std::vector<ReflectedBinding>& bindings)
+        {
+            for (const auto& binding : bindings)
+            {
+                if (binding.set >= bindingSetLimit)
+                {
+                    return std::unexpected("The resource '" + binding.name + "' is in binding set " +
+                                           std::to_string(binding.set) +
+                                           ". RachisRHI binding sets are 0 to 3; register space 4 is reserved for "
+                                           "push constants and space 5 for the draw index.");
+                }
+            }
+            return {};
+        }
+
         [[nodiscard]] inline std::expected<void, std::string> sortBindings(std::vector<ReflectedBinding>& bindings)
         {
+            if (auto sets = validateBindingSets(bindings); !sets)
+            {
+                return sets;
+            }
             std::ranges::sort(bindings, [](const ReflectedBinding& left, const ReflectedBinding& right) {
                 return std::pair{left.set, left.binding} < std::pair{right.set, right.binding};
             });
@@ -428,9 +601,14 @@ namespace rachis::shader_tool
                 const auto& current = bindings[index];
                 if (previous.set == current.set && previous.binding == current.binding)
                 {
-                    return std::unexpected("The resources '" + previous.name + "' and '" + current.name +
-                                           "' share set " + std::to_string(current.set) + " binding " +
-                                           std::to_string(current.binding) + ".");
+                    return std::unexpected(
+                        "The resources '" + previous.name + "' and '" + current.name + "' share set " +
+                        std::to_string(current.set) + " binding " + std::to_string(current.binding) + "." +
+                        (previous.entryParameter || current.entryParameter
+                             ? " Slang reflects the bindings of entry-point parameters from the start of the entry "
+                               "point's own parameters, so keep global resources out of that set or declare the "
+                               "resource at global scope."
+                             : ""));
                 }
             }
             return {};
@@ -451,68 +629,78 @@ namespace rachis::shader_tool
         {
             return std::unexpected("The Slang reflection JSON has no entry point '" + std::string(entryPoint) + "'.");
         }
-        const auto used = detail::usedParameterNames(*entry);
+        const auto usage = detail::parameterUsage(*entry);
 
         ReflectedInterface reflected;
-        if (const auto* parameters = root->find("parameters");
-            parameters != nullptr && parameters->asArray() != nullptr)
+        for (const auto& [node, entryParameter] : detail::interfaceParameters(*root, entry))
         {
-            for (const auto& parameter : *parameters->asArray())
+            const auto& parameter = *node;
+            const std::string name(detail::jsonString(parameter.find("name")));
+            if (!detail::isParameterUsed(usage, name, entryParameter))
             {
-                const std::string name(detail::jsonString(parameter.find("name")));
-                if (used.has_value() && std::ranges::find(*used, name) == used->end())
+                continue;
+            }
+            if (detail::isPushConstantParameter(parameter, backend))
+            {
+                auto bytes = detail::pushConstantBlockBytes(parameter);
+                if (!bytes)
                 {
-                    continue;
+                    return std::unexpected(std::move(bytes.error()));
                 }
-                if (detail::isPushConstantParameter(parameter, backend))
-                {
-                    auto bytes = detail::pushConstantBlockBytes(parameter);
-                    if (!bytes)
-                    {
-                        return std::unexpected(std::move(bytes.error()));
-                    }
-                    reflected.pushConstantBytes = std::max(reflected.pushConstantBytes, *bytes);
-                    reflected.dataResources.push_back(DataResource{
-                        .name = name,
-                        .typeName = detail::dataTypeName(parameter, name),
-                        .usage = DataUsage::pushConstants,
-                    });
-                    continue;
-                }
-                const auto slot = detail::resourceSlot(parameter, backend);
-                if (!slot.has_value())
-                {
-                    if (const auto* binding = parameter.find("binding");
-                        binding != nullptr && detail::jsonString(binding->find("kind")) == "uniform")
-                    {
-                        return std::unexpected("The global '" + name +
-                                               "' is a loose uniform. Put it in a constant buffer.");
-                    }
-                    continue;
-                }
-                auto shape = detail::classifyResource(parameter);
-                if (!shape)
-                {
-                    return std::unexpected(std::move(shape.error()));
-                }
-                reflected.bindings.push_back(ReflectedBinding{
+                reflected.pushConstantBytes = std::max(reflected.pushConstantBytes, *bytes);
+                reflected.dataResources.push_back(DataResource{
                     .name = name,
+                    .typeName = detail::dataTypeName(parameter, name),
+                    .usage = DataUsage::pushConstants,
+                    .entryParameter = entryParameter,
+                });
+                continue;
+            }
+            const auto slot = detail::resourceSlot(parameter, backend);
+            const auto drawIndex = detail::classifyDrawIndexSpace(parameter, backend, slot);
+            if (!drawIndex)
+            {
+                return std::unexpected(drawIndex.error());
+            }
+            if (*drawIndex)
+            {
+                reflected.drawIndex = true;
+                continue;
+            }
+            if (!slot.has_value())
+            {
+                if (const auto* binding = parameter.find("binding");
+                    binding != nullptr && detail::jsonString(binding->find("kind")) == "uniform")
+                {
+                    return std::unexpected(
+                        std::string(entryParameter ? "The entry-point parameter '" : "The global '") + name +
+                        "' is a loose uniform. Put it in a constant buffer.");
+                }
+                continue;
+            }
+            auto shape = detail::classifyResource(parameter);
+            if (!shape)
+            {
+                return std::unexpected(std::move(shape.error()));
+            }
+            reflected.bindings.push_back(ReflectedBinding{
+                .name = name,
+                .set = slot->set,
+                .binding = slot->binding,
+                .type = shape->type,
+                .count = shape->count,
+                .entryParameter = entryParameter,
+            });
+            if (const auto data = detail::dataUsage(parameter, shape->type); data.has_value() && shape->count == 1)
+            {
+                reflected.dataResources.push_back(DataResource{
+                    .name = name,
+                    .typeName = detail::dataTypeName(parameter, name),
+                    .usage = *data,
                     .set = slot->set,
                     .binding = slot->binding,
-                    .type = shape->type,
-                    .count = shape->count,
+                    .entryParameter = entryParameter,
                 });
-                if (const auto usage = detail::dataUsage(parameter, shape->type);
-                    usage.has_value() && shape->count == 1)
-                {
-                    reflected.dataResources.push_back(DataResource{
-                        .name = name,
-                        .typeName = detail::dataTypeName(parameter, name),
-                        .usage = *usage,
-                        .set = slot->set,
-                        .binding = slot->binding,
-                    });
-                }
             }
         }
         if (auto sorted = detail::sortBindings(reflected.bindings); !sorted)
@@ -520,14 +708,18 @@ namespace rachis::shader_tool
             return std::unexpected(std::move(sorted.error()));
         }
 
-        if (stage == InterfaceStage::compute)
+        if (interfaceStageHasWorkgroup(stage))
         {
             const auto* size = entry->find("threadGroupSize");
             const auto* items = size != nullptr ? size->asArray() : nullptr;
             if (items == nullptr || items->size() != 3)
             {
-                return std::unexpected("The compute entry point '" + std::string(entryPoint) +
-                                       "' has no reflected thread-group size.");
+                return std::unexpected("The " + std::string(interfaceStageName(stage)) + " entry point '" +
+                                       std::string(entryPoint) + "' has no reflected thread-group size." +
+                                       (stage == InterfaceStage::compute
+                                            ? std::string{}
+                                            : std::string(" Slang reflects the thread-group size of task "
+                                                          "and mesh shaders from version 2026.20.")));
             }
             std::array<std::uint32_t, 3> workgroup{};
             for (std::size_t axis = 0; axis < 3; ++axis)
@@ -535,7 +727,8 @@ namespace rachis::shader_tool
                 const auto value = (*items)[axis].asUint32();
                 if (!value.has_value() || *value == 0)
                 {
-                    return std::unexpected("The compute entry point's thread-group size is not a positive integer.");
+                    return std::unexpected("The " + std::string(interfaceStageName(stage)) +
+                                           " entry point's thread-group size is not a positive integer.");
                 }
                 workgroup[axis] = *value;
             }
@@ -563,6 +756,7 @@ namespace rachis::shader_tool
                 return std::unexpected("Two vertex inputs share a location.");
             }
         }
+        reflected.drawIndex = reflected.drawIndex && interfaceStageReadsDrawIndex(stage);
         return reflected;
     }
 
@@ -583,6 +777,7 @@ namespace rachis::shader_tool
 
     [[nodiscard]] inline std::expected<void, std::string> attachSlangDataLayouts(ReflectedInterface& reflected,
                                                                                  std::string_view layoutJson,
+                                                                                 std::string_view entryPoint,
                                                                                  bool metal)
     {
         auto root = detail::JsonParser(layoutJson).parseDocument();
@@ -590,26 +785,18 @@ namespace rachis::shader_tool
         {
             return std::unexpected("The Slang layout reflection does not parse: " + root.error());
         }
-        const auto* parameters = root->find("parameters");
+        const auto parameters = detail::interfaceParameters(*root, detail::selectEntryPoint(*root, entryPoint));
         for (const auto& resource : reflected.dataResources)
         {
-            const detail::JsonValue* match = nullptr;
-            if (parameters != nullptr && parameters->asArray() != nullptr)
-            {
-                for (const auto& parameter : *parameters->asArray())
-                {
-                    if (detail::jsonString(parameter.find("name")) == resource.name)
-                    {
-                        match = &parameter;
-                        break;
-                    }
-                }
-            }
-            if (match == nullptr)
+            const auto match = std::ranges::find_if(parameters, [&](const detail::InterfaceParameter& parameter) {
+                return parameter.entryParameter == resource.entryParameter &&
+                       detail::jsonString(parameter.node->find("name")) == resource.name;
+            });
+            if (match == parameters.end())
             {
                 return std::unexpected("The layout reflection has no resource '" + resource.name + "'.");
             }
-            auto block = slangDataBlock(*match, resource, metal);
+            auto block = slangDataBlock(*match->node, resource, metal);
             if (!block)
             {
                 return std::unexpected(std::move(block.error()));
@@ -633,6 +820,404 @@ namespace rachis::shader_tool
         return {};
     }
 
+    struct DxilResourceRange final
+    {
+        std::uint32_t type = 0;
+        std::uint32_t space = 0;
+        std::uint32_t lowerBound = 0;
+        std::uint32_t upperBound = 0;
+    };
+
+    inline constexpr std::uint32_t dxilSamplerType = 1;
+    inline constexpr std::uint32_t dxilConstantBufferType = 2;
+    inline constexpr std::uint32_t dxilFirstShaderResourceType = 3;
+    inline constexpr std::uint32_t dxilLastShaderResourceType = 5;
+    inline constexpr std::uint32_t dxilFirstUnorderedAccessType = 6;
+    inline constexpr std::uint32_t dxilLastUnorderedAccessType = 9;
+    inline constexpr std::uint32_t dxilUnboundedUpperBound = 0xFFFFFFFFU;
+
+    [[nodiscard]] inline std::expected<std::vector<DxilResourceRange>, std::string> dxilResourceRanges(
+        std::span<const std::byte> container)
+    {
+        constexpr std::size_t headerSize = 32;
+        constexpr std::uint32_t bindInfoSize = 16;
+        const auto readU32 = [](std::span<const std::byte> bytes, std::size_t offset) {
+            std::uint32_t value = 0;
+            std::memcpy(&value, bytes.data() + offset, sizeof(value));
+            return value;
+        };
+        if (container.size() < headerSize || std::memcmp(container.data(), "DXBC", 4) != 0)
+        {
+            return std::unexpected("The Direct3D 12 bytecode is not a DXIL container.");
+        }
+        const auto size = std::min<std::size_t>(readU32(container, 24), container.size());
+        const auto parts = readU32(container, 28);
+        if (size < headerSize || parts > (size - headerSize) / sizeof(std::uint32_t))
+        {
+            return std::unexpected("The DXIL container has an invalid size or part count.");
+        }
+        for (std::uint32_t part = 0; part < parts; ++part)
+        {
+            const std::size_t offset = readU32(container, headerSize + part * sizeof(std::uint32_t));
+            if (offset > size || size - offset < 8)
+            {
+                return std::unexpected("The DXIL container has a part outside the container.");
+            }
+            const std::size_t partSize = readU32(container, offset + 4);
+            if (partSize > size - offset - 8)
+            {
+                return std::unexpected("The DXIL container has a part that runs past the container.");
+            }
+            if (std::memcmp(container.data() + offset, "PSV0", 4) != 0)
+            {
+                continue;
+            }
+            const auto data = container.subspan(offset + 8, partSize);
+            if (data.size() < sizeof(std::uint32_t))
+            {
+                return std::unexpected("The DXIL PSV0 part is truncated.");
+            }
+            const std::size_t infoSize = readU32(data, 0);
+            if (infoSize > data.size() - 4 || data.size() - 4 - infoSize < sizeof(std::uint32_t))
+            {
+                return std::unexpected("The DXIL PSV0 part is truncated.");
+            }
+            const auto resources = readU32(data, 4 + infoSize);
+            std::vector<DxilResourceRange> ranges;
+            if (resources == 0)
+            {
+                return ranges;
+            }
+            const std::size_t table = 4 + infoSize + 4;
+            if (data.size() - table < sizeof(std::uint32_t))
+            {
+                return std::unexpected("The DXIL PSV0 resource table is truncated.");
+            }
+            const std::size_t recordSize = readU32(data, table);
+            if (recordSize < bindInfoSize || resources > (data.size() - table - 4) / recordSize)
+            {
+                return std::unexpected("The DXIL PSV0 resource table is truncated.");
+            }
+            ranges.reserve(resources);
+            for (std::uint32_t resource = 0; resource < resources; ++resource)
+            {
+                const auto record = table + 4 + resource * recordSize;
+                ranges.push_back(DxilResourceRange{
+                    .type = readU32(data, record),
+                    .space = readU32(data, record + 4),
+                    .lowerBound = readU32(data, record + 8),
+                    .upperBound = readU32(data, record + 12),
+                });
+            }
+            return ranges;
+        }
+        return std::unexpected("The DXIL container has no PSV0 part.");
+    }
+
+    [[nodiscard]] inline std::expected<bool, std::string> dxilReadsDrawIndex(std::span<const std::byte> container)
+    {
+        const auto ranges = dxilResourceRanges(container);
+        if (!ranges)
+        {
+            return std::unexpected(ranges.error());
+        }
+        return std::ranges::any_of(*ranges, [](const DxilResourceRange& range) {
+            return range.type == dxilConstantBufferType && range.space == drawIndexSpace &&
+                   range.lowerBound <= drawIndexRegister && drawIndexRegister <= range.upperBound;
+        });
+    }
+
+    namespace detail
+    {
+        [[nodiscard]] constexpr bool dxilRangeClassMatches(std::uint32_t rangeType, std::string_view type) noexcept
+        {
+            if (type == "uniformBuffer")
+            {
+                return rangeType == dxilConstantBufferType;
+            }
+            if (type == "sampler")
+            {
+                return rangeType == dxilSamplerType;
+            }
+            if (type == "storageBuffer" || type == "storageTexture")
+            {
+                return rangeType >= dxilFirstUnorderedAccessType && rangeType <= dxilLastUnorderedAccessType;
+            }
+            return rangeType >= dxilFirstShaderResourceType && rangeType <= dxilLastShaderResourceType;
+        }
+
+        [[nodiscard]] constexpr bool dxilRangeHolds(const DxilResourceRange& range,
+                                                    const ReflectedBinding& binding,
+                                                    std::uint32_t space) noexcept
+        {
+            if (!dxilRangeClassMatches(range.type, binding.type) || range.space != space ||
+                range.lowerBound != binding.binding || range.upperBound < range.lowerBound)
+            {
+                return false;
+            }
+            return binding.count == unboundedResourceCount ? range.upperBound == dxilUnboundedUpperBound
+                                                           : range.upperBound - range.lowerBound == binding.count - 1;
+        }
+    } // namespace detail
+
+    [[nodiscard]] inline std::expected<void, std::string> placeEntryParametersFromDxil(
+        ReflectedInterface& reflected, std::span<const std::byte> container)
+    {
+        if (std::ranges::none_of(reflected.bindings, &ReflectedBinding::entryParameter))
+        {
+            return {};
+        }
+        const auto ranges = dxilResourceRanges(container);
+        if (!ranges)
+        {
+            return std::unexpected(ranges.error());
+        }
+        std::vector<const DxilResourceRange*> unclaimed;
+        for (const auto& range : *ranges)
+        {
+            const bool reserved = range.space == d3d12PushConstantSpace || range.space == drawIndexSpace;
+            const bool global = std::ranges::any_of(reflected.bindings, [&](const ReflectedBinding& binding) {
+                return !binding.entryParameter && detail::dxilRangeHolds(range, binding, binding.set);
+            });
+            if (!reserved && !global)
+            {
+                unclaimed.push_back(&range);
+            }
+        }
+        std::optional<std::vector<std::uint32_t>> spaces;
+        for (const auto& binding : reflected.bindings)
+        {
+            if (!binding.entryParameter)
+            {
+                continue;
+            }
+            std::vector<std::uint32_t> candidates;
+            for (const auto* range : unclaimed)
+            {
+                if (detail::dxilRangeHolds(*range, binding, range->space))
+                {
+                    candidates.push_back(range->space);
+                }
+            }
+            if (candidates.empty())
+            {
+                continue;
+            }
+            if (!spaces.has_value())
+            {
+                spaces = std::move(candidates);
+            }
+            else
+            {
+                std::erase_if(*spaces, [&](std::uint32_t space) {
+                    return std::ranges::find(candidates, space) == candidates.end();
+                });
+            }
+            std::ranges::sort(*spaces);
+            spaces->erase(std::ranges::unique(*spaces).begin(), spaces->end());
+        }
+        if (!spaces.has_value())
+        {
+            return {};
+        }
+        if (spaces->size() != 1)
+        {
+            return std::unexpected(
+                "The DXIL does not place the entry-point parameters in one register space that their reflection "
+                "matches. Declare the resources at global scope.");
+        }
+        const auto space = spaces->front();
+        for (auto& binding : reflected.bindings)
+        {
+            if (binding.entryParameter)
+            {
+                binding.set = space;
+            }
+        }
+        for (auto& resource : reflected.dataResources)
+        {
+            if (resource.entryParameter && resource.usage != DataUsage::pushConstants)
+            {
+                resource.set = space;
+            }
+        }
+        for (auto& block : reflected.blocks)
+        {
+            if (block.resource.entryParameter && block.resource.usage != DataUsage::pushConstants)
+            {
+                block.resource.set = space;
+            }
+        }
+        return detail::sortBindings(reflected.bindings);
+    }
+
+    [[nodiscard]] constexpr std::uint32_t spirvExecutionModel(InterfaceStage stage) noexcept
+    {
+        switch (stage)
+        {
+        case InterfaceStage::vertex:
+            return detail::SpirvLayoutModule::executionModelVertex;
+        case InterfaceStage::pixel:
+            return detail::SpirvLayoutModule::executionModelFragment;
+        case InterfaceStage::compute:
+            return detail::SpirvLayoutModule::executionModelGLCompute;
+        case InterfaceStage::task:
+            return detail::SpirvLayoutModule::executionModelTaskEXT;
+        case InterfaceStage::mesh:
+            return detail::SpirvLayoutModule::executionModelMeshEXT;
+        }
+        return detail::SpirvLayoutModule::executionModelGLCompute;
+    }
+
+    [[nodiscard]] inline std::expected<bool, std::string> spirvReadsDrawIndex(std::span<const std::byte> spirv,
+                                                                              std::string_view entryPoint,
+                                                                              InterfaceStage stage)
+    {
+        auto module = detail::SpirvLayoutModule::parse(spirv);
+        if (!module)
+        {
+            return std::unexpected(std::move(module.error()));
+        }
+        const auto reads = module->entryReadsDrawIndex(entryPoint, spirvExecutionModel(stage));
+        if (!reads)
+        {
+            return std::unexpected(reads.error());
+        }
+        if (*reads && !interfaceStageReadsDrawIndex(stage))
+        {
+            return std::unexpected(drawIndexStageError(stage, entryPoint));
+        }
+        return *reads;
+    }
+
+    namespace detail
+    {
+        [[nodiscard]] constexpr bool reflectedStageMatches(std::string_view reflected, InterfaceStage stage) noexcept
+        {
+            switch (stage)
+            {
+            case InterfaceStage::vertex:
+                return reflected == "vertex";
+            case InterfaceStage::pixel:
+                return reflected == "fragment" || reflected == "pixel";
+            case InterfaceStage::compute:
+                return reflected == "compute";
+            case InterfaceStage::task:
+                return reflected == "amplification";
+            case InterfaceStage::mesh:
+                return reflected == "mesh";
+            }
+            return false;
+        }
+
+        [[nodiscard]] inline bool isAnnotatedDrawIndex(const JsonValue* annotations, std::string_view name)
+        {
+            if (annotations == nullptr || annotations->asArray() == nullptr)
+            {
+                return false;
+            }
+            return std::ranges::any_of(*annotations->asArray(), [&](const JsonValue& annotation) {
+                const auto* flag = annotation.find("drawIndex");
+                return jsonString(annotation.find("name")) == name && flag != nullptr && flag->asBool() != nullptr &&
+                       *flag->asBool();
+            });
+        }
+    } // namespace detail
+
+    [[nodiscard]] inline std::expected<bool, std::string> metalManifestReadsDrawIndex(std::span<const std::byte> pnms,
+                                                                                      std::string_view entryPoint,
+                                                                                      InterfaceStage stage)
+    {
+        constexpr std::size_t headerBytes = 16;
+        constexpr std::uint32_t manifestVersion = 1;
+        if (pnms.size() < headerBytes || std::memcmp(pnms.data(), "PNMS", 4) != 0)
+        {
+            return std::unexpected("The Metal shader does not start with a PNMS header.");
+        }
+        const auto readU32 = [&](std::size_t offset) {
+            std::uint32_t value = 0;
+            std::memcpy(&value, pnms.data() + offset, sizeof(value));
+            return value;
+        };
+        if (readU32(4) != manifestVersion)
+        {
+            return std::unexpected("The PNMS header has an unsupported version.");
+        }
+        const std::size_t jsonBytes = readU32(8);
+        const std::size_t metallibBytes = readU32(12);
+        if (jsonBytes > pnms.size() - headerBytes || metallibBytes != pnms.size() - headerBytes - jsonBytes)
+        {
+            return std::unexpected("The PNMS section sizes do not match the size of the shader.");
+        }
+        if (jsonBytes == 0 || metallibBytes < 4 || std::memcmp(pnms.data() + headerBytes + jsonBytes, "MTLB", 4) != 0)
+        {
+            return std::unexpected("The PNMS shader lacks its reflection JSON or its Metal library.");
+        }
+        const std::string_view json(reinterpret_cast<const char*>(pnms.data() + headerBytes), jsonBytes);
+        auto root = detail::JsonParser(json).parseDocument();
+        if (!root.has_value())
+        {
+            return std::unexpected("The PNMS reflection does not parse: " + root.error());
+        }
+        const auto* entries = root->find("entryPoints");
+        if (root->asObject() == nullptr || entries == nullptr || entries->asArray() == nullptr)
+        {
+            return std::unexpected("The PNMS reflection has no entry points.");
+        }
+        const detail::JsonValue* entry = nullptr;
+        for (const auto& candidate : *entries->asArray())
+        {
+            if (detail::jsonString(candidate.find("name")) != entryPoint)
+            {
+                continue;
+            }
+            if (entry != nullptr)
+            {
+                return std::unexpected("The PNMS reflection lists the entry point '" + std::string(entryPoint) +
+                                       "' twice.");
+            }
+            entry = &candidate;
+        }
+        if (entry == nullptr)
+        {
+            return std::unexpected("The PNMS reflection has no entry point '" + std::string(entryPoint) + "'.");
+        }
+        if (!detail::reflectedStageMatches(detail::jsonString(entry->find("stage")), stage))
+        {
+            return std::unexpected("The PNMS entry point '" + std::string(entryPoint) + "' is not a " +
+                                   std::string(interfaceStageName(stage)) + " shader.");
+        }
+        const auto* active = entry->find("bindings");
+        if (active == nullptr)
+        {
+            return false;
+        }
+        if (active->asArray() == nullptr)
+        {
+            return std::unexpected("The PNMS entry point bindings are not an array.");
+        }
+        const auto* annotations = root->find("rachisBindings");
+        return std::ranges::any_of(*active->asArray(), [&](const detail::JsonValue& binding) {
+            const auto name = detail::jsonString(binding.find("name"));
+            if (!detail::isAnnotatedDrawIndex(annotations, name))
+            {
+                return false;
+            }
+            const auto* record = detail::findBindingOfKind(binding, "constantBuffer");
+            const auto* used = record != nullptr ? record->find("used") : nullptr;
+            if (used == nullptr)
+            {
+                return record != nullptr;
+            }
+            if (const auto* flag = used->asBool(); flag != nullptr)
+            {
+                return *flag;
+            }
+            const auto value = used->asUint32();
+            return value.has_value() && *value != 0;
+        });
+    }
+
     [[nodiscard]] inline std::expected<ReflectedInterface, std::string> reflectSpirvShaderInterface(
         std::span<const std::byte> spirv, std::string_view entryPoint, InterfaceStage stage)
     {
@@ -641,13 +1226,14 @@ namespace rachis::shader_tool
         {
             return std::unexpected(std::move(module.error()));
         }
-        const auto model = stage == InterfaceStage::vertex  ? detail::SpirvLayoutModule::executionModelVertex
-                           : stage == InterfaceStage::pixel ? detail::SpirvLayoutModule::executionModelFragment
-                                                            : detail::SpirvLayoutModule::executionModelGLCompute;
-        auto found = module->interfaceOf(entryPoint, model);
+        auto found = module->interfaceOf(entryPoint, spirvExecutionModel(stage));
         if (!found)
         {
             return std::unexpected(std::move(found.error()));
+        }
+        if (found->drawIndex && !interfaceStageReadsDrawIndex(stage))
+        {
+            return std::unexpected(drawIndexStageError(stage, entryPoint));
         }
         ReflectedInterface reflected;
         for (auto& binding : found->bindings)
@@ -667,6 +1253,7 @@ namespace rachis::shader_tool
         reflected.dataResources = std::move(found->dataResources);
         reflected.vertexInputLocations = std::move(found->vertexInputLocations);
         reflected.workgroupSize = found->workgroupSize;
+        reflected.drawIndex = found->drawIndex;
         if (auto attached = attachSpirvDataLayouts(reflected, spirv); !attached)
         {
             return std::unexpected(std::move(attached.error()));
@@ -720,16 +1307,7 @@ namespace rachis::shader_tool
 
         [[nodiscard]] constexpr std::string_view stageEnumerator(InterfaceStage stage) noexcept
         {
-            switch (stage)
-            {
-            case InterfaceStage::vertex:
-                return "vertex";
-            case InterfaceStage::pixel:
-                return "pixel";
-            case InterfaceStage::compute:
-                return "compute";
-            }
-            return "compute";
+            return interfaceStageName(stage);
         }
 
         [[nodiscard]] inline std::string countText(std::uint32_t count)
@@ -825,6 +1403,8 @@ namespace rachis::shader_tool
             {
                 text += "{};\n";
             }
+            text += "        inline constexpr bool drawIndex = ";
+            text += reflected.drawIndex ? "true;\n" : "false;\n";
 
             const auto sets = bindingSetCount(reflected);
             text += "        inline constexpr std::uint32_t bindingSetCount = " + std::to_string(sets) + ";\n";
@@ -866,7 +1446,12 @@ namespace rachis::shader_tool
                     {
                         text += "            {.binding = " + std::to_string(binding->binding) +
                                 ", .type = rachis::BindingType::" + std::string(binding->type) +
-                                ", .visibility = stage, .count = " + countText(binding->count) + "},\n";
+                                ", .visibility = stage, .count = " + countText(binding->count);
+                        if (binding->count == unboundedResourceCount)
+                        {
+                            text += ", .flags = rachis::BindingFlag::variableDescriptorCount";
+                        }
+                        text += "},\n";
                     }
                     text += "        }};\n";
                 }
@@ -918,6 +1503,7 @@ namespace rachis::shader_tool
                     "                .pushConstants = pushConstants,\n"
                     "                .vertexInputLocations = vertexInputLocations,\n"
                     "                .workgroupSize = workgroupSize,\n"
+                    "                .drawIndex = drawIndex,\n"
                     "            };\n"
                     "        }\n";
             text += "    } // namespace ";
@@ -1049,6 +1635,12 @@ namespace rachis::shader_tool
                                "pushConstantRanges(rachis::Backend backend) noexcept",
                                "pushConstantRanges",
                                "{}");
+        detail::appendDispatch(text,
+                               backends,
+                               "// Whether the shader reads the draw index, for PipelineLayoutDesc::drawIndex.\n"
+                               "    [[nodiscard]] constexpr bool drawIndex(rachis::Backend backend) noexcept",
+                               "drawIndex",
+                               "false");
         if (!tag.empty())
         {
             text += "} // inline namespace t_";

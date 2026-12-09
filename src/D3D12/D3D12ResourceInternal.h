@@ -682,6 +682,49 @@ namespace rachis::d3d12
                                                        Origin3D origin,
                                                        Extent3D extent) noexcept;
 
+        [[nodiscard]] bool sparseBufferRangeIsMapped(const BufferRecord& record,
+                                                     std::uint64_t offset,
+                                                     std::uint64_t size) noexcept;
+
+        struct TextureLayoutUse final
+        {
+            LegacyTextureStateRecording* recording = nullptr;
+            std::size_t use = 0;
+            std::vector<std::uint32_t> subresources;
+            TextureLayout layout = TextureLayout::undefined;
+            std::optional<D3D12_RESOURCE_STATES> legacyState;
+        };
+
+        [[nodiscard]] Result<TextureLayoutUse> prepareTextureLayoutUse(QueueManager& queues,
+                                                                       detail::BackendCommandBuffer& commandBuffer,
+                                                                       const TextureRecord& texture,
+                                                                       const TextureSubresourceRange& subresources,
+                                                                       TextureLayout layout,
+                                                                       Access access,
+                                                                       bool enhancedBarriers,
+                                                                       std::string_view operation);
+
+        void commitTextureLayoutUse(const TextureLayoutUse& use) noexcept;
+
+        struct TextureLayoutRequirement final
+        {
+            LegacyTextureStateRecording* recording = nullptr;
+            std::size_t use = 0;
+            std::span<const std::uint32_t> subresources;
+            TextureLayout layout = TextureLayout::undefined;
+            TextureLayout alternative = TextureLayout::undefined;
+        };
+
+        [[nodiscard]] Result<TextureLayoutRequirement> prepareTextureLayoutRequirement(
+            LegacyTextureStateRecording& recording,
+            const TextureRecord& texture,
+            std::span<const std::uint32_t> subresources,
+            TextureLayout layout,
+            TextureLayout alternative,
+            std::string_view operation);
+
+        void commitTextureLayoutRequirement(const TextureLayoutRequirement& requirement) noexcept;
+
         [[nodiscard]] Status requireFormatSupport(ID3D12Device& device,
                                                   DXGI_FORMAT format,
                                                   D3D12_FORMAT_SUPPORT1 requiredSupport1,

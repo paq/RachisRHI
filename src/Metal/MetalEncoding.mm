@@ -40,6 +40,62 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Status metalRetainBoundBindingSetsOrFail(
+            MetalCommandBuffer& native,
+            MetalCommandEntry& entry,
+            std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
+            std::span<std::shared_ptr<MetalBindingSetCommandRetention>> retentions,
+            std::vector<std::shared_ptr<MetalBindingSetVersion>>& bound,
+            std::uint32_t firstSet)
+        {
+            try
+            {
+                if (bound.size() < firstSet + versions.size())
+                {
+                    bound.resize(firstSet + versions.size());
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::outOfMemory, "Failed to record the bound Metal binding sets."));
+            }
+            for (const auto& version : versions)
+            {
+                if (auto kept = retainMetalApplicationResource(native, std::static_pointer_cast<void>(version)); !kept)
+                {
+                    return kept;
+                }
+                if (auto elements = retainMetalBindingSetElements(native, *version); !elements)
+                {
+                    return elements;
+                }
+            }
+            if (auto reserved = metalReserveBindingSetResidency(entry, versions.size()); !reserved)
+            {
+                return reserved;
+            }
+            return retainMetalBindingSetRetentions(native, retentions);
+        }
+
+        [[nodiscard]] Status metalRetainBoundBindingSets(
+            MetalCommandBuffer& native,
+            MetalCommandEntry& entry,
+            std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
+            std::span<std::shared_ptr<MetalBindingSetCommandRetention>> retentions,
+            std::vector<std::shared_ptr<MetalBindingSetVersion>>& bound,
+            std::uint32_t firstSet)
+        {
+            auto& retained = native.retained();
+            const auto mark = retained.size();
+            auto status = metalRetainBoundBindingSetsOrFail(native, entry, versions, retentions, bound, firstSet);
+            if (!status)
+            {
+                retained.erase(retained.begin() + static_cast<std::ptrdiff_t>(mark), retained.end());
+            }
+            return status;
+        }
+
         [[nodiscard]] id<MTL4ArgumentTable> metalFindReusableSingleSetTable(
             const MetalResolvedStageBindings& stageBindings,
             std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
@@ -51,7 +107,10 @@ namespace rachis::metal
                 anyVertexBuffer = anyVertexBuffer || bound.buffer != nil;
             }
 
-            if (stageBindings.usesPushConstants || anyVertexBuffer || stageBindings.resources.empty())
+            if (stageBindings.usesPushConstants || stageBindings.usesDrawIndex || anyVertexBuffer ||
+                stageBindings.resources.empty() ||
+                std::ranges::any_of(stageBindings.resources,
+                                    [](const MetalResolvedResourceBinding& res) { return res.argumentBuffer; }))
             {
                 return nil;
             }
@@ -140,16 +199,46 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Status metalMeasureResourceSlots(
+            id<MTLDevice> device,
             MetalArgumentTableCapacity& capacity,
             const MetalResolvedStageBindings& stageBindings,
             std::span<const std::shared_ptr<MetalBindingSetVersion>> versions)
         {
+            std::uint64_t argumentSamplers = 0;
+            std::uint64_t argumentTextures = 0;
             for (const auto& res : stageBindings.resources)
             {
                 if (res.set >= versions.size() || versions[res.set] == nullptr)
                 {
                     return std::unexpected(
                         metalSelectionError(ErrorCode::invalidState, "A required Metal binding set is missing."));
+                }
+                if (res.argumentBuffer)
+                {
+                    const auto& version = *versions[res.set];
+                    if (version.argumentNative == nullptr || version.argumentNative->buffer == nil)
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidState,
+                            "The bound Metal binding set has no binding array for an unbounded shader array."));
+                    }
+                    if (version.variableDescriptorCount > res.argumentCapacity)
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument,
+                            "The bound binding array has more elements than the shader's argument array holds."));
+                    }
+                    if (res.type == ShaderResourceType::sampler)
+                    {
+                        argumentSamplers += version.variableDescriptorCount;
+                    }
+                    else if (res.type == ShaderResourceType::sampledTexture ||
+                             res.type == ShaderResourceType::storageTexture)
+                    {
+                        argumentTextures += version.variableDescriptorCount;
+                    }
+                    metalIncludeBindingSlot(capacity, BindingType::storageBuffer, res.metalIndex + 1U);
+                    continue;
                 }
                 for (const auto& slot : versions[res.set]->slots)
                 {
@@ -165,6 +254,59 @@ namespace rachis::metal
                     }
                     metalIncludeBindingSlot(capacity, slot.type, targetIndex + 1U);
                 }
+            }
+            if (argumentSamplers != 0 && argumentSamplers > metalArgumentBufferSamplerLimit(device))
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "The binding arrays of samplers bound to one shader stage exceed "
+                                        "maxVariableSamplerDescriptors."));
+            }
+            if (argumentTextures > metalMaxArgumentBufferTexturesPerStage)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "The binding arrays of textures bound to one shader stage exceed Metal's 1,000,000 textures."));
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status metalValidateStageResources(
+            id<MTLDevice> device,
+            const MetalResolvedStageBindings& stageBindings,
+            std::span<const std::shared_ptr<MetalBindingSetVersion>> versions)
+        {
+            MetalArgumentTableCapacity capacity{};
+            return metalMeasureResourceSlots(device, capacity, stageBindings, versions);
+        }
+
+        [[nodiscard]] Status metalValidateGraphicsResources(id<MTLDevice> device,
+                                                            const MetalCommandEntry& entry,
+                                                            const MetalPipelineRecord& pipeline)
+        {
+            const std::span<const std::shared_ptr<MetalBindingSetVersion>> versions{entry.boundGraphicsVersions};
+            if (pipeline.mesh)
+            {
+                if (pipeline.hasObjectShader)
+                {
+                    if (auto valid = metalValidateStageResources(device, pipeline.objectStageBindings, versions);
+                        !valid)
+                    {
+                        return valid;
+                    }
+                }
+                if (auto valid = metalValidateStageResources(device, pipeline.meshStageBindings, versions); !valid)
+                {
+                    return valid;
+                }
+            }
+            else if (auto valid = metalValidateStageResources(device, pipeline.vertexStageBindings, versions); !valid)
+            {
+                return valid;
+            }
+            if (pipeline.hasPixelShader)
+            {
+                return metalValidateStageResources(device, pipeline.pixelStageBindings, versions);
             }
             return {};
         }
@@ -192,6 +334,11 @@ namespace rachis::metal
         {
             for (const auto& res : stageBindings.resources)
             {
+                if (res.argumentBuffer)
+                {
+                    [table setAddress:versions[res.set]->argumentNative->buffer.gpuAddress atIndex:res.metalIndex];
+                    continue;
+                }
                 for (const auto& slot : versions[res.set]->slots)
                 {
                     if (slot.binding != res.binding || slot.arrayElement >= res.count ||
@@ -227,12 +374,16 @@ namespace rachis::metal
             std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
             std::optional<std::uint64_t> pushConstantGpuAddress,
             std::span<const MetalBoundBuffer> vertexBuffers,
-            std::uint32_t vertexBufferBaseIndex)
+            std::uint32_t vertexBufferBaseIndex,
+            bool freshTable = false)
         {
-            if (auto reusable = metalFindReusableSingleSetTable(stageBindings, versions, vertexBuffers);
-                reusable != nil)
+            if (!freshTable)
             {
-                return reusable;
+                if (auto reusable = metalFindReusableSingleSetTable(stageBindings, versions, vertexBuffers);
+                    reusable != nil)
+                {
+                    return reusable;
+                }
             }
 
             MetalArgumentTableCapacity capacity{};
@@ -246,9 +397,13 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(measured.error()));
             }
-            if (auto measured = metalMeasureResourceSlots(capacity, stageBindings, versions); !measured)
+            if (auto measured = metalMeasureResourceSlots(device, capacity, stageBindings, versions); !measured)
             {
                 return std::unexpected(std::move(measured.error()));
+            }
+            if (stageBindings.usesDrawIndex)
+            {
+                metalIncludeBindingSlot(capacity, BindingType::storageBuffer, stageBindings.drawIndexMetalIndex + 1U);
             }
 
             if (!capacity.anyBuffer && !capacity.anyTexture && !capacity.anySampler)
@@ -276,6 +431,10 @@ namespace rachis::metal
             }
 
             metalWriteVertexBufferSlots(table, vertexBuffers, vertexBufferBaseIndex);
+            if (stageBindings.usesDrawIndex)
+            {
+                [table setAddress:entry.drawIndexAddress atIndex:stageBindings.drawIndexMetalIndex];
+            }
 
             return table;
         }
@@ -694,9 +853,12 @@ namespace rachis::metal
             id<MTLDevice> device, MetalCommandEntry& entry, const MetalPipelineRecord& pipeline)
         {
             std::optional<std::uint64_t> pushConstantGpuAddress;
+            const bool geometryPushConstants =
+                pipeline.mesh ? (pipeline.meshStageBindings.usesPushConstants ||
+                                 (pipeline.hasObjectShader && pipeline.objectStageBindings.usesPushConstants))
+                              : pipeline.vertexStageBindings.usesPushConstants;
             const bool anyStagePushConstants =
-                pipeline.vertexStageBindings.usesPushConstants ||
-                (pipeline.hasPixelShader && pipeline.pixelStageBindings.usesPushConstants);
+                geometryPushConstants || (pipeline.hasPixelShader && pipeline.pixelStageBindings.usesPushConstants);
             if (!anyStagePushConstants)
             {
                 return pushConstantGpuAddress;
@@ -714,7 +876,7 @@ namespace rachis::metal
                 }
                 entry.activeGraphicsPushSlice = *captured;
                 entry.graphicsPushConstantsDirty = false;
-                if (pipeline.vertexStageBindings.usesPushConstants)
+                if (geometryPushConstants)
                 {
                     entry.vertexTableDirty = true;
                 }
@@ -779,6 +941,60 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Status metalApplyMeshStageArgumentTables(id<MTLDevice> device,
+                                                               MetalCommandEntry& entry,
+                                                               const MetalPipelineRecord& pipeline,
+                                                               std::optional<std::uint64_t> pushConstantGpuAddress,
+                                                               bool freshTables)
+        {
+            if (!entry.vertexTableDirty)
+            {
+                return {};
+            }
+            if (pipeline.hasObjectShader)
+            {
+                auto objectTable = metalBuildStageArgumentTable(
+                    device,
+                    entry,
+                    MetalArgumentTableStage::object,
+                    pipeline.objectStageBindings,
+                    entry.boundGraphicsVersions,
+                    pipeline.objectStageBindings.usesPushConstants ? pushConstantGpuAddress : std::nullopt,
+                    {},
+                    0,
+                    freshTables);
+                if (!objectTable)
+                {
+                    return std::unexpected(std::move(objectTable.error()));
+                }
+                if (*objectTable != nil)
+                {
+                    [entry.renderEncoder setArgumentTable:*objectTable atStages:MTLRenderStageObject];
+                }
+            }
+            auto meshTable = metalBuildStageArgumentTable(
+                device,
+                entry,
+                MetalArgumentTableStage::mesh,
+                pipeline.meshStageBindings,
+                entry.boundGraphicsVersions,
+                pipeline.meshStageBindings.usesPushConstants ? pushConstantGpuAddress : std::nullopt,
+                {},
+                0,
+                freshTables);
+            if (!meshTable)
+            {
+                return std::unexpected(std::move(meshTable.error()));
+            }
+            if (*meshTable != nil)
+            {
+                [entry.renderEncoder setArgumentTable:*meshTable atStages:MTLRenderStageMesh];
+            }
+            entry.activeVertexTable = nil;
+            entry.vertexTableDirty = false;
+            return {};
+        }
+
         [[nodiscard]] Status metalApplyFragmentArgumentTable(id<MTLDevice> device,
                                                              MetalCommandEntry& entry,
                                                              const MetalPipelineRecord& pipeline,
@@ -816,14 +1032,124 @@ namespace rachis::metal
             return {};
         }
 
+        constexpr std::uint32_t kMetalDrawIndexTableMinimum = 1024;
+
+        [[nodiscard]] Status metalPrepareDrawIndex(id<MTLDevice> device, MetalCommandEntry& entry)
+        {
+            if (entry.drawIndex >= entry.drawIndexTableCapacity)
+            {
+                std::uint32_t capacity = std::max(kMetalDrawIndexTableMinimum, entry.drawIndexTableCapacity);
+                while (capacity <= entry.drawIndex && capacity < (1U << 31U))
+                {
+                    capacity *= 2U;
+                }
+                capacity = std::max(capacity, entry.drawIndex + 1U);
+                id<MTLBuffer> table =
+                    [device newBufferWithLength:static_cast<NSUInteger>(capacity) * sizeof(std::uint32_t)
+                                        options:MTLResourceStorageModeShared];
+#ifdef RACHIS_TESTING
+                if (capacity > kMetalDrawIndexTableMinimum && consumeInjectedMetalDrawIndexTableGrowthFailure())
+                {
+                    table = nil;
+                }
+#endif
+                if (table == nil)
+                {
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::outOfMemory, "Metal could not allocate the draw-index table."));
+                }
+                table.label = @"RHI.Metal.DrawIndexTable";
+                auto* const values = static_cast<std::uint32_t*>(table.contents);
+                for (std::uint32_t index = 0; index < capacity; ++index)
+                {
+                    values[index] = index;
+                }
+                if (entry.drawIndexTable != nil)
+                {
+                    try
+                    {
+                        entry.indirectScratchBuffers.push_back(entry.drawIndexTable);
+                    }
+                    catch (const std::bad_alloc&)
+                    {
+                        return std::unexpected(metalSelectionError(ErrorCode::outOfMemory,
+                                                                   "Failed to retain the Metal draw-index table."));
+                    }
+                }
+                entry.drawIndexTable = table;
+                entry.drawIndexTableCapacity = capacity;
+            }
+            metalRetainResidency(entry, entry.drawIndexTable);
+            const auto address =
+                entry.drawIndexTable.gpuAddress + static_cast<std::uint64_t>(entry.drawIndex) * sizeof(std::uint32_t);
+            if (address != entry.drawIndexAddress)
+            {
+                entry.drawIndexAddress = address;
+                entry.vertexTableDirty = true;
+            }
+            return {};
+        }
+
+        void metalResetDrawIndex(MetalCommandEntry& entry) noexcept
+        {
+            if (entry.drawIndex != 0)
+            {
+                entry.drawIndex = 0;
+                entry.vertexTableDirty = true;
+            }
+        }
+
+        class MetalDrawIndexRestore final
+        {
+        public:
+            explicit MetalDrawIndexRestore(MetalCommandEntry& entry) noexcept : entry_(&entry)
+            {
+            }
+
+            ~MetalDrawIndexRestore()
+            {
+                metalResetDrawIndex(*entry_);
+            }
+
+            MetalDrawIndexRestore(const MetalDrawIndexRestore&) = delete;
+            MetalDrawIndexRestore& operator=(const MetalDrawIndexRestore&) = delete;
+            MetalDrawIndexRestore(MetalDrawIndexRestore&&) = delete;
+            MetalDrawIndexRestore& operator=(MetalDrawIndexRestore&&) = delete;
+
+        private:
+            MetalCommandEntry* entry_ = nullptr;
+        };
+
+        [[nodiscard]] Status metalReserveDrawIndices(id<MTLDevice> device,
+                                                     MetalCommandEntry& entry,
+                                                     const MetalPipelineRecord& pipeline,
+                                                     std::uint32_t maxRecords)
+        {
+            if (!pipeline.readsDrawIndex || maxRecords <= 1)
+            {
+                return {};
+            }
+            const MetalDrawIndexRestore restore(entry);
+            entry.drawIndex = maxRecords - 1U;
+            return metalPrepareDrawIndex(device, entry);
+        }
+
         [[nodiscard]] Status metalApplyGraphicsDrawState(id<MTLDevice> device,
                                                          MetalCommandEntry& entry,
-                                                         const MetalPipelineRecord& pipeline)
+                                                         const MetalPipelineRecord& pipeline,
+                                                         bool freshMeshTables = false)
         {
             if (entry.renderEncoder == nil)
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidState, "Draw requires an active Metal render encoder."));
+            }
+            if (pipeline.readsDrawIndex)
+            {
+                if (auto prepared = metalPrepareDrawIndex(device, entry); !prepared)
+                {
+                    return prepared;
+                }
             }
             if (entry.activeGraphicsPipeline != &pipeline)
             {
@@ -839,8 +1165,11 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(pushConstantGpuAddress.error()));
             }
-            if (auto applied = metalApplyVertexArgumentTable(device, entry, pipeline, *pushConstantGpuAddress);
-                !applied)
+            auto applied = pipeline.mesh
+                               ? metalApplyMeshStageArgumentTables(
+                                     device, entry, pipeline, *pushConstantGpuAddress, freshMeshTables)
+                               : metalApplyVertexArgumentTable(device, entry, pipeline, *pushConstantGpuAddress);
+            if (!applied)
             {
                 return applied;
             }
@@ -1092,37 +1421,17 @@ namespace rachis::metal
         {
             return valid;
         }
-        for (auto& version : versions)
+        if (auto retainedSets = metalRetainBoundBindingSets(
+                *native, *entry, versions, retentions, entry->boundComputeVersions, firstSet);
+            !retainedSets)
         {
-            auto kept = retainMetalApplicationResource(*native, std::static_pointer_cast<void>(version));
-            if (!kept)
-            {
-                return kept;
-            }
-        }
-        if (auto counted = retainMetalBindingSetRetentions(*native, retentions); !counted)
-        {
-            return counted;
-        }
-        if (entry->boundComputeVersions.size() < firstSet + versions.size())
-        {
-            entry->boundComputeVersions.resize(firstSet + versions.size());
+            return retainedSets;
         }
         for (std::size_t index = 0; index < versions.size(); ++index)
         {
             auto& version = versions[index];
             entry->boundComputeVersions[firstSet + index] = version;
-            for (const auto& slot : version->slots)
-            {
-                if (slot.buffer != nil)
-                {
-                    metalRetainResidency(*entry, slot.buffer);
-                }
-                if (slot.texture != nil)
-                {
-                    metalRetainResidency(*entry, slot.texture);
-                }
-            }
+            metalRetainBindingSetResidency(*entry, *version);
         }
         entry->computeTableDirty = true;
         return {};
@@ -1265,48 +1574,227 @@ namespace rachis::metal
     namespace
     {
 
-        [[nodiscard]] Status metalValidateIndirectDispatchRecordLayout(const IndirectDispatchDesc& desc)
+        struct MetalIndirectRecordLayout final
         {
-            constexpr std::uint32_t recordSize = sizeof(DispatchIndirectArguments);
-            const std::uint32_t stride = desc.stride == 0 ? recordSize : desc.stride;
-            if (!desc.argumentBuffer.isValid() || desc.argumentOffset % indirectArgumentAlignment != 0 ||
-                stride < recordSize || stride % indirectArgumentAlignment != 0)
+            BufferHandle argumentBuffer = {};
+            std::uint64_t argumentOffset = 0;
+            std::uint32_t maxRecords = 0;
+            std::uint32_t recordSize = 0;
+            std::uint32_t stride = 0;
+            BufferHandle countBuffer = {};
+            std::uint64_t countOffset = 0;
+            std::uint32_t prefixBytes = 0;
+        };
+
+        struct MetalIndirectRecordMessages final
+        {
+            std::string_view invalidLayout;
+            std::string_view invalidArgumentBuffer;
+            std::string_view recordsOutOfBounds;
+            std::string_view invalidCountBuffer;
+        };
+
+        template<typename IndirectDesc>
+        [[nodiscard]] MetalIndirectRecordLayout metalIndirectRecordLayout(const IndirectDesc& desc,
+                                                                          std::uint32_t maxRecords,
+                                                                          std::uint32_t recordSize) noexcept
+        {
+            return {
+                .argumentBuffer = desc.argumentBuffer,
+                .argumentOffset = desc.argumentOffset,
+                .maxRecords = maxRecords,
+                .recordSize = recordSize,
+                .stride = desc.stride == 0 ? recordSize : desc.stride,
+                .countBuffer = desc.countBuffer,
+                .countOffset = desc.countOffset,
+            };
+        }
+
+        template<typename IndirectDesc>
+        [[nodiscard]] MetalIndirectRecordLayout metalPrefixedRecordLayout(const IndirectDesc& desc,
+                                                                          std::uint32_t maxRecords,
+                                                                          std::uint32_t argumentSize) noexcept
+        {
+            const std::uint32_t prefix = desc.drawIndexPrefix ? drawIndexPrefixSize : 0U;
+            auto layout = metalIndirectRecordLayout(desc, maxRecords, argumentSize + prefix);
+            layout.prefixBytes = prefix;
+            return layout;
+        }
+
+        [[nodiscard]] Status metalRequireDrawIndexPrefix(const MetalPipelineRecord& pipeline,
+                                                         const MetalIndirectRecordLayout& layout)
+        {
+            if (pipeline.readsDrawIndex && layout.prefixBytes == 0 && layout.maxRecords > 1)
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument,
-                    "Indirect dispatch requires an argument buffer, aligned offsets, and an aligned 12-byte record."));
+                    "An indirect call with more than one record must set drawIndexPrefix when the bound pipeline "
+                    "reads the draw index."));
             }
             return {};
         }
 
-        struct MetalIndirectDispatchArgument final
+        [[nodiscard]] Status metalValidateIndirectRecordLayout(const MetalIndirectRecordLayout& layout,
+                                                               const MetalIndirectRecordMessages& messages)
         {
-            __strong id<MTLBuffer> buffer = nil;
-            std::shared_ptr<void> owner;
+            if (!layout.argumentBuffer.isValid() || layout.argumentOffset % indirectArgumentAlignment != 0 ||
+                layout.stride < layout.recordSize || layout.stride % indirectArgumentAlignment != 0 ||
+                (!layout.countBuffer.isValid() && layout.countOffset != 0))
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument, std::string{messages.invalidLayout}));
+            }
+            return {};
+        }
+
+        struct MetalResolvedIndirectRecords final
+        {
+            __strong id<MTLBuffer> argument = nil;
+            std::shared_ptr<void> argumentOwner;
+            __strong id<MTLBuffer> count = nil;
+            std::shared_ptr<void> countOwner;
         };
 
-        [[nodiscard]] Result<MetalIndirectDispatchArgument> metalResolveIndirectDispatchArgument(
-            MetalDeviceNative& native, const IndirectDispatchDesc& desc)
+        [[nodiscard]] Result<MetalResolvedIndirectRecords> metalResolveIndirectRecords(
+            MetalDeviceNative& native,
+            const MetalIndirectRecordLayout& layout,
+            const MetalIndirectRecordMessages& messages)
         {
-            constexpr std::uint32_t recordSize = sizeof(DispatchIndirectArguments);
-            auto* record = native.buffers.find(desc.argumentBuffer);
+            auto* record = native.buffers.find(layout.argumentBuffer);
             if (record == nullptr || record->buffer == nil || !hasAny(record->desc.usage, BufferUsage::indirect) ||
-                desc.argumentOffset > record->desc.size)
+                layout.argumentOffset > record->desc.size)
             {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument,
-                    "The indirect dispatch argument buffer requires indirect usage and an in-bounds offset."));
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument, std::string{messages.invalidArgumentBuffer}));
             }
-            if (desc.maxDispatchCount != 0)
+            const auto available = record->desc.size - layout.argumentOffset;
+            if (layout.maxRecords != 0 &&
+                (available < layout.recordSize ||
+                 static_cast<std::uint64_t>(layout.maxRecords - 1U) > (available - layout.recordSize) / layout.stride))
             {
-                const auto argumentBytes = static_cast<std::uint64_t>(recordSize);
-                if (argumentBytes > record->desc.size - desc.argumentOffset)
-                {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::invalidArgument, "The indirect dispatch records exceed the argument buffer."));
-                }
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument, std::string{messages.recordsOutOfBounds}));
             }
-            return MetalIndirectDispatchArgument{.buffer = record->buffer, .owner = record->owner};
+            MetalResolvedIndirectRecords resolved{.argument = record->buffer, .argumentOwner = record->owner};
+            if (!layout.countBuffer.isValid())
+            {
+                return resolved;
+            }
+            auto* count = native.buffers.find(layout.countBuffer);
+            if (count == nullptr || count->buffer == nil || !hasAny(count->desc.usage, BufferUsage::indirect) ||
+                layout.countOffset % indirectArgumentAlignment != 0 || layout.countOffset > count->desc.size ||
+                sizeof(std::uint32_t) > count->desc.size - layout.countOffset)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument, std::string{messages.invalidCountBuffer}));
+            }
+            resolved.count = count->buffer;
+            resolved.countOwner = count->owner;
+            return resolved;
+        }
+
+        [[nodiscard]] Status metalRetainIndirectRecords(MetalCommandBuffer& native,
+                                                        MetalCommandEntry& entry,
+                                                        const MetalResolvedIndirectRecords& records)
+        {
+            if (auto kept = retainMetalApplicationResource(native, records.argumentOwner); !kept)
+            {
+                return kept;
+            }
+            metalRetainResidency(entry, records.argument);
+            if (records.count == nil)
+            {
+                return {};
+            }
+            if (auto kept = retainMetalApplicationResource(native, records.countOwner); !kept)
+            {
+                return kept;
+            }
+            metalRetainResidency(entry, records.count);
+            return {};
+        }
+
+        struct MetalIndirectRecordSpan final
+        {
+            std::uint64_t firstAddress = 0;
+            std::uint64_t stride = 0;
+        };
+
+        [[nodiscard]] MetalIndirectClampRequest metalClampRequest(const MetalIndirectRecordLayout& layout,
+                                                                  const MetalResolvedIndirectRecords& records) noexcept
+        {
+            return {
+                .sourceAddress = records.argument.gpuAddress + layout.argumentOffset + layout.prefixBytes,
+                .countAddress = records.count.gpuAddress + layout.countOffset,
+                .maxRecords = layout.maxRecords,
+                .strideBytes = layout.stride,
+                .recordWords =
+                    (layout.recordSize - layout.prefixBytes) / static_cast<std::uint32_t>(sizeof(std::uint32_t)),
+            };
+        }
+
+        [[nodiscard]] Result<MetalIndirectRecordSpan> metalClampComputeRecords(
+            id<MTLDevice> device,
+            MetalCommandEntry& entry,
+            const MetalIndirectClampPipelines& pipelines,
+            const MetalIndirectRecordLayout& layout,
+            const MetalResolvedIndirectRecords& records)
+        {
+            if (records.count == nil)
+            {
+                return MetalIndirectRecordSpan{records.argument.gpuAddress + layout.argumentOffset + layout.prefixBytes,
+                                               layout.stride};
+            }
+            auto clamped = metalPrepareClampedRecords(device, entry, metalClampRequest(layout, records));
+            if (!clamped)
+            {
+                return std::unexpected(std::move(clamped.error()));
+            }
+            if (auto encoded =
+                    metalEncodeComputeRecordClamp(device, entry, pipelines.compute, *clamped, layout.maxRecords);
+                !encoded)
+            {
+                return std::unexpected(std::move(encoded.error()));
+            }
+            return MetalIndirectRecordSpan{clamped->recordsAddress, clamped->recordBytes};
+        }
+
+        [[nodiscard]] Result<MetalIndirectRecordSpan> metalClampRenderRecords(
+            id<MTLDevice> device,
+            MetalCommandEntry& entry,
+            const MetalIndirectClampPipelines& pipelines,
+            const MetalIndirectRecordLayout& layout,
+            const MetalResolvedIndirectRecords& records)
+        {
+            if (records.count == nil)
+            {
+                return MetalIndirectRecordSpan{records.argument.gpuAddress + layout.argumentOffset + layout.prefixBytes,
+                                               layout.stride};
+            }
+            auto clamped = metalPrepareClampedRecords(device, entry, metalClampRequest(layout, records));
+            if (!clamped)
+            {
+                return std::unexpected(std::move(clamped.error()));
+            }
+            if (auto encoded =
+                    metalEncodeRenderRecordClamp(device, entry, pipelines.render, *clamped, layout.maxRecords);
+                !encoded)
+            {
+                return std::unexpected(std::move(encoded.error()));
+            }
+            return MetalIndirectRecordSpan{clamped->recordsAddress, clamped->recordBytes};
+        }
+
+        [[nodiscard]] Result<MetalIndirectClampPipelines> metalClampPipelinesFor(
+            rachis::detail::TimedMutex& deviceMutex,
+            const std::shared_ptr<MetalDeviceNative>& native,
+            const MetalIndirectRecordLayout& layout)
+        {
+            if (!layout.countBuffer.isValid() || layout.maxRecords == 0)
+            {
+                return MetalIndirectClampPipelines{};
+            }
+            return metalIndirectClampPipelines(deviceMutex, native);
         }
 
         [[nodiscard]] Status metalValidateIndirectDispatchRecording(const MetalCommandEntry* entry)
@@ -1337,35 +1825,15 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Status metalEncodeIndirectDispatch(MetalCommandBuffer& native,
-                                                         id<MTLDevice> device,
-                                                         MetalCommandEntry& entry,
-                                                         const MetalIndirectDispatchArgument& argument,
-                                                         std::uint64_t argumentOffset)
-        {
-            const auto& pipeline = *entry.boundComputePipeline;
-            auto kept = retainMetalApplicationResource(native, argument.owner);
-            if (!kept)
-            {
-                return kept;
-            }
-            auto prepared = native.ensureComputeEncoder();
-            if (!prepared)
-            {
-                return prepared;
-            }
-            auto applied = metalApplyComputeDispatchState(device, entry, pipeline);
-            if (!applied)
-            {
-                return applied;
-            }
-            metalRetainResidency(entry, argument.buffer);
-            const auto& workgroup = pipeline.workgroup;
-            [entry.computeEncoder
-                dispatchThreadgroupsWithIndirectBuffer:argument.buffer.gpuAddress + argumentOffset
-                                 threadsPerThreadgroup:MTLSizeMake(workgroup.x, workgroup.y, workgroup.z)];
-            return {};
-        }
+        constexpr MetalIndirectRecordMessages kMetalDispatchRecordMessages{
+            .invalidLayout =
+                "Indirect dispatch requires an argument buffer, aligned offsets, and an aligned 12-byte record.",
+            .invalidArgumentBuffer =
+                "The indirect dispatch argument buffer requires indirect usage and an in-bounds offset.",
+            .recordsOutOfBounds = "The indirect dispatch records exceed the argument buffer.",
+            .invalidCountBuffer =
+                "The indirect dispatch count buffer requires indirect usage and an aligned in-bounds uint32 count.",
+        };
 
     } // namespace
 
@@ -1376,17 +1844,19 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        if (desc.countBuffer.isValid() || desc.maxDispatchCount > 1)
-        {
-            return std::unexpected(unsupportedOperation("dispatchIndirect"));
-        }
-        if (auto validated = metalValidateIndirectDispatchRecordLayout(desc); !validated)
+        const auto layout = metalIndirectRecordLayout(desc, desc.maxDispatchCount, sizeof(DispatchIndirectArguments));
+        if (auto validated = metalValidateIndirectRecordLayout(layout, kMetalDispatchRecordMessages); !validated)
         {
             return validated;
         }
+        auto pipelines = metalClampPipelinesFor(mutex_, native_, layout);
+        if (!pipelines)
+        {
+            return std::unexpected(std::move(pipelines.error()));
+        }
         std::uint64_t deviceToken = 0;
         id<MTLDevice> device = nil;
-        MetalIndirectDispatchArgument argument{};
+        MetalResolvedIndirectRecords records{};
         {
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr)
@@ -1396,12 +1866,12 @@ namespace rachis::metal
             }
             deviceToken = native_->deviceToken;
             device = native_->device;
-            auto resolved = metalResolveIndirectDispatchArgument(*native_, desc);
+            auto resolved = metalResolveIndirectRecords(*native_, layout, kMetalDispatchRecordMessages);
             if (!resolved)
             {
                 return std::unexpected(std::move(resolved.error()));
             }
-            argument = std::move(*resolved);
+            records = std::move(*resolved);
         }
         auto* native = asMetalCommand(commandBuffer, deviceToken);
         if (native == nullptr)
@@ -1415,11 +1885,49 @@ namespace rachis::metal
         {
             return validated;
         }
-        if (desc.maxDispatchCount == 0)
+        const auto& pipeline = *entry->boundComputePipeline;
+        if (auto valid =
+                metalValidateStageResources(device, pipeline.computeStageBindings, entry->boundComputeVersions);
+            !valid)
+        {
+            return valid;
+        }
+        if (layout.maxRecords == 0)
         {
             return {};
         }
-        return metalEncodeIndirectDispatch(*native, device, *entry, argument, desc.argumentOffset);
+        if (auto prepared = native->ensureComputeEncoder(); !prepared)
+        {
+            return prepared;
+        }
+        if (records.count != nil)
+        {
+            if (auto prepared = metalApplyComputeDispatchState(device, *entry, pipeline); !prepared)
+            {
+                return prepared;
+            }
+        }
+        if (auto kept = metalRetainIndirectRecords(*native, *entry, records); !kept)
+        {
+            return kept;
+        }
+        auto span = metalClampComputeRecords(device, *entry, *pipelines, layout, records);
+        if (!span)
+        {
+            return std::unexpected(std::move(span.error()));
+        }
+        if (auto applied = metalApplyComputeDispatchState(device, *entry, pipeline); !applied)
+        {
+            return applied;
+        }
+        const auto& workgroup = pipeline.workgroup;
+        for (std::uint32_t record = 0; record < layout.maxRecords; ++record)
+        {
+            [entry->computeEncoder
+                dispatchThreadgroupsWithIndirectBuffer:span->firstAddress + span->stride * record
+                                 threadsPerThreadgroup:MTLSizeMake(workgroup.x, workgroup.y, workgroup.z)];
+        }
+        return {};
     }
 
     namespace
@@ -2335,38 +2843,17 @@ namespace rachis::metal
         {
             return valid;
         }
-        for (auto& version : versions)
+        if (auto retainedSets = metalRetainBoundBindingSets(
+                *native, *entry, versions, retentions, entry->boundGraphicsVersions, firstSet);
+            !retainedSets)
         {
-            auto kept = retainMetalApplicationResource(*native, std::static_pointer_cast<void>(version));
-            if (!kept)
-            {
-                return kept;
-            }
-        }
-        if (entry->boundGraphicsVersions.size() < firstSet + versions.size())
-        {
-            entry->boundGraphicsVersions.resize(firstSet + versions.size());
-        }
-        if (auto counted = retainMetalBindingSetRetentions(*native, retentions); !counted)
-        {
-            return counted;
+            return retainedSets;
         }
         for (std::size_t index = 0; index < versions.size(); ++index)
         {
             auto& version = versions[index];
             entry->boundGraphicsVersions[firstSet + index] = version;
-
-            for (const auto& slot : version->slots)
-            {
-                if (slot.buffer != nil)
-                {
-                    metalRetainResidency(*entry, slot.buffer);
-                }
-                if (slot.texture != nil)
-                {
-                    metalRetainResidency(*entry, slot.texture);
-                }
-            }
+            metalRetainBindingSetResidency(*entry, *version);
             state.boundBindingSets[firstSet + index] = true;
         }
         entry->vertexTableDirty = true;
@@ -2830,7 +3317,8 @@ namespace rachis::metal
         const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
         auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
-        if (state.renderingOwner == nullptr || pipeline == nullptr || !pipeline->graphicsState.has_value() ||
+        if (state.renderingOwner == nullptr || pipeline == nullptr || pipeline->mesh ||
+            !pipeline->graphicsState.has_value() ||
             (pipeline->graphicsState->rasterizationEnabled && !metalHasCompleteViewportState(state)) ||
             (state.blendConstantsRequired && !state.blendConstantsSet) ||
             (state.stencilReferenceRequired && !state.stencilReferenceSet) || !metalAllBound(state.boundBindingSets) ||
@@ -2843,7 +3331,7 @@ namespace rachis::metal
         auto* entry = native->entry();
         if (metalDrawScissoredOut(*entry, *pipeline))
         {
-            return {};
+            return metalValidateGraphicsResources(device, *entry, *pipeline);
         }
         auto applied = metalApplyGraphicsDrawState(device, *entry, *pipeline);
         if (!applied)
@@ -2892,7 +3380,8 @@ namespace rachis::metal
         const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
         auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
-        if (state.renderingOwner == nullptr || pipeline == nullptr || !pipeline->graphicsState.has_value() ||
+        if (state.renderingOwner == nullptr || pipeline == nullptr || pipeline->mesh ||
+            !pipeline->graphicsState.has_value() ||
             (pipeline->graphicsState->rasterizationEnabled && !metalHasCompleteViewportState(state)) ||
             (state.blendConstantsRequired && !state.blendConstantsSet) ||
             (state.stencilReferenceRequired && !state.stencilReferenceSet) || !metalAllBound(state.boundBindingSets) ||
@@ -2918,7 +3407,7 @@ namespace rachis::metal
         }
         if (metalDrawScissoredOut(*entry, *pipeline))
         {
-            return {};
+            return metalValidateGraphicsResources(device, *entry, *pipeline);
         }
         auto applied = metalApplyGraphicsDrawState(device, *entry, *pipeline);
         if (!applied)
@@ -2940,6 +3429,63 @@ namespace rachis::metal
         return {};
     }
 
+    namespace
+    {
+
+        constexpr MetalIndirectRecordMessages kMetalDrawRecordMessages{
+            .invalidLayout =
+                "Indirect draw requires an argument buffer, aligned offsets, and a record-sized aligned stride.",
+            .invalidArgumentBuffer =
+                "The indirect draw argument buffer requires indirect usage and an in-bounds offset.",
+            .recordsOutOfBounds = "The indirect draw records exceed the argument buffer.",
+            .invalidCountBuffer =
+                "The indirect draw count buffer requires indirect usage and an aligned in-bounds uint32 count.",
+        };
+
+        struct MetalIndirectDrawInputs final
+        {
+            std::uint64_t deviceToken = 0;
+            __strong id<MTLDevice> device = nil;
+            MetalResolvedIndirectRecords records{};
+            MetalIndirectClampPipelines pipelines{};
+        };
+
+        [[nodiscard]] Result<MetalIndirectDrawInputs> metalAcquireIndirectDrawInputs(
+            rachis::detail::TimedMutex& deviceMutex,
+            const std::shared_ptr<MetalDeviceNative>& native,
+            const MetalIndirectRecordLayout& layout,
+            const MetalIndirectRecordMessages& messages,
+            std::string_view inactiveMessage)
+        {
+            if (auto validated = metalValidateIndirectRecordLayout(layout, messages); !validated)
+            {
+                return std::unexpected(std::move(validated.error()));
+            }
+            auto pipelines = metalClampPipelinesFor(deviceMutex, native, layout);
+            if (!pipelines)
+            {
+                return std::unexpected(std::move(pipelines.error()));
+            }
+            std::scoped_lock const lock(deviceMutex);
+            if (native == nullptr)
+            {
+                return std::unexpected(metalSelectionError(ErrorCode::invalidState, std::string{inactiveMessage}));
+            }
+            auto resolved = metalResolveIndirectRecords(*native, layout, messages);
+            if (!resolved)
+            {
+                return std::unexpected(std::move(resolved.error()));
+            }
+            return MetalIndirectDrawInputs{
+                .deviceToken = native->deviceToken,
+                .device = native->device,
+                .records = std::move(*resolved),
+                .pipelines = std::move(*pipelines),
+            };
+        }
+
+    } // namespace
+
     Status MetalDevice::drawIndirect(detail::BackendCommandBuffer& commandBuffer, const IndirectDrawDesc& desc)
     {
         const MetalAutoreleasePool autoreleasePool;
@@ -2947,50 +3493,14 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        if (desc.countBuffer.isValid() || desc.maxDrawCount > 1)
+        const auto layout = metalPrefixedRecordLayout(desc, desc.maxDrawCount, sizeof(DrawIndirectArguments));
+        auto inputs = metalAcquireIndirectDrawInputs(
+            mutex_, native_, layout, kMetalDrawRecordMessages, "Metal drawIndirect requires an active device.");
+        if (!inputs)
         {
-            return std::unexpected(unsupportedOperation("drawIndirect"));
+            return std::unexpected(std::move(inputs.error()));
         }
-        constexpr std::uint32_t recordSize = sizeof(DrawIndirectArguments);
-        const std::uint32_t stride = desc.stride == 0 ? recordSize : desc.stride;
-        if (!desc.argumentBuffer.isValid() || desc.argumentOffset % indirectArgumentAlignment != 0 ||
-            stride < recordSize || stride % indirectArgumentAlignment != 0)
-        {
-            return std::unexpected(metalSelectionError(
-                ErrorCode::invalidArgument,
-                "Indirect draw requires an argument buffer, aligned offsets, and an aligned 16-byte record."));
-        }
-        std::uint64_t deviceToken = 0;
-        id<MTLDevice> device = nil;
-        id<MTLBuffer> argument = nil;
-        std::shared_ptr<void> argumentOwner;
-        {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal drawIndirect requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
-            device = native_->device;
-            auto* record = native_->buffers.find(desc.argumentBuffer);
-            if (record == nullptr || record->buffer == nil || !hasAny(record->desc.usage, BufferUsage::indirect) ||
-                desc.argumentOffset > record->desc.size)
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument,
-                    "The indirect draw argument buffer requires indirect usage and an in-bounds offset."));
-            }
-            if (desc.maxDrawCount != 0 &&
-                static_cast<std::uint64_t>(recordSize) > record->desc.size - desc.argumentOffset)
-            {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                           "The indirect draw records exceed the argument buffer."));
-            }
-            argument = record->buffer;
-            argumentOwner = record->owner;
-        }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, inputs->deviceToken);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3000,7 +3510,7 @@ namespace rachis::metal
         auto& state = native->graphicsState();
         auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
         auto* entry = native->entry();
-        if (entry == nullptr || state.renderingOwner == nullptr || pipeline == nullptr ||
+        if (entry == nullptr || state.renderingOwner == nullptr || pipeline == nullptr || pipeline->mesh ||
             !pipeline->graphicsState.has_value() ||
             (pipeline->graphicsState->rasterizationEnabled && !metalHasCompleteViewportState(state)) ||
             (state.blendConstantsRequired && !state.blendConstantsSet) ||
@@ -3011,23 +3521,56 @@ namespace rachis::metal
                 ErrorCode::invalidState,
                 "Draw requires complete rendering, pipeline, binding, vertex, viewport, and scissor state."));
         }
-        if (desc.maxDrawCount == 0 || metalDrawScissoredOut(*entry, *pipeline))
+        if (auto prefixed = metalRequireDrawIndexPrefix(*pipeline, layout); !prefixed)
+        {
+            return prefixed;
+        }
+        if (auto valid = metalValidateGraphicsResources(inputs->device, *entry, *pipeline); !valid)
+        {
+            return valid;
+        }
+        if (layout.maxRecords == 0 || metalDrawScissoredOut(*entry, *pipeline))
         {
             return {};
         }
-        auto kept = retainMetalApplicationResource(*native, argumentOwner);
-        if (!kept)
+        if (auto reserved = metalReserveDrawIndices(inputs->device, *entry, *pipeline, layout.maxRecords); !reserved)
+        {
+            return reserved;
+        }
+        if (inputs->records.count != nil)
+        {
+            if (auto prepared = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !prepared)
+            {
+                return prepared;
+            }
+        }
+        if (auto kept = metalRetainIndirectRecords(*native, *entry, inputs->records); !kept)
         {
             return kept;
         }
-        auto applied = metalApplyGraphicsDrawState(device, *entry, *pipeline);
-        if (!applied)
+        auto span = metalClampRenderRecords(inputs->device, *entry, inputs->pipelines, layout, inputs->records);
+        if (!span)
+        {
+            return std::unexpected(std::move(span.error()));
+        }
+        if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !applied)
         {
             return applied;
         }
-        metalRetainResidency(*entry, argument);
-        [entry->renderEncoder drawPrimitives:metalPrimitiveType(pipeline->graphicsState->topology)
-                              indirectBuffer:argument.gpuAddress + desc.argumentOffset];
+        const MetalDrawIndexRestore restore(*entry);
+        const auto primitive = metalPrimitiveType(pipeline->graphicsState->topology);
+        for (std::uint32_t record = 0; record < layout.maxRecords; ++record)
+        {
+            if (pipeline->readsDrawIndex)
+            {
+                entry->drawIndex = record;
+                if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !applied)
+                {
+                    return applied;
+                }
+            }
+            [entry->renderEncoder drawPrimitives:primitive indirectBuffer:span->firstAddress + span->stride * record];
+        }
         return {};
     }
 
@@ -3038,50 +3581,14 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        if (desc.countBuffer.isValid() || desc.maxDrawCount > 1)
+        const auto layout = metalPrefixedRecordLayout(desc, desc.maxDrawCount, sizeof(DrawIndexedIndirectArguments));
+        auto inputs = metalAcquireIndirectDrawInputs(
+            mutex_, native_, layout, kMetalDrawRecordMessages, "Metal drawIndexedIndirect requires an active device.");
+        if (!inputs)
         {
-            return std::unexpected(unsupportedOperation("drawIndexedIndirect"));
+            return std::unexpected(std::move(inputs.error()));
         }
-        constexpr std::uint32_t recordSize = sizeof(DrawIndexedIndirectArguments);
-        const std::uint32_t stride = desc.stride == 0 ? recordSize : desc.stride;
-        if (!desc.argumentBuffer.isValid() || desc.argumentOffset % indirectArgumentAlignment != 0 ||
-            stride < recordSize || stride % indirectArgumentAlignment != 0)
-        {
-            return std::unexpected(metalSelectionError(
-                ErrorCode::invalidArgument,
-                "Indexed indirect draw requires an argument buffer, aligned offsets, and an aligned 20-byte record."));
-        }
-        std::uint64_t deviceToken = 0;
-        id<MTLDevice> device = nil;
-        id<MTLBuffer> argument = nil;
-        std::shared_ptr<void> argumentOwner;
-        {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
-                                                           "Metal drawIndexedIndirect requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
-            device = native_->device;
-            auto* record = native_->buffers.find(desc.argumentBuffer);
-            if (record == nullptr || record->buffer == nil || !hasAny(record->desc.usage, BufferUsage::indirect) ||
-                desc.argumentOffset > record->desc.size)
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument,
-                    "The indexed indirect argument buffer requires indirect usage and an in-bounds offset."));
-            }
-            if (desc.maxDrawCount != 0 &&
-                static_cast<std::uint64_t>(recordSize) > record->desc.size - desc.argumentOffset)
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument, "The indexed indirect draw records exceed the argument buffer."));
-            }
-            argument = record->buffer;
-            argumentOwner = record->owner;
-        }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, inputs->deviceToken);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3091,7 +3598,7 @@ namespace rachis::metal
         auto& state = native->graphicsState();
         auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
         auto* entry = native->entry();
-        if (entry == nullptr || state.renderingOwner == nullptr || pipeline == nullptr ||
+        if (entry == nullptr || state.renderingOwner == nullptr || pipeline == nullptr || pipeline->mesh ||
             !pipeline->graphicsState.has_value() ||
             (pipeline->graphicsState->rasterizationEnabled && !metalHasCompleteViewportState(state)) ||
             (state.blendConstantsRequired && !state.blendConstantsSet) ||
@@ -3106,30 +3613,252 @@ namespace rachis::metal
         {
             return restart;
         }
-        if (desc.maxDrawCount == 0 || metalDrawScissoredOut(*entry, *pipeline))
+        if (auto prefixed = metalRequireDrawIndexPrefix(*pipeline, layout); !prefixed)
+        {
+            return prefixed;
+        }
+        if (auto valid = metalValidateGraphicsResources(inputs->device, *entry, *pipeline); !valid)
+        {
+            return valid;
+        }
+        if (layout.maxRecords == 0 || metalDrawScissoredOut(*entry, *pipeline))
         {
             return {};
         }
-        auto kept = retainMetalApplicationResource(*native, argumentOwner);
-        if (!kept)
+        if (auto reserved = metalReserveDrawIndices(inputs->device, *entry, *pipeline, layout.maxRecords); !reserved)
+        {
+            return reserved;
+        }
+        if (inputs->records.count != nil)
+        {
+            if (auto prepared = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !prepared)
+            {
+                return prepared;
+            }
+        }
+        if (auto kept = metalRetainIndirectRecords(*native, *entry, inputs->records); !kept)
         {
             return kept;
+        }
+        auto span = metalClampRenderRecords(inputs->device, *entry, inputs->pipelines, layout, inputs->records);
+        if (!span)
+        {
+            return std::unexpected(std::move(span.error()));
+        }
+        if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !applied)
+        {
+            return applied;
+        }
+        const MetalDrawIndexRestore restore(*entry);
+        const auto remaining = entry->indexBuffer.size;
+        const auto indexStride = entry->indexFormat == IndexFormat::uint16 ? 2U : 4U;
+        const auto alignedRemaining = remaining - (remaining % indexStride);
+        const auto primitive = metalPrimitiveType(pipeline->graphicsState->topology);
+        const auto indexType = entry->indexFormat == IndexFormat::uint16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32;
+        const auto indexAddress = entry->indexBuffer.buffer.gpuAddress + entry->indexBuffer.offset;
+        for (std::uint32_t record = 0; record < layout.maxRecords; ++record)
+        {
+            if (pipeline->readsDrawIndex)
+            {
+                entry->drawIndex = record;
+                if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !applied)
+                {
+                    return applied;
+                }
+            }
+            [entry->renderEncoder drawIndexedPrimitives:primitive
+                                              indexType:indexType
+                                            indexBuffer:indexAddress
+                                      indexBufferLength:static_cast<NSUInteger>(alignedRemaining)
+                                         indirectBuffer:span->firstAddress + span->stride * record];
+        }
+        return {};
+    }
+
+    namespace
+    {
+
+        [[nodiscard]] bool metalMeshDispatchReady(const detail::GraphicsCommandState& state,
+                                                  const MetalPipelineRecord* pipeline,
+                                                  const MetalCommandEntry* entry)
+        {
+            return entry != nullptr && state.renderingOwner != nullptr && pipeline != nullptr && pipeline->mesh &&
+                   pipeline->graphicsState.has_value() &&
+                   (!pipeline->graphicsState->rasterizationEnabled || metalHasCompleteViewportState(state)) &&
+                   (!state.blendConstantsRequired || state.blendConstantsSet) &&
+                   (!state.stencilReferenceRequired || state.stencilReferenceSet) &&
+                   metalAllBound(state.boundBindingSets);
+        }
+
+    } // namespace
+
+    Status MetalDevice::dispatchMesh(detail::BackendCommandBuffer& commandBuffer,
+                                     std::uint32_t groupCountX,
+                                     std::uint32_t groupCountY,
+                                     std::uint32_t groupCountZ)
+    {
+        const MetalAutoreleasePool autoreleasePool;
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return std::unexpected(std::move(blocked.error()));
+        }
+        if (!capabilities_.meshShaders)
+        {
+            return std::unexpected(unsupportedOperation("dispatchMesh"));
+        }
+        std::uint64_t deviceToken = 0;
+        id<MTLDevice> device = nil;
+        {
+            std::scoped_lock const lock(mutex_);
+            if (native_ == nullptr)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidState, "Metal dispatchMesh requires an active device."));
+            }
+            deviceToken = native_->deviceToken;
+            device = native_->device;
+        }
+        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        if (native == nullptr)
+        {
+            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                       "The command buffer belongs to another device or backend."));
+        }
+        const std::scoped_lock lock(native->owner()->mutex);
+        auto& state = native->graphicsState();
+        auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
+        auto* entry = native->entry();
+        if (!metalMeshDispatchReady(state, pipeline, entry))
+        {
+            return std::unexpected(metalSelectionError(
+                ErrorCode::invalidState,
+                "Mesh dispatch requires complete rendering, mesh-pipeline, binding, viewport, and scissor state."));
+        }
+        const auto& limits = capabilities_.meshShader;
+        const auto totalWorkgroups = static_cast<std::uint64_t>(groupCountX) * groupCountY * groupCountZ;
+        if (groupCountX == 0 || groupCountY == 0 || groupCountZ == 0 || groupCountX > limits.maxWorkgroupCount[0] ||
+            groupCountY > limits.maxWorkgroupCount[1] || groupCountZ > limits.maxWorkgroupCount[2] ||
+            totalWorkgroups > limits.maxTotalWorkgroups)
+        {
+            return std::unexpected(metalSelectionError(
+                ErrorCode::invalidArgument,
+                "Mesh dispatch counts must fit every dimension and the total device workgroup limit."));
+        }
+        if (metalDrawScissoredOut(*entry, *pipeline))
+        {
+            return metalValidateGraphicsResources(device, *entry, *pipeline);
         }
         auto applied = metalApplyGraphicsDrawState(device, *entry, *pipeline);
         if (!applied)
         {
             return applied;
         }
-        metalRetainResidency(*entry, argument);
-        const auto remaining = entry->indexBuffer.size;
-        const auto indexStride = entry->indexFormat == IndexFormat::uint16 ? 2U : 4U;
-        const auto alignedRemaining = remaining - (remaining % indexStride);
-        [entry->renderEncoder
-            drawIndexedPrimitives:metalPrimitiveType(pipeline->graphicsState->topology)
-                        indexType:entry->indexFormat == IndexFormat::uint16 ? MTLIndexTypeUInt16 : MTLIndexTypeUInt32
-                      indexBuffer:entry->indexBuffer.buffer.gpuAddress + entry->indexBuffer.offset
-                indexBufferLength:static_cast<NSUInteger>(alignedRemaining)
-                   indirectBuffer:argument.gpuAddress + desc.argumentOffset];
+        [entry->renderEncoder drawMeshThreadgroups:MTLSizeMake(groupCountX, groupCountY, groupCountZ)
+                       threadsPerObjectThreadgroup:pipeline->objectThreadgroupSize
+                         threadsPerMeshThreadgroup:pipeline->meshThreadgroupSize];
+        return {};
+    }
+
+    Status MetalDevice::dispatchMeshIndirect(detail::BackendCommandBuffer& commandBuffer,
+                                             const IndirectMeshDispatchDesc& desc)
+    {
+        const MetalAutoreleasePool autoreleasePool;
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return std::unexpected(std::move(blocked.error()));
+        }
+        if (!capabilities_.meshShaders)
+        {
+            return std::unexpected(unsupportedOperation("dispatchMeshIndirect"));
+        }
+        constexpr MetalIndirectRecordMessages messages{
+            .invalidLayout =
+                "Indirect mesh dispatch requires an argument buffer, aligned offsets, and an aligned 12-byte record.",
+            .invalidArgumentBuffer =
+                "The mesh-dispatch argument buffer requires indirect usage and an in-bounds offset.",
+            .recordsOutOfBounds = "The indirect mesh-dispatch records exceed the argument buffer.",
+            .invalidCountBuffer =
+                "The indirect mesh count buffer requires indirect usage and an aligned in-bounds uint32 count.",
+        };
+        const auto layout = metalPrefixedRecordLayout(desc, desc.maxDispatchCount, sizeof(DispatchIndirectArguments));
+        auto inputs = metalAcquireIndirectDrawInputs(
+            mutex_, native_, layout, messages, "Metal dispatchMeshIndirect requires an active device.");
+        if (!inputs)
+        {
+            return std::unexpected(std::move(inputs.error()));
+        }
+        auto* native = asMetalCommand(commandBuffer, inputs->deviceToken);
+        if (native == nullptr)
+        {
+            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                       "The command buffer belongs to another device or backend."));
+        }
+        const std::scoped_lock lock(native->owner()->mutex);
+        auto& state = native->graphicsState();
+        auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
+        auto* entry = native->entry();
+        if (!metalMeshDispatchReady(state, pipeline, entry))
+        {
+            return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                       "Indirect mesh dispatch requires complete rendering, "
+                                                       "mesh-pipeline, binding, viewport, and scissor state."));
+        }
+        if (auto prefixed = metalRequireDrawIndexPrefix(*pipeline, layout); !prefixed)
+        {
+            return prefixed;
+        }
+        if (auto valid = metalValidateGraphicsResources(inputs->device, *entry, *pipeline); !valid)
+        {
+            return valid;
+        }
+        if (layout.maxRecords == 0 || metalDrawScissoredOut(*entry, *pipeline))
+        {
+            return {};
+        }
+        if (auto reserved = metalReserveDrawIndices(inputs->device, *entry, *pipeline, layout.maxRecords); !reserved)
+        {
+            return reserved;
+        }
+        if (inputs->records.count != nil)
+        {
+            if (auto prepared = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !prepared)
+            {
+                return prepared;
+            }
+        }
+        if (auto kept = metalRetainIndirectRecords(*native, *entry, inputs->records); !kept)
+        {
+            return kept;
+        }
+        auto span = metalClampRenderRecords(inputs->device, *entry, inputs->pipelines, layout, inputs->records);
+        if (!span)
+        {
+            return std::unexpected(std::move(span.error()));
+        }
+        if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !applied)
+        {
+            return applied;
+        }
+        const MetalDrawIndexRestore restore(*entry);
+        for (std::uint32_t record = 0; record < layout.maxRecords; ++record)
+        {
+            if (pipeline->meshRecordSeparator != nil)
+            {
+                if (auto separated = metalEncodeMeshRecordSeparator(inputs->device, *entry, *pipeline); !separated)
+                {
+                    return separated;
+                }
+            }
+            entry->drawIndex = pipeline->readsDrawIndex ? record : 0U;
+            entry->vertexTableDirty = true;
+            if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline, true); !applied)
+            {
+                return applied;
+            }
+            [entry->renderEncoder drawMeshThreadgroupsWithIndirectBuffer:span->firstAddress + span->stride * record
+                                             threadsPerObjectThreadgroup:pipeline->objectThreadgroupSize
+                                               threadsPerMeshThreadgroup:pipeline->meshThreadgroupSize];
+        }
         return {};
     }
 

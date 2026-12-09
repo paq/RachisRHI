@@ -2,12 +2,14 @@
 
 #include "Internal/BackendFactory.h"
 #include "Internal/DeviceIdentity.h"
+#include "Internal/FillAndClearValidation.h"
 #include "Internal/PortableValidation.h"
 #include "Internal/VertexInputValidation.h"
 
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <new>
 #include <utility>
 
@@ -78,6 +80,25 @@ namespace rachis
             return {};
         }
 
+        [[nodiscard]] Status validateTopLevelInstanceBufferRange(const detail::BackendDevice& backend,
+                                                                 BufferHandle instanceBuffer,
+                                                                 std::uint64_t instanceOffset,
+                                                                 std::uint32_t instanceCount)
+        {
+            auto layout = backend.queryAccelerationStructureInstanceLayout();
+            if (!layout)
+            {
+                return std::unexpected(detail::preferDeviceLossError(backend, std::move(layout.error())));
+            }
+            if (auto valid =
+                    detail::validateTopLevelInstanceBuffer(instanceBuffer, instanceOffset, instanceCount, *layout);
+                !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(backend, std::move(valid.error())));
+            }
+            return {};
+        }
+
         template<typename Validator, typename... Args>
         [[nodiscard]] Status validateRecordingState(const detail::BackendCommandBuffer& commandBuffer,
                                                     Validator&& validator,
@@ -85,6 +106,66 @@ namespace rachis
         {
             const auto lock = commandBuffer.lockRecordingState();
             return std::forward<Validator>(validator)(commandBuffer, std::forward<Args>(args)...);
+        }
+
+        [[nodiscard]] Status rejectInsideConditionalExecution(const detail::BackendDevice& backend,
+                                                              const detail::BackendCommandBuffer& commandBuffer,
+                                                              std::string_view message)
+        {
+            if (auto outside =
+                    validateRecordingState(commandBuffer, detail::requireOutsideConditionalExecution, message);
+                !outside)
+            {
+                return std::unexpected(detail::preferDeviceLossError(backend, std::move(outside.error())));
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status validateRequiredSubgroupSize(const detail::BackendDevice& backend,
+                                                          const ComputePipelineDesc& desc)
+        {
+            const auto size = desc.requiredSubgroupSize;
+            if (size == 0)
+            {
+                return {};
+            }
+            if (!std::has_single_bit(size))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "ComputePipelineDesc::requiredSubgroupSize must be zero or a power of two.",
+                });
+            }
+            const auto& capabilities = backend.capabilities();
+            if (!hasAny(capabilities.subgroup.requiredSizeStages, ShaderStage::compute))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "This device cannot require a subgroup size for compute pipelines.",
+                });
+            }
+            if (size < capabilities.subgroup.minSize || size > capabilities.subgroup.maxSize)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "The required subgroup size is outside this device's subgroup size range.",
+                });
+            }
+            const auto shaderInterface = backend.shaderModuleInterface(desc.computeShader);
+            if (shaderInterface && shaderInterface->workgroupSize.has_value() &&
+                shaderInterface->workgroupSize->x % size != 0)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A compute pipeline that requires a subgroup size needs a workgroup width that is a multiple "
+                    "of that size.",
+                });
+            }
+            return {};
         }
 
 #ifdef RACHIS_TESTING
@@ -988,11 +1069,57 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(outside.error())));
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Buffer copies cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             if (auto valid = detail::validateBufferCopyRegions(regions); !valid)
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
             return backend_->copyBufferRegions(*commandBuffer.backend_, source, destination, regions);
+        });
+    }
+
+    Status Device::fillBuffer(CommandBuffer& commandBuffer,
+                              BufferHandle buffer,
+                              std::uint64_t offset,
+                              std::uint64_t size,
+                              std::uint32_t value)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto valid = validateOwnedCommandBuffer(backend_.get(),
+                                                        commandBuffer.backend_.get(),
+                                                        "Buffer fills require a valid device and command buffer.");
+                !valid)
+            {
+                return valid;
+            }
+            if (auto ready = validateRecordingState(
+                    *commandBuffer.backend_,
+                    detail::requireComputeCapableOutsideRendering,
+                    "fillBuffer requires a graphics or compute command buffer outside a rendering scope.");
+                !ready)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(ready.error())));
+            }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Buffer fills cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
+            if (auto valid = detail::validateBufferFillRequest(offset, size); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
+            return backend_->fillBuffer(*commandBuffer.backend_, buffer, offset, size, value);
         });
     }
 
@@ -1123,6 +1250,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure builds cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->buildBottomLevelAccelerationStructure(*commandBuffer.backend_, desc);
         });
     }
@@ -1138,6 +1273,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure builds cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->buildTopLevelAccelerationStructure(*commandBuffer.backend_, desc);
         });
@@ -1155,6 +1298,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure updates cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->updateBottomLevelAccelerationStructure(*commandBuffer.backend_, desc);
         });
     }
@@ -1170,6 +1321,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure updates cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->updateTopLevelAccelerationStructure(*commandBuffer.backend_, desc);
         });
@@ -1187,6 +1346,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure updates cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->updateBottomLevelAccelerationStructureInPlace(*commandBuffer.backend_, desc);
         });
     }
@@ -1203,7 +1370,156 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure updates cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->updateTopLevelAccelerationStructureInPlace(*commandBuffer.backend_, desc);
+        });
+    }
+
+    Result<AccelerationStructureInstanceLayout> Device::queryAccelerationStructureInstanceLayout() const
+    {
+        return guardBadAlloc([&]() -> Result<AccelerationStructureInstanceLayout> {
+            if (backend_ == nullptr)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidState,
+                    0,
+                    "Cannot query the acceleration-structure instance layout on an invalid device.",
+                });
+            }
+            return backend_->queryAccelerationStructureInstanceLayout();
+        });
+    }
+
+    Result<std::uint64_t> Device::queryAccelerationStructureReference(AccelerationStructureHandle bottomLevel) const
+    {
+        return guardBadAlloc([&]() -> Result<std::uint64_t> {
+            if (backend_ == nullptr)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidState,
+                    0,
+                    "Cannot query an acceleration-structure reference on an invalid device.",
+                });
+            }
+            if (!bottomLevel.isValid())
+            {
+                return std::unexpected(detail::preferDeviceLossError(
+                    *backend_,
+                    Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "An acceleration-structure reference requires a valid bottom-level handle.",
+                    }));
+            }
+            return backend_->queryAccelerationStructureReference(bottomLevel);
+        });
+    }
+
+    Status Device::buildTopLevelAccelerationStructureFromBuffer(
+        CommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferBuildDesc& desc)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto valid = validateOwnedCommandBuffer(
+                    backend_.get(),
+                    commandBuffer.backend_.get(),
+                    "Top-level acceleration-structure builds require a valid device and command buffer.");
+                !valid)
+            {
+                return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure builds cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
+            if (auto valid = validateTopLevelInstanceBufferRange(
+                    *backend_, desc.instanceBuffer, desc.instanceOffset, desc.instanceCount);
+                !valid)
+            {
+                return valid;
+            }
+            return backend_->buildTopLevelAccelerationStructureFromBuffer(*commandBuffer.backend_, desc);
+        });
+    }
+
+    Status Device::updateTopLevelAccelerationStructureFromBuffer(
+        CommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferUpdateDesc& desc)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto valid = validateOwnedCommandBuffer(
+                    backend_.get(),
+                    commandBuffer.backend_.get(),
+                    "Top-level acceleration-structure updates require a valid device and command buffer.");
+                !valid)
+            {
+                return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure updates cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
+            if (auto valid = validateTopLevelInstanceBufferRange(
+                    *backend_, desc.instanceBuffer, desc.instanceOffset, desc.instanceCount);
+                !valid)
+            {
+                return valid;
+            }
+            if (desc.source == desc.destination)
+            {
+                return std::unexpected(detail::preferDeviceLossError(
+                    *backend_,
+                    Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A TLAS update requires distinct source and destination handles; use an in-place update to "
+                        "write the source.",
+                    }));
+            }
+            return backend_->updateTopLevelAccelerationStructureFromBuffer(*commandBuffer.backend_, desc);
+        });
+    }
+
+    Status Device::updateTopLevelAccelerationStructureInPlaceFromBuffer(
+        CommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto valid = validateOwnedCommandBuffer(
+                    backend_.get(),
+                    commandBuffer.backend_.get(),
+                    "In-place top-level acceleration-structure updates require a valid device and command buffer.");
+                !valid)
+            {
+                return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure updates cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
+            if (auto valid = validateTopLevelInstanceBufferRange(
+                    *backend_, desc.instanceBuffer, desc.instanceOffset, desc.instanceCount);
+                !valid)
+            {
+                return valid;
+            }
+            return backend_->updateTopLevelAccelerationStructureInPlaceFromBuffer(*commandBuffer.backend_, desc);
         });
     }
 
@@ -1218,6 +1534,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure compaction cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->compactAccelerationStructure(*commandBuffer.backend_, desc);
         });
@@ -1234,6 +1558,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure serialization cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->serializeAccelerationStructure(*commandBuffer.backend_, desc);
         });
@@ -1266,6 +1598,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure deserialization cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->deserializeAccelerationStructure(*commandBuffer.backend_, desc);
         });
@@ -1448,6 +1788,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Sampler-feedback operations cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->resetSamplerFeedbackMap(*commandBuffer.backend_, feedbackMap);
         });
     }
@@ -1460,6 +1808,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Sampler-feedback operations cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->decodeMinMipFeedback(*commandBuffer.backend_, decode);
         });
@@ -1474,6 +1830,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Sampler-feedback operations cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->decodeMipRegionUsedFeedback(*commandBuffer.backend_, decode);
         });
     }
@@ -1487,6 +1851,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Sampler-feedback operations cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->encodeMinMipFeedback(*commandBuffer.backend_, encode);
         });
     }
@@ -1499,6 +1871,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Sampler-feedback operations cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->encodeMipRegionUsedFeedback(*commandBuffer.backend_, encode);
         });
@@ -1671,6 +2051,14 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Texture copies cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->copyBufferToTextureRegions(*commandBuffer.backend_, source, destination, regions);
         });
     }
@@ -1719,6 +2107,14 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Texture copies cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->copyTextureToBufferRegions(*commandBuffer.backend_, source, destination, regions);
         });
     }
@@ -1763,7 +2159,52 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Texture copies cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->copyTextureRegions(*commandBuffer.backend_, source, destination, regions);
+        });
+    }
+
+    Status Device::clearStorageTexture(CommandBuffer& commandBuffer,
+                                       TextureViewHandle view,
+                                       const StorageTextureClearValue& value)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto valid =
+                    validateOwnedCommandBuffer(backend_.get(),
+                                               commandBuffer.backend_.get(),
+                                               "Storage-texture clears require a valid device and command buffer.");
+                !valid)
+            {
+                return valid;
+            }
+            if (auto ready = validateRecordingState(
+                    *commandBuffer.backend_,
+                    detail::requireComputeCapableOutsideRendering,
+                    "clearStorageTexture requires a graphics or compute command buffer outside a rendering scope.");
+                !ready)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(ready.error())));
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Storage-texture clears cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
+            if (auto valid = detail::validateStorageTextureClearType(value); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
+            return backend_->clearStorageTexture(*commandBuffer.backend_, view, value);
         });
     }
 
@@ -1776,6 +2217,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Texture resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->resolveTexture(*commandBuffer.backend_, resolve);
         });
@@ -1791,6 +2240,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Mipmap generation cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->generateMipmaps(*commandBuffer.backend_, generation);
         });
@@ -1899,6 +2356,10 @@ namespace rachis
             if (auto valid = detail::validateBindingLayoutDesc(desc); !valid)
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
+            if (auto supported = detail::validateBindingLayoutSupport(desc, backend_->capabilities()); !supported)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(supported.error())));
             }
             return backend_->createBindingLayout(desc);
         });
@@ -2009,6 +2470,10 @@ namespace rachis
                     "Cannot create a shader module on an invalid device.",
                 });
             }
+            if (auto valid = detail::validateShaderDrawIndex(desc, backend_->capabilities()); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
             return backend_->createShaderModule(desc);
         });
     }
@@ -2083,6 +2548,14 @@ namespace rachis
                     0,
                     "Cannot create a pipeline layout on an invalid device.",
                 });
+            }
+            if (auto valid = detail::validateDrawIndexSupport(
+                    desc.drawIndex,
+                    backend_->capabilities(),
+                    "The device does not support pipeline layouts that reserve the draw index.");
+                !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
             return backend_->createPipelineLayout(desc);
         });
@@ -2159,6 +2632,10 @@ namespace rachis
                     "Cannot create a compute pipeline on an invalid device.",
                 });
             }
+            if (auto valid = validateRequiredSubgroupSize(*backend_, desc); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
             return backend_->createComputePipeline(desc);
         });
     }
@@ -2192,6 +2669,10 @@ namespace rachis
                     0,
                     "Cannot begin compute-pipeline compilation on an invalid device.",
                 });
+            }
+            if (auto valid = validateRequiredSubgroupSize(*backend_, desc); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
             return backend_->beginComputePipelineCompilation(desc);
         });
@@ -2573,6 +3054,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Ray dispatches cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->dispatchRays(*commandBuffer.backend_, desc);
         });
     }
@@ -2588,6 +3077,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Ray dispatches cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->dispatchRaysIndirect(*commandBuffer.backend_, desc);
         });
     }
@@ -2602,6 +3099,12 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_, *commandBuffer.backend_, "A rendering scope cannot begin inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->beginRendering(*commandBuffer.backend_, desc);
         });
@@ -2621,6 +3124,14 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "A rendering scope cannot end while conditional execution is active.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->endRendering(*commandBuffer.backend_);
         });
     }
@@ -2638,6 +3149,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Attachment clears cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->clearColorAttachment(*commandBuffer.backend_, attachmentIndex, clearValue, rectangles);
         });
@@ -2657,6 +3176,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Attachment clears cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->clearDepthStencilAttachment(*commandBuffer.backend_, aspects, depth, stencil, rectangles);
         });
@@ -3055,6 +3582,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto valid = detail::validateDrawIndexSupport(
+                    desc.drawIndexPrefix,
+                    backend_->capabilities(),
+                    "The device does not support draw-index prefixes in indirect mesh dispatches.");
+                !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
             return backend_->dispatchMeshIndirect(*commandBuffer.backend_, desc);
         });
     }
@@ -3068,6 +3603,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto valid = detail::validateDrawIndexSupport(
+                    desc.drawIndexPrefix,
+                    backend_->capabilities(),
+                    "The device does not support draw-index prefixes in indirect draws.");
+                !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
             return backend_->drawIndirect(*commandBuffer.backend_, desc);
         });
@@ -3083,6 +3626,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto valid = detail::validateDrawIndexSupport(
+                    desc.drawIndexPrefix,
+                    backend_->capabilities(),
+                    "The device does not support draw-index prefixes in indirect draws.");
+                !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
             return backend_->drawIndexedIndirect(*commandBuffer.backend_, desc);
         });
@@ -3220,6 +3771,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Query resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->resolveTimestamps(*commandBuffer.backend_, desc);
         });
     }
@@ -3281,6 +3840,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Query resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->resolveOcclusionQueries(*commandBuffer.backend_, desc);
         });
@@ -3344,6 +3911,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Query resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->resolvePipelineStatisticsQueries(*commandBuffer.backend_, desc);
         });
@@ -3409,6 +3984,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Query resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->resolveStreamOutputStatisticsQueries(*commandBuffer.backend_, desc);
         });
     }
@@ -3443,6 +4026,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure property writes cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->writeAccelerationStructureCompactedSize(
                 *commandBuffer.backend_, queryPool, queryIndex, source);
         });
@@ -3459,6 +4050,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Query resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->resolveAccelerationStructureCompactedSizes(*commandBuffer.backend_, desc);
         });
@@ -3494,6 +4093,14 @@ namespace rachis
             {
                 return valid;
             }
+            if (auto unconditional = rejectInsideConditionalExecution(
+                    *backend_,
+                    *commandBuffer.backend_,
+                    "Acceleration-structure property writes cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
+            }
             return backend_->writeAccelerationStructureSerializationInfo(
                 *commandBuffer.backend_, queryPool, queryIndex, source);
         });
@@ -3510,6 +4117,14 @@ namespace rachis
                 !valid)
             {
                 return valid;
+            }
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_,
+                                                     *commandBuffer.backend_,
+                                                     "Query resolves cannot be recorded inside conditional execution.");
+                !unconditional)
+            {
+                return unconditional;
             }
             return backend_->resolveAccelerationStructureSerializationInfo(*commandBuffer.backend_, desc);
         });

@@ -1,3 +1,4 @@
+#include "D3D12/D3D12LegacyTextureStates.h"
 #include "D3D12/D3D12TestHooks.h"
 #include "HeapAllocationCounter.h"
 #include "Rachis/Device.h"
@@ -2802,6 +2803,87 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
         return true;
     };
 
+    const auto expectedStageSupportsAccess = [](rachis::PipelineStage stage, rachis::Access access) noexcept {
+        if (access == rachis::Access::none || access == rachis::Access::common)
+        {
+            return stage != rachis::PipelineStage::none || access == rachis::Access::none;
+        }
+        const auto supports = [&](rachis::Access bit, rachis::PipelineStage allowed) {
+            return !rachis::hasAny(access, bit) || rachis::hasAny(stage, rachis::PipelineStage::all | allowed);
+        };
+        return supports(rachis::Access::vertexBuffer,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::vertexInput |
+                            rachis::PipelineStage::vertexShader) &&
+               supports(rachis::Access::constantBuffer,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::vertexShader |
+                            rachis::PipelineStage::pixelShader | rachis::PipelineStage::computeShader |
+                            rachis::PipelineStage::geometryShader | rachis::PipelineStage::hullShader |
+                            rachis::PipelineStage::domainShader | rachis::PipelineStage::taskShader |
+                            rachis::PipelineStage::meshShader | rachis::PipelineStage::rayTracingShader) &&
+               supports(rachis::Access::indexBuffer,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::vertexInput) &&
+               supports(rachis::Access::shaderResource,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::vertexShader |
+                            rachis::PipelineStage::pixelShader | rachis::PipelineStage::computeShader |
+                            rachis::PipelineStage::geometryShader | rachis::PipelineStage::hullShader |
+                            rachis::PipelineStage::domainShader | rachis::PipelineStage::taskShader |
+                            rachis::PipelineStage::meshShader | rachis::PipelineStage::rayTracingShader) &&
+               supports(rachis::Access::unorderedAccess,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::vertexShader |
+                            rachis::PipelineStage::pixelShader | rachis::PipelineStage::computeShader |
+                            rachis::PipelineStage::geometryShader | rachis::PipelineStage::hullShader |
+                            rachis::PipelineStage::domainShader | rachis::PipelineStage::taskShader |
+                            rachis::PipelineStage::meshShader | rachis::PipelineStage::rayTracingShader |
+                            rachis::PipelineStage::accelerationStructureCopy) &&
+               supports(rachis::Access::copySource | rachis::Access::copyDestination, rachis::PipelineStage::copy) &&
+               supports(rachis::Access::indirectArgument, rachis::PipelineStage::indirect) &&
+               supports(rachis::Access::predicate, rachis::PipelineStage::conditionalExecution) &&
+               supports(rachis::Access::shadingRateSource,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::pixelShader) &&
+               supports(rachis::Access::accelerationStructureBuildInput | rachis::Access::accelerationStructureScratch,
+                        rachis::PipelineStage::accelerationStructureBuild) &&
+               supports(rachis::Access::streamOutputWrite, rachis::PipelineStage::streamOutput) &&
+               supports(rachis::Access::renderTarget,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::renderTarget) &&
+               supports(rachis::Access::depthStencilRead | rachis::Access::depthStencilWrite,
+                        rachis::PipelineStage::draw | rachis::PipelineStage::depthStencil) &&
+               supports(rachis::Access::resolveSource | rachis::Access::resolveDestination,
+                        rachis::PipelineStage::resolve);
+    };
+
+    const auto expectedQueueSupportsScope = [](rachis::QueueType queue,
+                                               rachis::PipelineStage stage,
+                                               rachis::Access access) noexcept {
+        if (stage == rachis::PipelineStage::none && access != rachis::Access::none)
+        {
+            return false;
+        }
+        if (queue == rachis::QueueType::graphics)
+        {
+            return true;
+        }
+        const auto rawStages = static_cast<std::uint32_t>(stage);
+        const auto rawAccess = static_cast<std::uint32_t>(access);
+        if (queue == rachis::QueueType::compute)
+        {
+            const auto allowedStages = static_cast<std::uint32_t>(
+                rachis::PipelineStage::all | rachis::PipelineStage::computeShader | rachis::PipelineStage::copy |
+                rachis::PipelineStage::indirect | rachis::PipelineStage::conditionalExecution |
+                rachis::PipelineStage::accelerationStructureBuild | rachis::PipelineStage::rayTracingShader |
+                rachis::PipelineStage::accelerationStructureCopy);
+            const auto allowedAccess = static_cast<std::uint32_t>(
+                rachis::Access::common | rachis::Access::constantBuffer | rachis::Access::shaderResource |
+                rachis::Access::unorderedAccess | rachis::Access::copySource | rachis::Access::copyDestination |
+                rachis::Access::indirectArgument | rachis::Access::predicate |
+                rachis::Access::accelerationStructureBuildInput | rachis::Access::accelerationStructureScratch);
+            return (rawStages & ~allowedStages) == 0 && (rawAccess & ~allowedAccess) == 0;
+        }
+        const auto allowedStages = static_cast<std::uint32_t>(rachis::PipelineStage::all | rachis::PipelineStage::copy);
+        const auto allowedAccess = static_cast<std::uint32_t>(rachis::Access::common | rachis::Access::copySource |
+                                                              rachis::Access::copyDestination);
+        return (rawStages & ~allowedStages) == 0 && (rawAccess & ~allowedAccess) == 0;
+    };
+
     for (const auto queue : {rachis::QueueType::graphics, rachis::QueueType::compute, rachis::QueueType::copy})
     {
         for (const auto stage : stages)
@@ -2830,13 +2912,17 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
                     .accessBefore = rachis::Access::common,
                     .accessAfter = access,
                 };
+                const bool expectSupported =
+                    expectedQueueSupportsScope(queue, stage, access) && expectedStageSupportsAccess(stage, access);
                 const auto recorded = device.bufferBarrier(*probeCommand, into);
-                if (!recorded.has_value())
+                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(access));
+                if (!expectSupported)
                 {
+                    REQUIRE_FALSE(recorded.has_value());
                     CHECK(recorded.error().code == rachis::ErrorCode::invalidArgument);
                     continue;
                 }
-                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(access));
+                REQUIRE(recorded.has_value());
                 REQUIRE(device
                             .bufferBarrier(*probeCommand,
                                            {
@@ -2882,13 +2968,18 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
                     .layoutAfter = texCase.layout,
                     .subresources = subresources,
                 };
+                const bool expectSupported = queue == rachis::QueueType::graphics &&
+                                             expectedQueueSupportsScope(queue, stage, texCase.access) &&
+                                             expectedStageSupportsAccess(stage, texCase.access);
                 const auto recorded = device.textureBarrier(*probeCommand, into);
-                if (!recorded.has_value())
+                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(texCase.access));
+                if (!expectSupported)
                 {
+                    REQUIRE_FALSE(recorded.has_value());
                     CHECK(recorded.error().code == rachis::ErrorCode::invalidArgument);
                     continue;
                 }
-                CAPTURE(queue, static_cast<std::uint32_t>(stage), static_cast<std::uint32_t>(texCase.access));
+                REQUIRE(recorded.has_value());
                 REQUIRE(device
                             .textureBarrier(*probeCommand,
                                             {
@@ -2915,6 +3006,32 @@ TEST_CASE("D3D12 debug layer accepts every allowed enhanced barrier access and s
                 REQUIRE(device.wait(*submitted).has_value());
             }
         }
+    }
+
+    {
+        auto mixedCommand = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+        REQUIRE(mixedCommand.has_value());
+        REQUIRE(
+            device
+                .globalBarrier(*mixedCommand,
+                               {
+                                   .stagesBefore = rachis::PipelineStage::copy | rachis::PipelineStage::computeShader,
+                                   .stagesAfter = rachis::PipelineStage::computeShader,
+                                   .accessBefore = rachis::Access::shaderResource,
+                                   .accessAfter = rachis::Access::unorderedAccess,
+                               })
+                .has_value());
+        REQUIRE(device
+                    .copyBuffer(*mixedCommand,
+                                {
+                                    .source = *workSource,
+                                    .destination = *workDestination,
+                                    .size = 16,
+                                })
+                    .has_value());
+        auto submitted = device.submit(std::move(*mixedCommand));
+        REQUIRE(submitted.has_value());
+        REQUIRE(device.wait(*submitted).has_value());
     }
 
     if (scratchBuffer.has_value())
@@ -2983,7 +3100,6 @@ TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across s
 
     auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
     REQUIRE(command.has_value());
-    // 1. Transition COMMON -> COPY_DEST and copy initial data.
     REQUIRE(device
                 .bufferBarrier(*command,
                                {
@@ -2995,8 +3111,6 @@ TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across s
                                })
                 .has_value());
     REQUIRE(device.copyBuffer(*command, {.source = *upload, .destination = *buffer, .size = bufferSize}).has_value());
-    // 2. Second barrier in the same command list passes accessBefore = Access::common; tracked state (COPY_DEST)
-    // must be used instead of COMMON so D3D12 does not report BEFORE_AFTER_MISMATCH.
     REQUIRE(device
                 .bufferBarrier(*command,
                                {
@@ -3007,7 +3121,6 @@ TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across s
                                    .accessAfter = rachis::Access::unorderedAccess,
                                })
                 .has_value());
-    // 3. Repeated UAV access with accessBefore = Access::none emits a UAV barrier rather than COMMON -> UAV.
     REQUIRE(device
                 .bufferBarrier(*command,
                                {
@@ -3018,8 +3131,6 @@ TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across s
                                    .accessAfter = rachis::Access::unorderedAccess,
                                })
                 .has_value());
-    // 4. Transition into INDIRECT_ARGUMENT (which legacy D3D12 widens to INDIRECT_ARGUMENT | COPY_SOURCE),
-    // then transition out declaring only copySource -> common.
     REQUIRE(device
                 .bufferBarrier(*command,
                                {
@@ -3040,7 +3151,6 @@ TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across s
                                    .accessAfter = rachis::Access::common,
                                })
                 .has_value());
-    // 5. After returning to COMMON, implicit promotion to COPY_SOURCE works and copies out cleanly.
     REQUIRE(device.copyBuffer(*command, {.source = *buffer, .destination = *readback, .size = bufferSize}).has_value());
 
     auto submitted = device.submit(std::move(*command));
@@ -3056,4 +3166,42 @@ TEST_CASE("D3D12 legacy buffer barriers track intra-command-list states across s
     CHECK(diagnostics.warnings == 0);
     CHECK(diagnostics.errors == 0);
     CHECK(diagnostics.corruptions == 0);
+}
+
+TEST_CASE("D3D12 legacy buffer state tracking scales geometrically across thousands of distinct buffers",
+          "[size:small][rhi][d3d12][barrier][legacy]")
+{
+    constexpr std::size_t bufferCount = 4096;
+    rachis::d3d12::LegacyTextureStateRecording recording;
+
+    rachis::test::ThreadHeapAllocationCounter counter;
+    const auto allocations = counter.count([&] {
+        for (std::size_t index = bufferCount; index > 0; --index)
+        {
+            const auto* resource = reinterpret_cast<const ID3D12Resource*>(static_cast<std::uintptr_t>(index * 64U));
+            recording.reserveAdditionalBufferStates(1);
+            recording.setBufferState(resource,
+                                     (index % 2U) == 0U ? rachis::d3d12::LegacyResourceState::unorderedAccess
+                                                        : rachis::d3d12::LegacyResourceState::copyDest);
+        }
+    });
+
+    CHECK(recording.bufferStateCount() == bufferCount);
+    CHECK(allocations <= 24U);
+    for (std::size_t index = 1; index <= bufferCount; ++index)
+    {
+        const auto* resource = reinterpret_cast<const ID3D12Resource*>(static_cast<std::uintptr_t>(index * 64U));
+        const auto expected = (index % 2U) == 0U ? rachis::d3d12::LegacyResourceState::unorderedAccess
+                                                 : rachis::d3d12::LegacyResourceState::copyDest;
+        CHECK(recording.findBufferState(resource) == expected);
+    }
+
+    const auto* updatedResource = reinterpret_cast<const ID3D12Resource*>(static_cast<std::uintptr_t>(128U));
+    recording.setBufferState(updatedResource, rachis::d3d12::LegacyResourceState::common);
+    CHECK(recording.bufferStateCount() == bufferCount);
+    CHECK(recording.findBufferState(updatedResource) == rachis::d3d12::LegacyResourceState::common);
+
+    recording.clear();
+    CHECK(recording.bufferStateCount() == 0U);
+    CHECK_FALSE(recording.findBufferState(updatedResource).has_value());
 }

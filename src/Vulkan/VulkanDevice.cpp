@@ -1,5 +1,6 @@
 #include "Internal/VulkanDevice.h"
 
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 
 #ifdef RACHIS_TESTING
@@ -263,6 +264,8 @@ namespace rachis::vulkan
         if (initialized)
         {
             resources_.waitOnAllCommandsBeforeBarriers(waitsOnAllCommandsBeforeBarriers(record_));
+            resources_.enableConditionalRendering(capabilities_.conditionalExecution);
+            resources_.enableSeparateDepthStencilLayouts(record_.separateDepthStencilLayouts);
             const auto& nativeLimits = record_.properties.limits;
             const auto bufferLimits = vulkanBufferBindingLimits(nativeLimits);
             const VulkanDescriptorLimits descriptorLimits{
@@ -282,6 +285,24 @@ namespace rachis::vulkan
                 .maxDescriptorSetStorageImages = nativeLimits.maxDescriptorSetStorageImages,
                 .maxDescriptorSetAccelerationStructures = record_.maxDescriptorSetAccelerationStructures,
             };
+            const VulkanDescriptorLimits updateAfterBindLimits{
+                .maxPerStageDescriptorSamplers = record_.maxPerStageDescriptorUpdateAfterBindSamplers,
+                .maxPerStageDescriptorUniformBuffers = record_.maxPerStageDescriptorUpdateAfterBindUniformBuffers,
+                .maxPerStageDescriptorStorageBuffers = record_.maxPerStageDescriptorUpdateAfterBindStorageBuffers,
+                .maxPerStageDescriptorSampledImages = record_.maxPerStageDescriptorUpdateAfterBindSampledImages,
+                .maxPerStageDescriptorStorageImages = record_.maxPerStageDescriptorUpdateAfterBindStorageImages,
+                .maxPerStageDescriptorAccelerationStructures =
+                    record_.maxPerStageDescriptorUpdateAfterBindAccelerationStructures,
+                .maxPerStageResources = record_.maxPerStageUpdateAfterBindResources,
+                .maxDescriptorSetSamplers = record_.maxDescriptorSetUpdateAfterBindSamplers,
+                .maxDescriptorSetUniformBuffers = record_.maxDescriptorSetUpdateAfterBindUniformBuffers,
+                .maxDescriptorSetUniformBuffersDynamic = record_.maxDescriptorSetUpdateAfterBindUniformBuffersDynamic,
+                .maxDescriptorSetStorageBuffers = record_.maxDescriptorSetUpdateAfterBindStorageBuffers,
+                .maxDescriptorSetStorageBuffersDynamic = record_.maxDescriptorSetUpdateAfterBindStorageBuffersDynamic,
+                .maxDescriptorSetSampledImages = record_.maxDescriptorSetUpdateAfterBindSampledImages,
+                .maxDescriptorSetStorageImages = record_.maxDescriptorSetUpdateAfterBindStorageImages,
+                .maxDescriptorSetAccelerationStructures = record_.maxDescriptorSetUpdateAfterBindAccelerationStructures,
+            };
             const std::uint32_t maxDrawIndirectCount = nativeLimits.maxDrawIndirectCount != 0
                                                            ? nativeLimits.maxDrawIndirectCount
                                                            : (record_.multiDrawIndirect ? 65535U : 1U);
@@ -293,7 +314,13 @@ namespace rachis::vulkan
                                 queues_.maintenance4Enabled,
                                 queues_.shaderFeaturesEnabled,
                                 isolatesDynamicBuffers);
-            bindings_.initialize(device_, &table_, capabilities_, &instance_.table, bufferLimits, descriptorLimits);
+            bindings_.initialize(device_,
+                                 &table_,
+                                 capabilities_,
+                                 &instance_.table,
+                                 bufferLimits,
+                                 descriptorLimits,
+                                 updateAfterBindLimits);
             pipelines_.initialize(device_,
                                   &table_,
                                   record_.physical,
@@ -317,6 +344,8 @@ namespace rachis::vulkan
                                  bufferLimits,
                                  maxDrawIndirectCount,
                                  clipsScissorsToRenderArea(record_));
+            countedDispatch_.initialize(device_, &table_, &resources_, nativeLimits.maxComputeWorkGroupCount[0]);
+            graphics_.setCountedDispatchPass(&countedDispatch_);
             acceleration_.initialize(device_,
                                      &table_,
                                      &resources_,
@@ -424,6 +453,7 @@ namespace rachis::vulkan
         commands_.shutdown();
         swapchains_.shutdown();
         images_.shutdown();
+        countedDispatch_.shutdown();
         queries_.shutdown();
         pipelines_.shutdown();
         bindings_.shutdown();
@@ -647,35 +677,7 @@ namespace rachis::vulkan
     FormatProperties VulkanDevice::queryFormatProperties(Format format) const noexcept
     {
         auto properties = resources_.queryFormatProperties(format);
-        if (hasAny(properties.features, FormatFeature::depthStencilAttachment) &&
-            (supportsSampleCount(properties.sampleCounts, 2) || supportsSampleCount(properties.sampleCounts, 4) ||
-             supportsSampleCount(properties.sampleCounts, 8)))
-        {
-            properties.features |= FormatFeature::multisampleResolve;
-            auto mask = ResolveModeMask::none;
-            if ((record_.depthResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
-            {
-                mask = mask | ResolveModeMask::minimum;
-            }
-            if ((record_.depthResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0)
-            {
-                mask = mask | ResolveModeMask::maximum;
-            }
-            properties.depthResolveModes = mask;
-            if (format == Format::d24UnormS8Uint)
-            {
-                auto stencil = ResolveModeMask::none;
-                if ((record_.stencilResolveModes & VK_RESOLVE_MODE_MIN_BIT) != 0)
-                {
-                    stencil = stencil | ResolveModeMask::minimum;
-                }
-                if ((record_.stencilResolveModes & VK_RESOLVE_MODE_MAX_BIT) != 0)
-                {
-                    stencil = stencil | ResolveModeMask::maximum;
-                }
-                properties.stencilResolveModes = stencil;
-            }
-        }
+        applyVulkanDepthStencilResolveProperties(properties, format, record_);
         return properties;
     }
 
@@ -955,9 +957,84 @@ namespace rachis::vulkan
             return std::unexpected(
                 Error{ErrorCode::invalidArgument, 0, "The command buffer belongs to another device or backend."});
         }
+        submission_.collectGarbage();
         std::shared_ptr<VulkanCommandPoolState> owner{};
         const auto poolLock = lockCommandPoolIfPresent(*native, owner);
         return observe(acceleration_.updateTopLevelInPlace(*native, desc));
+    }
+
+    Result<AccelerationStructureInstanceLayout> VulkanDevice::queryAccelerationStructureInstanceLayout() const
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return std::unexpected(std::move(blocked.error()));
+        }
+        return acceleration_.instanceLayout();
+    }
+
+    Result<std::uint64_t> VulkanDevice::queryAccelerationStructureReference(
+        AccelerationStructureHandle bottomLevel) const
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return std::unexpected(std::move(blocked.error()));
+        }
+        return acceleration_.reference(bottomLevel);
+    }
+
+    Status VulkanDevice::buildTopLevelAccelerationStructureFromBuffer(
+        detail::BackendCommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferBuildDesc& desc)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto* native = asOwnedVulkanCommand(commandBuffer, deviceToken_);
+        if (native == nullptr)
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "The command buffer belongs to another device or backend."});
+        }
+        std::shared_ptr<VulkanCommandPoolState> owner{};
+        const auto poolLock = lockCommandPoolIfPresent(*native, owner);
+        return observe(acceleration_.buildTopLevelFromBuffer(*native, desc));
+    }
+
+    Status VulkanDevice::updateTopLevelAccelerationStructureFromBuffer(
+        detail::BackendCommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferUpdateDesc& desc)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto* native = asOwnedVulkanCommand(commandBuffer, deviceToken_);
+        if (native == nullptr)
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "The command buffer belongs to another device or backend."});
+        }
+        std::shared_ptr<VulkanCommandPoolState> owner{};
+        const auto poolLock = lockCommandPoolIfPresent(*native, owner);
+        return observe(acceleration_.updateTopLevelFromBuffer(*native, desc));
+    }
+
+    Status VulkanDevice::updateTopLevelAccelerationStructureInPlaceFromBuffer(
+        detail::BackendCommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto* native = asOwnedVulkanCommand(commandBuffer, deviceToken_);
+        if (native == nullptr)
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "The command buffer belongs to another device or backend."});
+        }
+        submission_.collectGarbage();
+        std::shared_ptr<VulkanCommandPoolState> owner{};
+        const auto poolLock = lockCommandPoolIfPresent(*native, owner);
+        return observe(acceleration_.updateTopLevelInPlaceFromBuffer(*native, desc));
     }
 
     Status VulkanDevice::compactAccelerationStructure(detail::BackendCommandBuffer& commandBuffer,
@@ -1373,6 +1450,25 @@ namespace rachis::vulkan
             resources_.copyBufferRegions((*locked)->native(), source, destination, regions, retainSink(**locked)));
     }
 
+    Status VulkanDevice::fillBuffer(detail::BackendCommandBuffer& commandBuffer,
+                                    BufferHandle buffer,
+                                    std::uint64_t offset,
+                                    std::uint64_t size,
+                                    std::uint32_t value)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto locked = lockLiveVulkanCommand(
+            commandBuffer, deviceToken_, "A buffer fill requires a live Vulkan command-buffer lease.");
+        if (!locked)
+        {
+            return std::unexpected(std::move(locked.error()));
+        }
+        return observe(resources_.fillBuffer((*locked)->native(), buffer, offset, size, value, retainSink(**locked)));
+    }
+
     Result<TextureTransferLayout> VulkanDevice::queryTextureTransferLayout(TextureHandle texture,
                                                                            const BufferTextureCopyRegion& region) const
     {
@@ -1462,6 +1558,23 @@ namespace rachis::vulkan
         }
         return observe(
             resources_.copyTextureRegions((*locked)->native(), source, destination, regions, retainSink(**locked)));
+    }
+
+    Status VulkanDevice::clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
+                                             TextureViewHandle view,
+                                             const StorageTextureClearValue& value)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto locked = lockLiveVulkanCommand(
+            commandBuffer, deviceToken_, "A storage-texture clear requires a live Vulkan command-buffer lease.");
+        if (!locked)
+        {
+            return std::unexpected(std::move(locked.error()));
+        }
+        return observe(resources_.clearStorageTexture((*locked)->native(), view, value, retainSink(**locked)));
     }
 
     Status VulkanDevice::resolveTexture(detail::BackendCommandBuffer& commandBuffer, const TextureResolve& resolve)
@@ -2324,6 +2437,35 @@ namespace rachis::vulkan
             return std::unexpected(std::move(native.error()));
         }
         return observe(graphics_.dispatchIndirect(**native, desc));
+    }
+
+    Status VulkanDevice::beginConditionalExecution(detail::BackendCommandBuffer& commandBuffer,
+                                                   const ConditionalExecutionDesc& desc)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        if (!native)
+        {
+            return std::unexpected(std::move(native.error()));
+        }
+        return observe(graphics_.beginConditionalExecution(**native, desc));
+    }
+
+    Status VulkanDevice::endConditionalExecution(detail::BackendCommandBuffer& commandBuffer)
+    {
+        if (auto blocked = requireActive(); !blocked)
+        {
+            return blocked;
+        }
+        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        if (!native)
+        {
+            return std::unexpected(std::move(native.error()));
+        }
+        return observe(graphics_.endConditionalExecution(**native));
     }
 
     Result<SurfaceHandle> VulkanDevice::createSurface(const SurfaceDesc& desc)

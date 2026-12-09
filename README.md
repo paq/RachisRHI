@@ -107,7 +107,7 @@ target_link_libraries(your_app PRIVATE Rachis::RHI)  # or Rachis::C for the C11 
 | [C ABI](docs/c-abi.md) | Versioning, opaque handles, lifetimes, texture leases, surfaces, and concurrency |
 | [Examples](examples/README.md) | Compute dispatch and offscreen PPM triangle across every backend |
 | [Tests](tests/README.md) | Suite layout, size/hardware labels, CTest filters, and authoring rules |
-| [TLA+ models](formal/tla/README.md) | 97 formal specifications, counterexample checks, and TLC runner usage |
+| [TLA+ models](formal/tla/README.md) | 101 formal specifications, counterexample checks, and TLC runner usage |
 | [Changelog](CHANGELOG.md) | Release history |
 
 ---

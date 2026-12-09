@@ -1130,7 +1130,8 @@ TEST_CASE("Vulkan copy queues reject depth and stencil buffer-texture copies the
     };
 
     for (const auto& [format, aspect] : {std::pair{rachis::Format::d32Float, rachis::TextureAspect::depth},
-                                         std::pair{rachis::Format::d24UnormS8Uint, rachis::TextureAspect::stencil}})
+                                         std::pair{rachis::Format::d24UnormS8Uint, rachis::TextureAspect::stencil},
+                                         std::pair{rachis::Format::d32FloatS8Uint, rachis::TextureAspect::stencil}})
     {
         CAPTURE(format, aspect);
         const auto features = device.queryFormatProperties(format);

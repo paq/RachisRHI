@@ -1,11 +1,13 @@
 #include "Internal/VulkanBindings.h"
 
 #include "Common/BindingPoolAccounting.h"
+#include "Internal/PortableValidation.h"
 #include "Internal/VulkanAcceleration.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanImageBarriers.h"
 #include "Internal/VulkanStageSupport.h"
 #include "Internal/VulkanValidationHelpers.h"
+#include "Vulkan/VulkanTestHooks.h"
 
 #include <algorithm>
 #include <cstring>
@@ -281,9 +283,9 @@ namespace rachis::vulkan
         const std::scoped_lock lock(state->mutex);
         if (state->device != VK_NULL_HANDLE && state->table != nullptr &&
             state->table->vkFreeDescriptorSets != nullptr && descriptorSet != VK_NULL_HANDLE &&
-            state->pool != VK_NULL_HANDLE)
+            nativePool != VK_NULL_HANDLE)
         {
-            state->table->vkFreeDescriptorSets(state->device, state->pool, 1, &descriptorSet);
+            state->table->vkFreeDescriptorSets(state->device, nativePool, 1, &descriptorSet);
             descriptorSet = VK_NULL_HANDLE;
         }
         if (!armed)
@@ -301,10 +303,17 @@ namespace rachis::vulkan
 
     VulkanBindingManager::BindingPoolState::~BindingPoolState()
     {
-        if (device != VK_NULL_HANDLE && table != nullptr && table->vkDestroyDescriptorPool != nullptr &&
-            pool != VK_NULL_HANDLE)
+        if (device == VK_NULL_HANDLE || table == nullptr || table->vkDestroyDescriptorPool == nullptr)
+        {
+            return;
+        }
+        if (pool != VK_NULL_HANDLE)
         {
             table->vkDestroyDescriptorPool(device, pool, nullptr);
+        }
+        if (updateAfterBindPool != VK_NULL_HANDLE)
+        {
+            table->vkDestroyDescriptorPool(device, updateAfterBindPool, nullptr);
         }
     }
 
@@ -327,16 +336,20 @@ namespace rachis::vulkan
                                           const DeviceCapabilities& capabilities,
                                           const VulkanInstanceTable* instanceTable,
                                           VulkanBufferBindingLimits bufferLimits,
-                                          VulkanDescriptorLimits descriptorLimits) noexcept
+                                          VulkanDescriptorLimits descriptorLimits,
+                                          VulkanDescriptorLimits updateAfterBindLimits) noexcept
     {
         device_ = device;
         table_ = table;
         instanceTable_ = instanceTable;
         partiallyBoundSupported_ = capabilities.partiallyBoundBindingArrays;
         variableDescriptorCountSupported_ = capabilities.variableDescriptorCountBindingArrays;
+        updateAfterBindSupported_ = capabilities.updateAfterBindBindingArrays;
         maxVariableResourceDescriptors_ = capabilities.limits.maxVariableResourceDescriptors;
         maxVariableSamplerDescriptors_ = capabilities.limits.maxVariableSamplerDescriptors;
+        maxVariableBufferDescriptors_ = capabilities.limits.maxVariableBufferDescriptors;
         descriptorLimits_ = descriptorLimits;
+        updateAfterBindLimits_ = updateAfterBindLimits;
         accelerationStructures_ = capabilities.rayTracing || capabilities.rayQuery;
         enabledShaderStages_ = enabledShaderStages(capabilities);
         bufferLimits_ = VulkanBufferBindingLimits{
@@ -383,6 +396,7 @@ namespace rachis::vulkan
         {
             bool partiallyBound = false;
             bool variableDescriptorCount = false;
+            bool updateAfterBind = false;
             bool accelerationStructures = false;
             ShaderStage shaderStages = coreShaderStages;
         };
@@ -414,6 +428,14 @@ namespace rachis::vulkan
                     "Partially-bound binding arrays require descriptor indexing.",
                 });
             }
+            if (hasAny(entry.flags, BindingFlag::updateAfterBind) && !support.updateAfterBind)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "Update-after-bind binding arrays require the descriptor-indexing update-after-bind features.",
+                });
+            }
             if (entry.type == BindingType::accelerationStructure && !support.accelerationStructures)
             {
                 return std::unexpected(Error{
@@ -437,7 +459,8 @@ namespace rachis::vulkan
         {
             const auto flags = static_cast<std::uint8_t>(entry.flags);
             const auto allowedFlags = static_cast<std::uint8_t>(BindingFlag::partiallyBound) |
-                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount);
+                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount) |
+                                      static_cast<std::uint8_t>(BindingFlag::updateAfterBind);
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
             const bool registerRangeOverflows =
@@ -472,7 +495,33 @@ namespace rachis::vulkan
                     "Dynamic buffer bindings cannot be partially bound or variable length.",
                 });
             }
+            if (hasAny(entry.flags, BindingFlag::updateAfterBind) && !detail::allowsUpdateAfterBind(entry.type))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Update-after-bind applies only to sampled-texture, storage-texture, and storage-buffer bindings.",
+                });
+            }
             return {};
+        }
+
+        [[nodiscard]] Result<bool> validateUpdateAfterBindLayout(const std::vector<BindingLayoutEntry>& entries)
+        {
+            const bool updateAfterBind = std::ranges::any_of(entries, [](const BindingLayoutEntry& entry) {
+                return hasAny(entry.flags, BindingFlag::updateAfterBind);
+            });
+            const bool dynamicBuffers = std::ranges::any_of(
+                entries, [](const BindingLayoutEntry& entry) { return isDynamicBuffer(entry.type); });
+            if (updateAfterBind && dynamicBuffers)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A binding layout with an update-after-bind entry cannot contain dynamic buffer bindings.",
+                });
+            }
+            return updateAfterBind;
         }
 
         [[nodiscard]] Result<std::optional<std::uint32_t>> findVariableBinding(
@@ -597,6 +646,12 @@ namespace rachis::vulkan
             {
                 native |= VK_DESCRIPTOR_BINDING_VARIABLE_DESCRIPTOR_COUNT_BIT;
             }
+            if (hasAny(flags, BindingFlag::updateAfterBind))
+            {
+                native |= VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+                          VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT |
+                          VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT;
+            }
             return native;
         }
 
@@ -698,15 +753,18 @@ namespace rachis::vulkan
             std::uint64_t storageBuffersDynamic = 0;
         };
 
-        void addDescriptors(DescriptorTotals& totals, const BindingLayoutEntry& entry, std::uint32_t count) noexcept
+        void addDescriptors(DescriptorTotals& totals,
+                            const BindingLayoutEntry& entry,
+                            std::uint32_t count,
+                            ShaderStage enabledStages) noexcept
         {
+            const auto visibility = entry.visibility & enabledStages;
             const auto limitClass = descriptorLimitClass(entry.type);
             if (!limitClass.has_value())
             {
                 return;
             }
             const auto classIndex = static_cast<std::size_t>(*limitClass);
-            totals.pipeline[classIndex] += count;
             if (entry.type == BindingType::dynamicUniformBuffer)
             {
                 totals.uniformBuffersDynamic += count;
@@ -715,9 +773,13 @@ namespace rachis::vulkan
             {
                 totals.storageBuffersDynamic += count;
             }
+            else
+            {
+                totals.pipeline[classIndex] += count;
+            }
             for (std::size_t stage = 0; stage < shaderStageBitCount; ++stage)
             {
-                if (!visibleToStage(entry.visibility, stage))
+                if (!visibleToStage(visibility, stage))
                 {
                     continue;
                 }
@@ -752,6 +814,19 @@ namespace rachis::vulkan
                                        [&](std::uint64_t count) { return count <= limits.maxPerStageResources; });
         }
 
+        [[nodiscard]] constexpr VulkanDescriptorLimits allSetsUpdateAfterBindLimits(
+            const VulkanDescriptorLimits& regular, const VulkanDescriptorLimits& updateAfterBind) noexcept
+        {
+            auto limits = updateAfterBind;
+            limits.maxDescriptorSetUniformBuffersDynamic =
+                (std::max)(regular.maxDescriptorSetUniformBuffersDynamic,
+                           updateAfterBind.maxDescriptorSetUniformBuffersDynamic);
+            limits.maxDescriptorSetStorageBuffersDynamic =
+                (std::max)(regular.maxDescriptorSetStorageBuffersDynamic,
+                           updateAfterBind.maxDescriptorSetStorageBuffersDynamic);
+            return limits;
+        }
+
         [[nodiscard]] constexpr std::uint64_t remainingDescriptors(std::uint32_t limit, std::uint64_t used) noexcept
         {
             return used >= limit ? 0 : limit - used;
@@ -760,7 +835,8 @@ namespace rachis::vulkan
         [[nodiscard]] std::uint32_t variableDescriptorCapacity(const std::vector<BindingLayoutEntry>& entries,
                                                                const BindingLayoutEntry& variable,
                                                                std::uint32_t classCapacity,
-                                                               const VulkanDescriptorLimits& limits) noexcept
+                                                               const VulkanDescriptorLimits& limits,
+                                                               ShaderStage enabledStages) noexcept
         {
             const auto limitClass = descriptorLimitClass(variable.type);
             if (!limitClass.has_value())
@@ -772,7 +848,7 @@ namespace rachis::vulkan
             {
                 if (!hasAny(entry.flags, BindingFlag::variableDescriptorCount))
                 {
-                    addDescriptors(fixed, entry, entry.count);
+                    addDescriptors(fixed, entry, entry.count, enabledStages);
                 }
             }
             const auto classIndex = static_cast<std::size_t>(*limitClass);
@@ -782,7 +858,7 @@ namespace rachis::vulkan
                                            fixed.pipeline[classIndex]));
             for (std::size_t stage = 0; stage < shaderStageBitCount; ++stage)
             {
-                if (!visibleToStage(variable.visibility, stage))
+                if (!visibleToStage(variable.visibility & enabledStages, stage))
                 {
                     continue;
                 }
@@ -860,7 +936,9 @@ namespace rachis::vulkan
         const VkDescriptorSetLayoutCreateInfo createInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO,
             .pNext = native->flags.empty() ? nullptr : &flagsInfo,
-            .flags = {},
+            .flags = record.updateAfterBind
+                         ? VkDescriptorSetLayoutCreateFlags{VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT}
+                         : VkDescriptorSetLayoutCreateFlags{},
             .bindingCount = static_cast<std::uint32_t>(native->bindings.size()),
             .pBindings = native->bindings.empty() ? nullptr : native->bindings.data(),
         };
@@ -889,6 +967,7 @@ namespace rachis::vulkan
         const BindingLayoutSupport support{
             .partiallyBound = partiallyBoundSupported_,
             .variableDescriptorCount = variableDescriptorCountSupported_,
+            .updateAfterBind = updateAfterBindSupported_,
             .accelerationStructures = accelerationStructures_,
             .shaderStages = enabledShaderStages_,
         };
@@ -912,6 +991,12 @@ namespace rachis::vulkan
             return std::unexpected(std::move(variableBinding.error()));
         }
         record->variableBinding = *variableBinding;
+        auto updateAfterBind = validateUpdateAfterBindLayout(record->entries);
+        if (!updateAfterBind)
+        {
+            return std::unexpected(std::move(updateAfterBind.error()));
+        }
+        record->updateAfterBind = *updateAfterBind;
         auto counts = validateRegisterRangesAndCountDescriptors(record->entries);
         if (!counts)
         {
@@ -924,9 +1009,14 @@ namespace rachis::vulkan
         {
             const auto* variable = findEntry(record->entries, *record->variableBinding);
             const auto classCapacity = variable->type == BindingType::sampler ? maxVariableSamplerDescriptors_
+                                       : isBufferType(variable->type)         ? maxVariableBufferDescriptors_
                                                                               : maxVariableResourceDescriptors_;
             record->variableDescriptorCapacity =
-                variableDescriptorCapacity(record->entries, *variable, classCapacity, descriptorLimits_);
+                variableDescriptorCapacity(record->entries,
+                                           *variable,
+                                           classCapacity,
+                                           record->updateAfterBind ? updateAfterBindLimits_ : descriptorLimits_,
+                                           enabledShaderStages_);
         }
 
         if (table_ == nullptr || table_->vkCreateDescriptorSetLayout == nullptr || device_ == VK_NULL_HANDLE)
@@ -1039,19 +1129,22 @@ namespace rachis::vulkan
 
     Status VulkanBindingManager::createNativeDescriptorPool(BindingPoolState& state,
                                                             std::span<const VkDescriptorPoolSize> poolSizes,
-                                                            std::uint32_t maxSets) const
+                                                            std::uint32_t maxSets,
+                                                            VkDescriptorPoolCreateFlags extraFlags,
+                                                            VkDescriptorPool& target) const
     {
         const VkDescriptorPoolCreateInfo createInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO,
             .pNext = {},
-            .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT,
+            .flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT | extraFlags,
             .maxSets = maxSets,
             .poolSizeCount = static_cast<std::uint32_t>(poolSizes.size()),
             .pPoolSizes = poolSizes.empty() ? nullptr : poolSizes.data(),
         };
-        const auto created = table_->vkCreateDescriptorPool(device_, &createInfo, nullptr, &state.pool);
+        const auto created = table_->vkCreateDescriptorPool(device_, &createInfo, nullptr, &target);
         if (created != VK_SUCCESS)
         {
+            target = VK_NULL_HANDLE;
             return std::unexpected(makeVulkanError(vulkanResultErrorCode(created), created, "vkCreateDescriptorPool"));
         }
         if (!state.label.empty())
@@ -1059,10 +1152,31 @@ namespace rachis::vulkan
             setVulkanObjectName(instanceTable_,
                                 device_,
                                 VK_OBJECT_TYPE_DESCRIPTOR_POOL,
-                                reinterpret_cast<std::uint64_t>(state.pool),
+                                reinterpret_cast<std::uint64_t>(target),
                                 state.label.c_str());
         }
         return {};
+    }
+
+    Result<VkDescriptorPool> VulkanBindingManager::nativePoolLocked(BindingPoolState& pool, bool updateAfterBind) const
+    {
+        if (!updateAfterBind)
+        {
+            return pool.pool;
+        }
+        if (pool.updateAfterBindPool == VK_NULL_HANDLE)
+        {
+            auto created = createNativeDescriptorPool(pool,
+                                                      pool.nativeSizes,
+                                                      pool.nativeMaxSets,
+                                                      VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT,
+                                                      pool.updateAfterBindPool);
+            if (!created)
+            {
+                return std::unexpected(std::move(created.error()));
+            }
+        }
+        return pool.updateAfterBindPool;
     }
 
     Result<BindingPoolHandle> VulkanBindingManager::createBindingPool(const BindingPoolDesc& desc)
@@ -1104,14 +1218,13 @@ namespace rachis::vulkan
         state->maxBindingSets = desc.maxBindingSets;
         state->label = std::string(desc.label);
         state->descriptorCapacity = plan->descriptorCapacity;
-        auto created = createNativeDescriptorPool(
-            *state,
-            plan->nativeSizes,
-            nativeDescriptorSetCapacity(desc.maxBindingSets, plan->nativeDescriptorCapacity));
+        state->nativeMaxSets = nativeDescriptorSetCapacity(desc.maxBindingSets, plan->nativeDescriptorCapacity);
+        auto created = createNativeDescriptorPool(*state, plan->nativeSizes, state->nativeMaxSets, 0, state->pool);
         if (!created)
         {
             return std::unexpected(std::move(created.error()));
         }
+        state->nativeSizes = std::move(plan->nativeSizes);
         const std::scoped_lock lock(mutex_);
         return pools_.emplace(std::move(state));
     }
@@ -1178,11 +1291,13 @@ namespace rachis::vulkan
                 });
             }
             slot.resource = std::monostate{};
+            slot.swapchainView = false;
             slot.keepAlive.reset();
             slot.buffer = VK_NULL_HANDLE;
             slot.imageView = VK_NULL_HANDLE;
             slot.sampler = VK_NULL_HANDLE;
             slot.accelerationStructure = VK_NULL_HANDLE;
+            slot.accelerationStructureUse = {};
             slot.range = 0;
             slot.bufferSize = 0;
             return {};
@@ -1225,9 +1340,26 @@ namespace rachis::vulkan
             slot.imageView = VK_NULL_HANDLE;
             slot.sampler = VK_NULL_HANDLE;
             slot.accelerationStructure = VK_NULL_HANDLE;
+            slot.accelerationStructureUse = {};
             slot.range = *size;
             slot.bufferSize = source->desc.size;
             return {};
+        }
+
+        struct SwapchainViewBinding final
+        {
+            std::shared_ptr<void> view;
+            std::shared_ptr<VulkanSwapchainImageLease> lease;
+        };
+
+        [[nodiscard]] std::shared_ptr<VulkanSwapchainImageLease> swapchainViewLease(
+            const VulkanBindingManager::BindingSlot& slot)
+        {
+            if (!slot.swapchainView || slot.keepAlive == nullptr)
+            {
+                return nullptr;
+            }
+            return static_cast<const SwapchainViewBinding*>(slot.keepAlive.get())->lease;
         }
 
         [[nodiscard]] Status bindTextureView(VulkanResourceAllocator& resources,
@@ -1259,11 +1391,17 @@ namespace rachis::vulkan
                 });
             }
             slot.resource = *handle;
-            slot.keepAlive = std::move(view->keepAlive);
+            slot.swapchainView = view->swapchainLease != nullptr;
+            slot.keepAlive = slot.swapchainView ? std::make_shared<SwapchainViewBinding>(SwapchainViewBinding{
+                                                      .view = std::move(view->keepAlive),
+                                                      .lease = std::move(view->swapchainLease),
+                                                  })
+                                                : std::move(view->keepAlive);
             slot.buffer = VK_NULL_HANDLE;
             slot.imageView = view->view;
             slot.sampler = VK_NULL_HANDLE;
             slot.accelerationStructure = VK_NULL_HANDLE;
+            slot.accelerationStructureUse = {};
             slot.range = 0;
             slot.bufferSize = 0;
             return {};
@@ -1309,6 +1447,7 @@ namespace rachis::vulkan
             slot.imageView = VK_NULL_HANDLE;
             slot.sampler = VK_NULL_HANDLE;
             slot.accelerationStructure = source->accelerationStructure;
+            slot.accelerationStructureUse = std::move(source->use);
             slot.range = 0;
             slot.bufferSize = 0;
             return {};
@@ -1338,6 +1477,7 @@ namespace rachis::vulkan
             slot.imageView = VK_NULL_HANDLE;
             slot.sampler = sampler->sampler;
             slot.accelerationStructure = VK_NULL_HANDLE;
+            slot.accelerationStructureUse = {};
             slot.range = 0;
             slot.bufferSize = 0;
             return {};
@@ -1369,10 +1509,34 @@ namespace rachis::vulkan
             return bindSampler(sources.resources, write, slot);
         }
 
+        [[nodiscard]] Status rejectSwapchainViewUpdate(const std::vector<BindingLayoutEntry>& entries,
+                                                       const BindingWrite& write,
+                                                       const VulkanBindingManager::BindingSlot& slot)
+        {
+            const auto* entry = findEntry(entries, write.binding);
+            if (slot.swapchainView && entry != nullptr && hasAny(entry->flags, BindingFlag::updateAfterBind))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "updateBindingSet cannot write a view of a swapchain image to an update-after-bind entry; "
+                    "write it in createBindingSet instead.",
+                });
+            }
+            return {};
+        }
+
+        enum class WriteSource : std::uint8_t
+        {
+            creation,
+            update,
+        };
+
         [[nodiscard]] Status applyWrites(const BindingResourceSources& sources,
                                          const std::vector<BindingLayoutEntry>& entries,
                                          std::uint32_t variableDescriptorCount,
                                          std::span<const BindingWrite> writes,
+                                         WriteSource source,
                                          std::vector<VulkanBindingManager::BindingSlot>& slots)
         {
             std::vector<bool> written(slots.size(), false);
@@ -1402,6 +1566,13 @@ namespace rachis::vulkan
                 if (!bound)
                 {
                     return bound;
+                }
+                if (source == WriteSource::update)
+                {
+                    if (auto allowed = rejectSwapchainViewUpdate(entries, write, slot); !allowed)
+                    {
+                        return allowed;
+                    }
                 }
                 written[*index] = true;
             }
@@ -1453,6 +1624,84 @@ namespace rachis::vulkan
             return dynamicBuffers;
         }
 
+        [[nodiscard]] std::shared_ptr<const std::vector<VulkanAccelerationStructureUse>>
+        collectAccelerationStructureUses(const std::vector<VulkanBindingManager::BindingSlot>& slots)
+        {
+            std::vector<VulkanAccelerationStructureUse> uses;
+            for (const auto& slot : slots)
+            {
+                if (slot.type == BindingType::accelerationStructure && slot.accelerationStructureUse.version != nullptr)
+                {
+                    uses.push_back(slot.accelerationStructureUse);
+                }
+            }
+            if (uses.empty())
+            {
+                return nullptr;
+            }
+            return std::make_shared<const std::vector<VulkanAccelerationStructureUse>>(std::move(uses));
+        }
+
+        [[nodiscard]] std::shared_ptr<const VulkanBindingManager::SwapchainViewLeases> collectSwapchainViews(
+            const std::vector<VulkanBindingManager::BindingSlot>& slots)
+        {
+            VulkanBindingManager::SwapchainViewLeases views;
+            for (const auto& slot : slots)
+            {
+                const auto lease = swapchainViewLease(slot);
+                if (lease == nullptr)
+                {
+                    continue;
+                }
+                if (const auto found = std::ranges::find(views.leases, lease); found != views.leases.end())
+                {
+                    ++views.slotCounts[static_cast<std::size_t>(found - views.leases.begin())];
+                    continue;
+                }
+                views.leases.push_back(lease);
+                views.slotCounts.push_back(1);
+            }
+            if (views.leases.empty())
+            {
+                return nullptr;
+            }
+            return std::make_shared<const VulkanBindingManager::SwapchainViewLeases>(std::move(views));
+        }
+
+        [[nodiscard]] std::shared_ptr<const VulkanBindingManager::SwapchainViewLeases> swapchainViewsAfterInPlaceWrites(
+            const std::shared_ptr<const VulkanBindingManager::SwapchainViewLeases>& current,
+            std::span<const VulkanBindingManager::StagedSlot> staged)
+        {
+            if (current == nullptr ||
+                std::ranges::all_of(staged, [](const auto& write) { return write.replacedSwapchainLease == nullptr; }))
+            {
+                return current;
+            }
+            auto kept = *current;
+#ifdef RACHIS_TESTING
+            test::inPlaceSwapchainLeaseCopies().fetch_add(kept.leases.size(), std::memory_order_relaxed);
+#endif
+            for (const auto& write : staged)
+            {
+                const auto found = std::ranges::find(kept.leases, write.replacedSwapchainLease);
+                if (write.replacedSwapchainLease == nullptr || found == kept.leases.end())
+                {
+                    continue;
+                }
+                const auto index = static_cast<std::size_t>(found - kept.leases.begin());
+                if (--kept.slotCounts[index] == 0)
+                {
+                    kept.leases.erase(found);
+                    kept.slotCounts.erase(kept.slotCounts.begin() + static_cast<std::ptrdiff_t>(index));
+                }
+            }
+            if (kept.leases.empty())
+            {
+                return nullptr;
+            }
+            return std::make_shared<const VulkanBindingManager::SwapchainViewLeases>(std::move(kept));
+        }
+
         [[nodiscard]] std::vector<VulkanBindingManager::BindingSlot> makeSlots(
             const std::vector<BindingLayoutEntry>& entries, std::uint32_t variableDescriptorCount)
         {
@@ -1468,6 +1717,85 @@ namespace rachis::vulkan
             return slots;
         }
 
+        class DescriptorWriteBatch final
+        {
+        public:
+            explicit DescriptorWriteBatch(std::size_t capacity)
+                : buffers_(capacity), images_(capacity), accelerationWrites_(capacity)
+            {
+                writes_.reserve(capacity);
+            }
+
+            void append(const BindingLayoutEntry& entry,
+                        std::uint32_t element,
+                        const VulkanBindingManager::BindingSlot& slot,
+                        std::size_t storageIndex,
+                        VkDescriptorSet set)
+            {
+                VkWriteDescriptorSet write{};
+                write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+                write.dstSet = set;
+                write.dstBinding = entry.binding;
+                write.dstArrayElement = element;
+                write.descriptorCount = 1;
+                write.descriptorType = nativeDescriptorType(entry.type);
+
+                if (isBufferType(entry.type))
+                {
+                    buffers_[storageIndex] = VkDescriptorBufferInfo{
+                        .buffer = slot.buffer,
+                        .offset = std::get<BufferBinding>(slot.resource).offset,
+                        .range = slot.range,
+                    };
+                    write.pBufferInfo = &buffers_[storageIndex];
+                }
+                else if (entry.type == BindingType::sampledTexture || entry.type == BindingType::storageTexture)
+                {
+                    images_[storageIndex] = VkDescriptorImageInfo{
+                        .sampler = {},
+                        .imageView = slot.imageView,
+                        .imageLayout = shaderImageDescriptorLayout,
+                    };
+                    write.pImageInfo = &images_[storageIndex];
+                }
+                else if (entry.type == BindingType::accelerationStructure)
+                {
+                    accelerationWrites_[storageIndex] = VkWriteDescriptorSetAccelerationStructureKHR{
+                        .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
+                        .pNext = {},
+                        .accelerationStructureCount = 1,
+                        .pAccelerationStructures = &slot.accelerationStructure,
+                    };
+                    write.pNext = &accelerationWrites_[storageIndex];
+                }
+                else
+                {
+                    images_[storageIndex] = VkDescriptorImageInfo{
+                        .sampler = slot.sampler,
+                        .imageView = {},
+                        .imageLayout = {},
+                    };
+                    write.pImageInfo = &images_[storageIndex];
+                }
+                writes_.push_back(write);
+            }
+
+            void submit(const VolkDeviceTable& table, VkDevice device) const
+            {
+                if (!writes_.empty())
+                {
+                    table.vkUpdateDescriptorSets(
+                        device, static_cast<std::uint32_t>(writes_.size()), writes_.data(), 0, nullptr);
+                }
+            }
+
+        private:
+            std::vector<VkDescriptorBufferInfo> buffers_;
+            std::vector<VkDescriptorImageInfo> images_;
+            std::vector<VkWriteDescriptorSetAccelerationStructureKHR> accelerationWrites_;
+            std::vector<VkWriteDescriptorSet> writes_;
+        };
+
         [[nodiscard]] Status writeDescriptorSet(const VolkDeviceTable& table,
                                                 VkDevice device,
                                                 const std::vector<BindingLayoutEntry>& entries,
@@ -1475,11 +1803,7 @@ namespace rachis::vulkan
                                                 std::uint32_t variableDescriptorCount,
                                                 VkDescriptorSet set)
         {
-            std::vector<VkDescriptorBufferInfo> buffers(slots.size());
-            std::vector<VkDescriptorImageInfo> images(slots.size());
-            std::vector<VkWriteDescriptorSetAccelerationStructureKHR> accelerationWrites(slots.size());
-            std::vector<VkWriteDescriptorSet> writes;
-            writes.reserve(slots.size());
+            DescriptorWriteBatch batch(slots.size());
             std::size_t slotIndex = 0;
             for (const auto& entry : entries)
             {
@@ -1491,60 +1815,41 @@ namespace rachis::vulkan
                     {
                         continue;
                     }
-                    VkWriteDescriptorSet write{};
-                    write.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-                    write.dstSet = set;
-                    write.dstBinding = entry.binding;
-                    write.dstArrayElement = element;
-                    write.descriptorCount = 1;
-                    write.descriptorType = nativeDescriptorType(entry.type);
-
-                    if (isBufferType(entry.type))
-                    {
-                        buffers[slotIndex] = VkDescriptorBufferInfo{
-                            .buffer = slot.buffer,
-                            .offset = std::get<BufferBinding>(slot.resource).offset,
-                            .range = slot.range,
-                        };
-                        write.pBufferInfo = &buffers[slotIndex];
-                    }
-                    else if (entry.type == BindingType::sampledTexture || entry.type == BindingType::storageTexture)
-                    {
-                        images[slotIndex] = VkDescriptorImageInfo{
-                            .sampler = {},
-                            .imageView = slot.imageView,
-                            .imageLayout = shaderImageDescriptorLayout,
-                        };
-                        write.pImageInfo = &images[slotIndex];
-                    }
-                    else if (entry.type == BindingType::accelerationStructure)
-                    {
-                        accelerationWrites[slotIndex] = VkWriteDescriptorSetAccelerationStructureKHR{
-                            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET_ACCELERATION_STRUCTURE_KHR,
-                            .pNext = {},
-                            .accelerationStructureCount = 1,
-                            .pAccelerationStructures = &slot.accelerationStructure,
-                        };
-                        write.pNext = &accelerationWrites[slotIndex];
-                    }
-                    else
-                    {
-                        images[slotIndex] = VkDescriptorImageInfo{
-                            .sampler = slot.sampler,
-                            .imageView = {},
-                            .imageLayout = {},
-                        };
-                        write.pImageInfo = &images[slotIndex];
-                    }
-                    writes.push_back(write);
+                    batch.append(entry, element, slot, slotIndex, set);
                 }
             }
-            if (!writes.empty())
-            {
-                table.vkUpdateDescriptorSets(
-                    device, static_cast<std::uint32_t>(writes.size()), writes.data(), 0, nullptr);
-            }
+            batch.submit(table, device);
             return {};
+        }
+
+        void writeStagedDescriptors(const VolkDeviceTable& table,
+                                    VkDevice device,
+                                    const std::vector<BindingLayoutEntry>& entries,
+                                    std::span<const VulkanBindingManager::StagedSlot> staged,
+                                    std::span<const BindingWrite> writes,
+                                    VkDescriptorSet set)
+        {
+            DescriptorWriteBatch batch(staged.size());
+            for (std::size_t index = 0; index < staged.size(); ++index)
+            {
+                const auto& write = writes[staged[index].write];
+                const auto* entry = findEntry(entries, write.binding);
+                if (entry == nullptr || std::holds_alternative<std::monostate>(staged[index].slot.resource))
+                {
+                    continue;
+                }
+                batch.append(*entry, write.arrayElement, staged[index].slot, index, set);
+            }
+            batch.submit(table, device);
+        }
+
+        [[nodiscard]] bool writesOnlyUpdateAfterBindEntries(const std::vector<BindingLayoutEntry>& entries,
+                                                            std::span<const BindingWrite> writes) noexcept
+        {
+            return std::ranges::all_of(writes, [&](const BindingWrite& write) {
+                const auto* entry = findEntry(entries, write.binding);
+                return entry != nullptr && hasAny(entry->flags, BindingFlag::updateAfterBind);
+            });
         }
 
         [[nodiscard]] Status validateVariableDescriptorCount(bool layoutHasVariableBinding,
@@ -1668,6 +1973,16 @@ namespace rachis::vulkan
         };
     }
 
+    VulkanBindingManager::BindingSetVersion::~BindingSetVersion()
+    {
+        auto following = std::move(next);
+        while (following != nullptr && following.use_count() == 1)
+        {
+            auto after = std::move(following->next);
+            following = std::move(after);
+        }
+    }
+
     std::shared_ptr<VulkanBindingManager::BindingSetVersion> VulkanBindingManager::makeUnallocatedVersion(
         std::shared_ptr<BindingLayoutRecord> layout,
         std::shared_ptr<BindingPoolState> pool,
@@ -1684,15 +1999,21 @@ namespace rachis::vulkan
         version->pool = std::move(pool);
         version->poolSet = std::move(poolSet);
         version->versionLease = std::move(versionLease);
-        version->slots = std::move(slots);
-        version->dynamicBuffers = collectDynamicBuffers(version->slots);
+        version->slots = std::make_shared<std::vector<BindingSlot>>(std::move(slots));
+        version->dynamicBuffers = collectDynamicBuffers(*version->slots);
+        version->accelerationStructureUses = collectAccelerationStructureUses(*version->slots);
+        version->swapchainViews = collectSwapchainViews(*version->slots);
         version->variableDescriptorCount = variableDescriptorCount;
         return version;
     }
 
     Status VulkanBindingManager::allocateNativeSetLocked(BindingSetVersion& version) const
     {
-        auto& pool = *version.pool;
+        auto nativePool = nativePoolLocked(*version.pool, version.layout->updateAfterBind);
+        if (!nativePool)
+        {
+            return std::unexpected(std::move(nativePool.error()));
+        }
         VkDescriptorSetVariableDescriptorCountAllocateInfo variableAllocate{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_VARIABLE_DESCRIPTOR_COUNT_ALLOCATE_INFO,
             .pNext = {},
@@ -1702,7 +2023,7 @@ namespace rachis::vulkan
         const VkDescriptorSetAllocateInfo allocateInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO,
             .pNext = version.layout->variableBinding.has_value() ? &variableAllocate : nullptr,
-            .descriptorPool = pool.pool,
+            .descriptorPool = *nativePool,
             .descriptorSetCount = 1,
             .pSetLayouts = &version.layout->keepAlive->setLayout,
         };
@@ -1714,6 +2035,7 @@ namespace rachis::vulkan
             return std::unexpected(
                 makeVulkanError(vulkanResultErrorCode(allocated), allocated, "vkAllocateDescriptorSets"));
         }
+        lease.nativePool = *nativePool;
         return {};
     }
 
@@ -1806,7 +2128,8 @@ namespace rachis::vulkan
             .bufferLimits = bufferLimits_,
         };
         auto slots = makeSlots(layout->entries, desc.variableDescriptorCount);
-        auto applied = applyWrites(sources, layout->entries, desc.variableDescriptorCount, desc.writes, slots);
+        auto applied = applyWrites(
+            sources, layout->entries, desc.variableDescriptorCount, desc.writes, WriteSource::creation, slots);
         if (!applied)
         {
             return std::unexpected(std::move(applied.error()));
@@ -1837,7 +2160,7 @@ namespace rachis::vulkan
         auto written = writeDescriptorSet(*table_,
                                           device_,
                                           layout->entries,
-                                          version->slots,
+                                          *version->slots,
                                           version->variableDescriptorCount,
                                           version->versionLease->descriptorSet);
         if (!written)
@@ -1908,6 +2231,8 @@ namespace rachis::vulkan
                                                            std::span<const BindingWrite> writes)
     {
         const auto prepared = countWrittenDescriptorsByTable(current->layout->entries, writes);
+        const auto published =
+            countLogicalDescriptorsByTable(current->layout->entries, version->variableDescriptorCount);
 
         auto updated = std::make_shared<BindingSetRecord>();
         updated->layout = current->layout;
@@ -1968,11 +2293,157 @@ namespace rachis::vulkan
                 }
                 nextLease.armed = true;
             }
-            const DescriptorTableCounts published{
-                .resource = current->layout->resourceDescriptorCount,
-                .sampler = current->layout->samplerDescriptorCount,
-            };
             recordPublishedDescriptors(statistics_, prepared, published);
+            retired = std::exchange(*stored, std::move(updated));
+        }
+        return {};
+    }
+
+    std::vector<VulkanBindingManager::BindingSlot> VulkanBindingManager::snapshotSlots(
+        const BindingSetRecord& record) const
+    {
+        const std::shared_lock lock(mutex_);
+        return *record.version->slots;
+    }
+
+    Result<std::vector<VulkanBindingManager::StagedSlot>> VulkanBindingManager::stageSlots(
+        VulkanResourceAllocator& resources, const BindingSetRecord& record, std::span<const BindingWrite> writes) const
+    {
+        const auto& entries = record.layout->entries;
+        const auto variableDescriptorCount = record.version->variableDescriptorCount;
+        std::vector<StagedSlot> staged;
+        staged.reserve(writes.size());
+        for (std::size_t index = 0; index < writes.size(); ++index)
+        {
+            const auto slotIndex = findSlotIndex(entries, variableDescriptorCount, writes[index]);
+            if (!slotIndex.has_value())
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A binding write references an unknown binding or out-of-range array element.",
+                });
+            }
+            staged.push_back(StagedSlot{.index = *slotIndex, .write = index});
+        }
+        std::ranges::sort(staged, {}, &StagedSlot::index);
+        if (std::ranges::adjacent_find(staged, {}, &StagedSlot::index) != staged.end())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A binding update cannot write the same descriptor element more than once.",
+            });
+        }
+        {
+            const std::shared_lock lock(mutex_);
+            const auto& table = *record.version->slots;
+            for (auto& slot : staged)
+            {
+                slot.slot = table[slot.index];
+                slot.replacedSwapchainLease = swapchainViewLease(slot.slot);
+            }
+        }
+        const BindingResourceSources sources{
+            .resources = resources,
+            .acceleration = accelerationManager_,
+            .bufferLimits = bufferLimits_,
+        };
+        for (auto& slot : staged)
+        {
+            const auto& write = writes[slot.write];
+            auto bound = std::holds_alternative<std::monostate>(write.resource)
+                             ? clearPartiallyBoundSlot(entries, write.binding, slot.slot)
+                             : bindResource(sources, write, slot.slot);
+            if (!bound)
+            {
+                return std::unexpected(std::move(bound.error()));
+            }
+            if (auto allowed = rejectSwapchainViewUpdate(entries, write, slot.slot); !allowed)
+            {
+                return std::unexpected(std::move(allowed.error()));
+            }
+        }
+        return staged;
+    }
+
+    Status VulkanBindingManager::publishInPlaceUpdate(BindingSetHandle set,
+                                                      const std::shared_ptr<BindingSetRecord>& current,
+                                                      std::vector<StagedSlot> staged,
+                                                      std::span<const BindingWrite> writes)
+    {
+        auto& currentVersion = *current->version;
+        if (currentVersion.versionLease == nullptr || currentVersion.versionLease->descriptorSet == VK_NULL_HANDLE)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "The binding set has no native descriptor set to update in place.",
+            });
+        }
+        auto version = std::make_shared<BindingSetVersion>();
+        version->layout = currentVersion.layout;
+        version->pool = currentVersion.pool;
+        version->poolSet = currentVersion.poolSet;
+        version->versionLease = currentVersion.versionLease;
+        version->slots = currentVersion.slots;
+        version->dynamicBuffers = currentVersion.dynamicBuffers;
+        version->accelerationStructureUses = currentVersion.accelerationStructureUses;
+        version->swapchainViews = swapchainViewsAfterInPlaceWrites(currentVersion.swapchainViews, staged);
+        version->variableDescriptorCount = currentVersion.variableDescriptorCount;
+
+        std::vector<BindingSlot> superseded;
+        superseded.reserve(staged.size());
+
+        auto updated = std::make_shared<BindingSetRecord>();
+        updated->layout = current->layout;
+        updated->poolSet = current->poolSet;
+        updated->version = version;
+        updated->label = current->label;
+
+        const auto written = countWrittenDescriptorsByTable(current->layout->entries, writes);
+        std::shared_ptr<BindingSetRecord> retired;
+        {
+            const std::scoped_lock lock(mutex_);
+            auto* stored = sets_.find(set);
+            if (stored == nullptr)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The binding set was destroyed while an update was being prepared.",
+                });
+            }
+            if (*stored != current)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidState,
+                    0,
+                    "A concurrent binding set update published a newer version.",
+                });
+            }
+            {
+                const std::scoped_lock poolLock(currentVersion.pool->mutex);
+                if (!currentVersion.pool->logicalAlive)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidState,
+                        0,
+                        "The binding pool was destroyed before the binding set update completed.",
+                    });
+                }
+            }
+            writeStagedDescriptors(
+                *table_, device_, current->layout->entries, staged, writes, version->versionLease->descriptorSet);
+            auto& table = *version->slots;
+            for (auto& slot : staged)
+            {
+                superseded.push_back(std::move(table[slot.index]));
+                table[slot.index] = std::move(slot.slot);
+            }
+            currentVersion.superseded = std::move(superseded);
+            currentVersion.next = std::move(version);
+            recordPublishedDescriptors(statistics_, written, written);
             retired = std::exchange(*stored, std::move(updated));
         }
         return {};
@@ -1996,20 +2467,6 @@ namespace rachis::vulkan
             return std::unexpected(std::move(found.error()));
         }
         const auto& current = *found;
-
-        const BindingResourceSources sources{
-            .resources = resources,
-            .acceleration = accelerationManager_,
-            .bufferLimits = bufferLimits_,
-        };
-        auto slots = current->version->slots;
-        auto applied =
-            applyWrites(sources, current->layout->entries, current->version->variableDescriptorCount, writes, slots);
-        if (!applied)
-        {
-            return applied;
-        }
-
         if (table_ == nullptr || table_->vkAllocateDescriptorSets == nullptr || current->layout == nullptr ||
             current->layout->keepAlive == nullptr || current->version == nullptr || current->version->pool == nullptr)
         {
@@ -2018,6 +2475,32 @@ namespace rachis::vulkan
                 0,
                 "The Vulkan binding manager is not initialized.",
             });
+        }
+        if (current->layout->updateAfterBind && writesOnlyUpdateAfterBindEntries(current->layout->entries, writes))
+        {
+            auto staged = stageSlots(resources, *current, writes);
+            if (!staged)
+            {
+                return std::unexpected(std::move(staged.error()));
+            }
+            return publishInPlaceUpdate(set, current, std::move(*staged), writes);
+        }
+
+        const BindingResourceSources sources{
+            .resources = resources,
+            .acceleration = accelerationManager_,
+            .bufferLimits = bufferLimits_,
+        };
+        auto slots = snapshotSlots(*current);
+        auto applied = applyWrites(sources,
+                                   current->layout->entries,
+                                   current->version->variableDescriptorCount,
+                                   writes,
+                                   WriteSource::update,
+                                   slots);
+        if (!applied)
+        {
+            return applied;
         }
 
         auto version = makeUnallocatedVersion(current->layout,
@@ -2033,7 +2516,7 @@ namespace rachis::vulkan
         auto written = writeDescriptorSet(*table_,
                                           device_,
                                           current->layout->entries,
-                                          version->slots,
+                                          *version->slots,
                                           version->variableDescriptorCount,
                                           version->versionLease->descriptorSet);
         if (!written)
@@ -2175,24 +2658,47 @@ namespace rachis::vulkan
             return std::unexpected(std::move(sets.error()));
         }
         DescriptorTotals totals{};
+        DescriptorTotals withoutUpdateAfterBind{};
+        bool anyUpdateAfterBind = false;
         for (const auto& set : *sets)
         {
+            anyUpdateAfterBind = anyUpdateAfterBind || set->updateAfterBind;
             for (const auto& entry : set->entries)
             {
-                addDescriptors(totals,
-                               entry,
-                               hasAny(entry.flags, BindingFlag::variableDescriptorCount)
-                                   ? set->variableDescriptorCapacity
-                                   : entry.count);
+                const auto count = hasAny(entry.flags, BindingFlag::variableDescriptorCount)
+                                       ? set->variableDescriptorCapacity
+                                       : entry.count;
+                addDescriptors(totals, entry, count, enabledShaderStages_);
+                if (!set->updateAfterBind)
+                {
+                    addDescriptors(withoutUpdateAfterBind, entry, count, enabledShaderStages_);
+                }
             }
         }
-        if (!withinDescriptorLimits(totals, descriptorLimits_))
+        const bool withinLimits =
+            anyUpdateAfterBind
+                ? withinDescriptorLimits(withoutUpdateAfterBind, descriptorLimits_) &&
+                      withinDescriptorLimits(totals,
+                                             allSetsUpdateAfterBindLimits(descriptorLimits_, updateAfterBindLimits_))
+                : withinDescriptorLimits(totals, descriptorLimits_);
+        if (!withinLimits)
         {
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
                 "The pipeline layout exceeds the device's per-stage or per-pipeline-layout descriptor limits.",
             });
+        }
+        constexpr auto pixelStage =
+            static_cast<std::size_t>(std::countr_zero(static_cast<unsigned>(ShaderStage::pixel)));
+        const auto& regularFragment = anyUpdateAfterBind ? withoutUpdateAfterBind : totals;
+        auto fragmentOutputCapacity =
+            remainingDescriptors(descriptorLimits_.maxPerStageResources, regularFragment.perStageResources[pixelStage]);
+        if (anyUpdateAfterBind)
+        {
+            fragmentOutputCapacity = (std::min)(fragmentOutputCapacity,
+                                                remainingDescriptors(updateAfterBindLimits_.maxPerStageResources,
+                                                                     totals.perStageResources[pixelStage]));
         }
 
         auto record = std::make_shared<PipelineLayoutRecord>();
@@ -2207,6 +2713,8 @@ namespace rachis::vulkan
         record->nativePushConstantRanges =
             validation_detail::mergePushConstantRangesPerStage(enabledPushConstantRanges);
         record->pushConstantBytes = *pushConstantSize;
+        record->drawIndex = desc.drawIndex;
+        record->fragmentOutputCapacity = fragmentOutputCapacity;
         record->sets = std::move(*sets);
         auto keepAlive = createNativePipelineLayout(*record);
         if (!keepAlive)
@@ -2255,6 +2763,7 @@ namespace rachis::vulkan
             .setLayout = (*found)->keepAlive != nullptr ? (*found)->keepAlive->setLayout : VK_NULL_HANDLE,
             .entries = (*found)->entries,
             .dynamicBufferCount = (*found)->dynamicBufferCount,
+            .variableDescriptorCapacity = (*found)->variableDescriptorCapacity,
         };
     }
 
@@ -2309,6 +2818,14 @@ namespace rachis::vulkan
                              : VK_NULL_HANDLE,
             .dynamicBufferCount = record.layout != nullptr ? record.layout->dynamicBufferCount : 0,
             .dynamicBuffers = version->dynamicBuffers,
+            .accelerationStructureUses =
+                version->accelerationStructureUses != nullptr
+                    ? std::span<const VulkanAccelerationStructureUse>(*version->accelerationStructureUses)
+                    : std::span<const VulkanAccelerationStructureUse>{},
+            .swapchainLeases =
+                version->swapchainViews != nullptr
+                    ? std::span<const std::shared_ptr<VulkanSwapchainImageLease>>(version->swapchainViews->leases)
+                    : std::span<const std::shared_ptr<VulkanSwapchainImageLease>>{},
         };
     }
 
@@ -2338,8 +2855,11 @@ namespace rachis::vulkan
                 .setLayout = set->keepAlive != nullptr ? set->keepAlive->setLayout : VK_NULL_HANDLE,
                 .entries = set->entries,
                 .dynamicBufferCount = set->dynamicBufferCount,
+                .variableDescriptorCapacity = set->variableDescriptorCapacity,
             });
         }
+        native.drawIndex = (*found)->drawIndex;
+        native.fragmentOutputCapacity = (*found)->fragmentOutputCapacity;
         return native;
     }
 

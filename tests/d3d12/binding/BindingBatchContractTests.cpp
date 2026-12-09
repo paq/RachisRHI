@@ -457,13 +457,15 @@ TEST_CASE("D3D12 single-set binding batches allocate one compact retention owner
         REQUIRE(device.bindComputeBindingSet(*command, 1, *set1).has_value());
     }
 
+    bool allSucceeded = true;
     rachis::test::ThreadHeapAllocationCounter counter;
     const auto allocations = counter.count([&] {
         for (std::size_t index = 0; index < iterations; ++index)
         {
-            static_cast<void>(device.bindComputeBindingSet(*command, 0, *set0));
+            allSucceeded = allSucceeded && device.bindComputeBindingSet(*command, 0, *set0).has_value();
         }
     });
+    REQUIRE(allSucceeded);
     constexpr std::size_t retentionGrowthAllowance = 4;
     CAPTURE(allocations);
     CHECK(allocations <= iterations + retentionGrowthAllowance);

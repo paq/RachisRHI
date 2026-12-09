@@ -21,13 +21,15 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 6U
+#define RACHIS_ABI_VERSION 7U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
 #define RACHIS_MAX_VERTEX_ATTRIBUTES 16U
 
 #define RACHIS_REMAINING_SUBRESOURCES 0xffffffffu
+
+#define RACHIS_UNBOUNDED_BINDING_COUNT 0xffffffffu
 
 #define RACHIS_WHOLE_SIZE 0xffffffffffffffffull
 
@@ -108,7 +110,8 @@ extern "C"
         RACHIS_BUFFER_INDEX = 1U << 3U,
         RACHIS_BUFFER_CONSTANT = 1U << 4U,
         RACHIS_BUFFER_STORAGE = 1U << 5U,
-        RACHIS_BUFFER_INDIRECT = 1U << 6U
+        RACHIS_BUFFER_INDIRECT = 1U << 6U,
+        RACHIS_BUFFER_PREDICATE = 1U << 7U
     };
     enum
     {
@@ -135,7 +138,72 @@ extern "C"
         RACHIS_FORMAT_RGBA32_FLOAT = 12,
         RACHIS_FORMAT_D32_FLOAT = 13,
         RACHIS_FORMAT_D24_UNORM_S8_UINT = 14,
-        RACHIS_FORMAT_R32_UINT = 22
+        RACHIS_FORMAT_BC1_RGBA_UNORM = 15,
+        RACHIS_FORMAT_BC1_RGBA_UNORM_SRGB = 16,
+        RACHIS_FORMAT_BC3_RGBA_UNORM = 17,
+        RACHIS_FORMAT_BC3_RGBA_UNORM_SRGB = 18,
+        RACHIS_FORMAT_BC5_RG_UNORM = 19,
+        RACHIS_FORMAT_BC7_RGBA_UNORM = 20,
+        RACHIS_FORMAT_BC7_RGBA_UNORM_SRGB = 21,
+        RACHIS_FORMAT_R32_UINT = 22,
+        RACHIS_FORMAT_R8_UINT = 23,
+        RACHIS_FORMAT_RG8_UINT = 24,
+        RACHIS_FORMAT_RGBA8_UINT = 25,
+        RACHIS_FORMAT_R8_SINT = 26,
+        RACHIS_FORMAT_RG8_SINT = 27,
+        RACHIS_FORMAT_RGBA8_SINT = 28,
+        RACHIS_FORMAT_R16_UINT = 29,
+        RACHIS_FORMAT_RG16_UINT = 30,
+        RACHIS_FORMAT_RGBA16_UINT = 31,
+        RACHIS_FORMAT_R16_SINT = 32,
+        RACHIS_FORMAT_RG16_SINT = 33,
+        RACHIS_FORMAT_RGBA16_SINT = 34,
+        RACHIS_FORMAT_RG32_UINT = 35,
+        RACHIS_FORMAT_RGBA32_UINT = 36,
+        RACHIS_FORMAT_R32_SINT = 37,
+        RACHIS_FORMAT_RG32_SINT = 38,
+        RACHIS_FORMAT_RGBA32_SINT = 39,
+        RACHIS_FORMAT_R64_UINT = 40,
+        RACHIS_FORMAT_BC2_RGBA_UNORM = 41,
+        RACHIS_FORMAT_BC2_RGBA_UNORM_SRGB = 42,
+        RACHIS_FORMAT_BC4_R_UNORM = 43,
+        RACHIS_FORMAT_BC4_R_SNORM = 44,
+        RACHIS_FORMAT_BC5_RG_SNORM = 45,
+        RACHIS_FORMAT_BC6H_RGB_UFLOAT = 46,
+        RACHIS_FORMAT_BC6H_RGB_SFLOAT = 47,
+        RACHIS_FORMAT_D32_FLOAT_S8_UINT = 48
+    };
+    enum
+    {
+        RACHIS_FORMAT_FEATURE_TEXTURE_1D = 1U << 0U,
+        RACHIS_FORMAT_FEATURE_TEXTURE_2D = 1U << 1U,
+        RACHIS_FORMAT_FEATURE_TEXTURE_3D = 1U << 2U,
+        RACHIS_FORMAT_FEATURE_CUBE = 1U << 3U,
+        RACHIS_FORMAT_FEATURE_SAMPLED = 1U << 4U,
+        RACHIS_FORMAT_FEATURE_FILTERABLE = 1U << 5U,
+        RACHIS_FORMAT_FEATURE_STORAGE_READ = 1U << 6U,
+        RACHIS_FORMAT_FEATURE_STORAGE_WRITE = 1U << 7U,
+        RACHIS_FORMAT_FEATURE_COLOR_ATTACHMENT = 1U << 8U,
+        RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT = 1U << 9U,
+        RACHIS_FORMAT_FEATURE_BLENDABLE = 1U << 10U,
+        RACHIS_FORMAT_FEATURE_COPY_SOURCE = 1U << 11U,
+        RACHIS_FORMAT_FEATURE_COPY_DESTINATION = 1U << 12U,
+        RACHIS_FORMAT_FEATURE_MULTISAMPLE_RESOLVE = 1U << 13U,
+        RACHIS_FORMAT_FEATURE_VIEW_FORMAT_REINTERPRETATION = 1U << 14U,
+        RACHIS_FORMAT_FEATURE_LOGIC_OPERATION = 1U << 15U
+    };
+    enum
+    {
+        RACHIS_SAMPLE_COUNT_1_BIT = 1U << 0U,
+        RACHIS_SAMPLE_COUNT_2_BIT = 1U << 1U,
+        RACHIS_SAMPLE_COUNT_4_BIT = 1U << 2U,
+        RACHIS_SAMPLE_COUNT_8_BIT = 1U << 3U
+    };
+    enum
+    {
+        RACHIS_RESOLVE_MODE_AVERAGE_BIT = 1U << 0U,
+        RACHIS_RESOLVE_MODE_MINIMUM_BIT = 1U << 1U,
+        RACHIS_RESOLVE_MODE_MAXIMUM_BIT = 1U << 2U
     };
     enum
     {
@@ -227,7 +295,10 @@ extern "C"
         RACHIS_STAGE_RESOLVE = 1U << 7U,
         RACHIS_STAGE_RENDER_TARGET = 1U << 8U,
         RACHIS_STAGE_DEPTH_STENCIL = 1U << 9U,
-        RACHIS_STAGE_INDIRECT = 1U << 10U
+        RACHIS_STAGE_INDIRECT = 1U << 10U,
+        RACHIS_STAGE_TASK_SHADER = 1U << 14U,
+        RACHIS_STAGE_MESH_SHADER = 1U << 15U,
+        RACHIS_STAGE_CONDITIONAL_EXECUTION = 1U << 16U
     };
     enum
     {
@@ -245,7 +316,8 @@ extern "C"
         RACHIS_ACCESS_DEPTH_STENCIL_READ = 1U << 10U,
         RACHIS_ACCESS_DEPTH_STENCIL_WRITE = 1U << 11U,
         RACHIS_ACCESS_RESOLVE_SOURCE = 1U << 12U,
-        RACHIS_ACCESS_RESOLVE_DESTINATION = 1U << 13U
+        RACHIS_ACCESS_RESOLVE_DESTINATION = 1U << 13U,
+        RACHIS_ACCESS_PREDICATE = 1U << 14U
     };
     enum
     {
@@ -263,7 +335,9 @@ extern "C"
         RACHIS_SHADER_VERTEX = 1U << 0U,
         RACHIS_SHADER_PIXEL = 1U << 1U,
         RACHIS_SHADER_COMPUTE = 1U << 2U,
-        RACHIS_SHADER_ALL = 0x7U
+        RACHIS_SHADER_TASK = 1U << 6U,
+        RACHIS_SHADER_MESH = 1U << 7U,
+        RACHIS_SHADER_ALL = 0xc7U
     };
     enum
     {
@@ -273,6 +347,18 @@ extern "C"
         RACHIS_BINDING_SAMPLED_TEXTURE = 3,
         RACHIS_BINDING_STORAGE_TEXTURE = 4,
         RACHIS_BINDING_SAMPLER = 5
+    };
+    enum
+    {
+        RACHIS_BINDING_FLAG_PARTIALLY_BOUND = 1U << 0U,
+        RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT = 1U << 1U,
+        RACHIS_BINDING_FLAG_UPDATE_AFTER_BIND = 1U << 2U
+    };
+    enum
+    {
+        RACHIS_STORAGE_TEXTURE_CLEAR_FLOAT32 = 0,
+        RACHIS_STORAGE_TEXTURE_CLEAR_UINT32 = 1,
+        RACHIS_STORAGE_TEXTURE_CLEAR_SINT32 = 2
     };
     enum
     {
@@ -316,6 +402,28 @@ extern "C"
         RACHIS_COMPARE_NOT_EQUAL = 5,
         RACHIS_COMPARE_GREATER_EQUAL = 6,
         RACHIS_COMPARE_ALWAYS = 7
+    };
+    enum
+    {
+        RACHIS_STENCIL_OP_KEEP = 0,
+        RACHIS_STENCIL_OP_ZERO = 1,
+        RACHIS_STENCIL_OP_REPLACE = 2,
+        RACHIS_STENCIL_OP_INCREMENT_CLAMP = 3,
+        RACHIS_STENCIL_OP_DECREMENT_CLAMP = 4,
+        RACHIS_STENCIL_OP_INVERT = 5,
+        RACHIS_STENCIL_OP_INCREMENT_WRAP = 6,
+        RACHIS_STENCIL_OP_DECREMENT_WRAP = 7
+    };
+    enum
+    {
+        RACHIS_STENCIL_FACE_FRONT = 0,
+        RACHIS_STENCIL_FACE_BACK = 1,
+        RACHIS_STENCIL_FACE_FRONT_AND_BACK = 2
+    };
+    enum
+    {
+        RACHIS_PREDICATE_EQUAL_ZERO = 0,
+        RACHIS_PREDICATE_NOT_EQUAL_ZERO = 1
     };
     enum
     {
@@ -458,7 +566,53 @@ extern "C"
         uint64_t min_storage_buffer_offset_alignment;
         uint32_t swapchain_view_formats;
         uint32_t reserved1;
+        uint32_t indirect_dispatch;
+        uint32_t multi_dispatch_indirect;
+        uint32_t dispatch_indirect_count;
+        uint32_t indirect_draws;
+        uint32_t indirect_draw_base_instance;
+        uint32_t multi_draw_indirect;
+        uint32_t draw_indirect_count;
+        uint32_t shader_draw_index;
+        uint32_t conditional_execution;
+        uint32_t mesh_shaders;
+        uint32_t task_shaders;
+        uint32_t partially_bound_binding_arrays;
+        uint32_t variable_descriptor_count_binding_arrays;
+        uint32_t update_after_bind_binding_arrays;
+        uint32_t shader_int64;
+        uint32_t shader_int64_atomic_group_shared;
+        uint32_t shader_int64_atomic_typed_resource;
+        uint32_t shader_int64_atomic_storage_buffer;
+        uint32_t subgroup_operations;
+        uint32_t subgroup_min_size;
+        uint32_t subgroup_max_size;
+        uint32_t subgroup_required_size_stages;
+        uint32_t max_variable_resource_descriptors;
+        uint32_t max_variable_buffer_descriptors;
+        uint32_t max_variable_sampler_descriptors;
+        uint32_t max_task_workgroup_invocations;
+        uint32_t max_task_payload_bytes;
+        uint32_t max_mesh_workgroup_invocations;
+        uint32_t max_mesh_output_vertices;
+        uint32_t max_mesh_output_primitives;
+        uint32_t max_mesh_output_memory_bytes;
+        uint32_t max_mesh_workgroup_count[3];
+        uint32_t max_mesh_total_workgroups;
+        uint32_t max_draw_indirect_count;
+        uint32_t independent_front_and_back_stencil_reference;
+        uint32_t reserved2;
     } rachis_device_capabilities;
+
+    typedef struct rachis_format_properties
+    {
+        uint32_t struct_size;
+        uint32_t features;
+        uint32_t sample_counts;
+        uint32_t color_resolve_modes;
+        uint32_t depth_resolve_modes;
+        uint32_t stencil_resolve_modes;
+    } rachis_format_properties;
 
     typedef struct rachis_buffer_desc
     {
@@ -741,6 +895,7 @@ extern "C"
         uint32_t type;
         uint32_t visibility;
         uint32_t count;
+        uint32_t flags;
     } rachis_binding_layout_entry;
 
     typedef struct rachis_binding_layout_desc
@@ -818,7 +973,20 @@ extern "C"
         uint32_t texture_write_count;
         const rachis_sampler_binding* sampler_writes;
         uint32_t sampler_write_count;
+        uint32_t variable_descriptor_count;
     } rachis_binding_set_desc;
+
+    typedef struct rachis_binding_set_update_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        const rachis_buffer_binding* writes;
+        uint32_t write_count;
+        const rachis_texture_binding* texture_writes;
+        uint32_t texture_write_count;
+        const rachis_sampler_binding* sampler_writes;
+        uint32_t sampler_write_count;
+    } rachis_binding_set_update_desc;
 
     typedef struct rachis_shader_binding_requirement
     {
@@ -852,6 +1020,7 @@ extern "C"
         uint32_t push_constant_count;
         const uint32_t* vertex_input_locations;
         uint32_t vertex_input_location_count;
+        uint32_t draw_index;
     } rachis_shader_module_desc;
 
     typedef struct rachis_push_constant_range
@@ -870,6 +1039,7 @@ extern "C"
         const char* label;
         const rachis_push_constant_range* push_constant_ranges;
         uint32_t push_constant_range_count;
+        uint32_t draw_index;
     } rachis_pipeline_layout_desc;
 
     typedef struct rachis_compute_pipeline_desc
@@ -879,6 +1049,7 @@ extern "C"
         rachis_handle layout;
         rachis_handle shader;
         const char* label;
+        uint32_t required_subgroup_size;
     } rachis_compute_pipeline_desc;
 
     typedef struct rachis_blend_component
@@ -897,12 +1068,25 @@ extern "C"
         rachis_blend_component alpha_blend;
     } rachis_color_target;
 
+    typedef struct rachis_stencil_face_state
+    {
+        uint32_t compare;
+        uint32_t fail_op;
+        uint32_t depth_fail_op;
+        uint32_t pass_op;
+    } rachis_stencil_face_state;
+
     typedef struct rachis_depth_stencil_state
     {
         uint32_t format;
         uint32_t depth_test_enabled;
         uint32_t depth_write_enabled;
         uint32_t depth_compare;
+        uint32_t stencil_test_enabled;
+        rachis_stencil_face_state front_face;
+        rachis_stencil_face_state back_face;
+        uint32_t stencil_read_mask;
+        uint32_t stencil_write_mask;
     } rachis_depth_stencil_state;
 
     typedef struct rachis_vertex_attribute
@@ -943,6 +1127,8 @@ extern "C"
         const rachis_vertex_buffer_layout* vertex_buffers;
         uint32_t vertex_buffer_count;
         uint32_t strip_index_format;
+        rachis_handle task_shader;
+        rachis_handle mesh_shader;
     } rachis_graphics_pipeline_desc;
 
     typedef struct rachis_viewport
@@ -962,6 +1148,86 @@ extern "C"
         uint32_t width;
         uint32_t height;
     } rachis_scissor;
+
+    typedef struct rachis_dispatch_indirect_arguments
+    {
+        uint32_t group_count_x;
+        uint32_t group_count_y;
+        uint32_t group_count_z;
+    } rachis_dispatch_indirect_arguments;
+
+    typedef struct rachis_draw_indirect_arguments
+    {
+        uint32_t vertex_count;
+        uint32_t instance_count;
+        uint32_t first_vertex;
+        uint32_t first_instance;
+    } rachis_draw_indirect_arguments;
+
+    typedef struct rachis_draw_indexed_indirect_arguments
+    {
+        uint32_t index_count;
+        uint32_t instance_count;
+        uint32_t first_index;
+        int32_t base_vertex;
+        uint32_t first_instance;
+    } rachis_draw_indexed_indirect_arguments;
+
+    typedef struct rachis_indirect_dispatch_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle argument_buffer;
+        uint64_t argument_offset;
+        uint32_t max_dispatch_count;
+        uint32_t stride;
+        rachis_handle count_buffer;
+        uint64_t count_offset;
+    } rachis_indirect_dispatch_desc;
+
+    typedef struct rachis_indirect_draw_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle argument_buffer;
+        uint64_t argument_offset;
+        uint32_t max_draw_count;
+        uint32_t stride;
+        rachis_handle count_buffer;
+        uint64_t count_offset;
+        uint32_t draw_index_prefix;
+    } rachis_indirect_draw_desc;
+
+    typedef struct rachis_indirect_mesh_dispatch_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle argument_buffer;
+        uint64_t argument_offset;
+        uint32_t max_dispatch_count;
+        uint32_t stride;
+        rachis_handle count_buffer;
+        uint64_t count_offset;
+        uint32_t draw_index_prefix;
+    } rachis_indirect_mesh_dispatch_desc;
+
+    typedef struct rachis_storage_texture_clear_value
+    {
+        uint32_t type;
+        float float32[4];
+        uint32_t uint32[4];
+        int32_t sint32[4];
+    } rachis_storage_texture_clear_value;
+
+    typedef struct rachis_conditional_execution_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle buffer;
+        uint64_t offset;
+        uint32_t operation;
+        uint32_t reserved0;
+    } rachis_conditional_execution_desc;
 
     typedef struct rachis_timestamp_pool_desc
     {
@@ -995,6 +1261,10 @@ extern "C"
     RACHIS_API rachis_status rachis_device_query_capabilities(rachis_device* device,
                                                               rachis_device_capabilities* output,
                                                               rachis_error* error);
+    RACHIS_API rachis_status rachis_device_query_format_properties(rachis_device* device,
+                                                                   uint32_t format,
+                                                                   rachis_format_properties* output,
+                                                                   rachis_error* error);
 
     RACHIS_API rachis_status rachis_queue_timestamp_frequency(rachis_device* device,
                                                               uint32_t queue_type,
@@ -1086,6 +1356,18 @@ extern "C"
                                                                    rachis_handle command,
                                                                    const rachis_buffer_texture_copy_desc* desc,
                                                                    rachis_error* error);
+    RACHIS_API rachis_status rachis_command_fill_buffer(rachis_device* device,
+                                                        rachis_handle command,
+                                                        rachis_handle buffer,
+                                                        uint64_t offset,
+                                                        uint64_t size,
+                                                        uint32_t value,
+                                                        rachis_error* error);
+    RACHIS_API rachis_status rachis_command_clear_storage_texture(rachis_device* device,
+                                                                  rachis_handle command,
+                                                                  rachis_handle view,
+                                                                  const rachis_storage_texture_clear_value* value,
+                                                                  rachis_error* error);
 
     RACHIS_API rachis_status rachis_command_barriers(rachis_device* device,
                                                      rachis_handle command,
@@ -1126,6 +1408,10 @@ extern "C"
     RACHIS_API rachis_status rachis_binding_set_create(rachis_device* device,
                                                        const rachis_binding_set_desc* desc,
                                                        rachis_handle* output,
+                                                       rachis_error* error);
+    RACHIS_API rachis_status rachis_binding_set_update(rachis_device* device,
+                                                       rachis_handle set,
+                                                       const rachis_binding_set_update_desc* desc,
                                                        rachis_error* error);
     RACHIS_API rachis_status rachis_binding_set_destroy(rachis_device* device, rachis_handle set, rachis_error* error);
     RACHIS_API rachis_status rachis_sampler_create(rachis_device* device,
@@ -1183,6 +1469,8 @@ extern "C"
                                                         rachis_handle command,
                                                         const rachis_scissor* scissor,
                                                         rachis_error* error);
+    RACHIS_API rachis_status rachis_command_set_stencil_reference(
+        rachis_device* device, rachis_handle command, uint32_t face, uint32_t reference, rachis_error* error);
     RACHIS_API rachis_status rachis_command_draw(rachis_device* device,
                                                  rachis_handle command,
                                                  uint32_t vertex_count,
@@ -1210,6 +1498,20 @@ extern "C"
                                                          int32_t base_vertex,
                                                          uint32_t first_instance,
                                                          rachis_error* error);
+    RACHIS_API rachis_status rachis_command_draw_indirect(rachis_device* device,
+                                                          rachis_handle command,
+                                                          const rachis_indirect_draw_desc* desc,
+                                                          rachis_error* error);
+    RACHIS_API rachis_status rachis_command_draw_indexed_indirect(rachis_device* device,
+                                                                  rachis_handle command,
+                                                                  const rachis_indirect_draw_desc* desc,
+                                                                  rachis_error* error);
+    RACHIS_API rachis_status rachis_command_dispatch_mesh(
+        rachis_device* device, rachis_handle command, uint32_t x, uint32_t y, uint32_t z, rachis_error* error);
+    RACHIS_API rachis_status rachis_command_dispatch_mesh_indirect(rachis_device* device,
+                                                                   rachis_handle command,
+                                                                   const rachis_indirect_mesh_dispatch_desc* desc,
+                                                                   rachis_error* error);
     RACHIS_API rachis_status rachis_command_bind_compute_set(
         rachis_device* device, rachis_handle command, uint32_t set_index, rachis_handle set, rachis_error* error);
     RACHIS_API rachis_status rachis_command_set_compute_push_constants(rachis_device* device,
@@ -1220,6 +1522,17 @@ extern "C"
                                                                        rachis_error* error);
     RACHIS_API rachis_status rachis_command_dispatch(
         rachis_device* device, rachis_handle command, uint32_t x, uint32_t y, uint32_t z, rachis_error* error);
+    RACHIS_API rachis_status rachis_command_dispatch_indirect(rachis_device* device,
+                                                              rachis_handle command,
+                                                              const rachis_indirect_dispatch_desc* desc,
+                                                              rachis_error* error);
+    RACHIS_API rachis_status rachis_command_begin_conditional_execution(rachis_device* device,
+                                                                        rachis_handle command,
+                                                                        const rachis_conditional_execution_desc* desc,
+                                                                        rachis_error* error);
+    RACHIS_API rachis_status rachis_command_end_conditional_execution(rachis_device* device,
+                                                                      rachis_handle command,
+                                                                      rachis_error* error);
     RACHIS_API rachis_status rachis_timestamp_pool_create(rachis_device* device,
                                                           const rachis_timestamp_pool_desc* desc,
                                                           rachis_handle* output,

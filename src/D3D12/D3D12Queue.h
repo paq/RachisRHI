@@ -123,7 +123,8 @@ namespace rachis::d3d12
             detail::BackendCommandBuffer& commandBuffer,
             std::span<const ResourceRetention> resources,
             std::span<const std::shared_ptr<SwapchainImageLeaseState>> leases,
-            std::span<const TimelinePoint> sparseMappingDependencies = {}) const;
+            std::span<const TimelinePoint> sparseMappingDependencies = {},
+            std::span<const InPlacePublicationReference> inPlacePublications = {}) const;
         [[nodiscard]] Result<std::uint64_t> recordingId(detail::BackendCommandBuffer& commandBuffer) const;
         [[nodiscard]] bool retainsUserResources(const detail::BackendCommandBuffer& commandBuffer) const noexcept;
         void bindDescriptorHeaps(detail::BackendCommandBuffer& commandBuffer,
@@ -141,7 +142,8 @@ namespace rachis::d3d12
             detail::BackendCommandBuffer& commandBuffer,
             std::span<const ResourceRetention> resources,
             AccelerationStructureExecutionLease lease,
-            AccelerationStructurePublication publication = {}) const;
+            AccelerationStructurePublication publication = {},
+            std::span<const TimelinePoint> sparseMappingDependencies = {}) const;
         struct ResidencySubmission final
         {
             TimelinePoint publication = {};
@@ -159,7 +161,6 @@ namespace rachis::d3d12
             D3D12_TILE_REGION_SIZE region{};
             std::uint32_t tileCount = 0;
             std::uint32_t heapTileOffset = 0;
-            bool requiresGraphicsQueue = true;
         };
         struct SparseMappingSubmission final
         {

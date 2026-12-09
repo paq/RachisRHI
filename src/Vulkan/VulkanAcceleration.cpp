@@ -3,7 +3,13 @@
 #include "Common/VectorReserve.h"
 #include "Internal/VulkanDiagnostics.h"
 
+#ifdef RACHIS_TESTING
+#include "Vulkan/VulkanTestHooks.h"
+#endif
+
 #include <algorithm>
+#include <cmath>
+#include <cstddef>
 #include <cstring>
 #include <iterator>
 #include <limits>
@@ -162,14 +168,44 @@ namespace rachis::vulkan
                    static_cast<std::uint64_t>(count - 1U) <= (resourceSize - offset - elementSize) / stride;
         }
 
+        [[nodiscard]] constexpr bool validInstanceFlags(AccelerationStructureInstanceFlag flags) noexcept
+        {
+            constexpr auto allowed = AccelerationStructureInstanceFlag::triangleCullDisable |
+                                     AccelerationStructureInstanceFlag::triangleFrontCounterClockwise |
+                                     AccelerationStructureInstanceFlag::forceOpaque |
+                                     AccelerationStructureInstanceFlag::forceNonOpaque;
+            return (static_cast<std::uint8_t>(flags) & ~static_cast<std::uint8_t>(allowed)) == 0 &&
+                   !(hasAny(flags, AccelerationStructureInstanceFlag::forceOpaque) &&
+                     hasAny(flags, AccelerationStructureInstanceFlag::forceNonOpaque));
+        }
+
+        [[nodiscard]] bool invertibleLinearPart(const std::array<float, 12>& transform) noexcept
+        {
+            const auto at = [&](std::size_t row, std::size_t column) {
+                return static_cast<double>(transform[(row * 4U) + column]);
+            };
+            const double determinant = at(0, 0) * ((at(1, 1) * at(2, 2)) - (at(1, 2) * at(2, 1))) -
+                                       at(0, 1) * ((at(1, 0) * at(2, 2)) - (at(1, 2) * at(2, 0))) +
+                                       at(0, 2) * ((at(1, 0) * at(2, 1)) - (at(1, 1) * at(2, 0)));
+            return std::isfinite(determinant) && determinant != 0.0;
+        }
+
+        [[nodiscard]] bool validTopLevelInstance(const AccelerationStructureInstance& instance) noexcept
+        {
+            return instance.instanceId <= 0x00ff'ffffU && instance.instanceMask <= 0xffU &&
+                   instance.hitGroupOffset <= 0x00ff'ffffU && validInstanceFlags(instance.flags) &&
+                   std::ranges::all_of(instance.transform, [](float value) { return std::isfinite(value); }) &&
+                   invertibleLinearPart(instance.transform);
+        }
+
         [[nodiscard]] VkAccelerationStructureInstanceKHR nativeInstance(const AccelerationStructureInstance& instance,
                                                                         VkDeviceAddress bottomLevelAddress) noexcept
         {
             VkAccelerationStructureInstanceKHR native{};
             std::memcpy(&native.transform, instance.transform.data(), sizeof(instance.transform));
-            native.instanceCustomIndex = instance.instanceId & 0x00ffffffU;
-            native.mask = instance.instanceMask & 0xffU;
-            native.instanceShaderBindingTableRecordOffset = instance.hitGroupOffset & 0x00ffffffU;
+            native.instanceCustomIndex = instance.instanceId;
+            native.mask = instance.instanceMask;
+            native.instanceShaderBindingTableRecordOffset = instance.hitGroupOffset;
             native.flags = static_cast<std::uint8_t>(nativeInstanceFlags(instance.flags));
             native.accelerationStructureReference = bottomLevelAddress;
             return native;
@@ -435,7 +471,8 @@ namespace rachis::vulkan
         {
             return scratch.desc.usage == BufferUsage::accelerationStructureScratch && scratch.deviceAddress != 0 &&
                    offset % alignment == 0 && (scratch.deviceAddress + offset) % alignment == 0 &&
-                   validRange(scratch.desc.size, offset, buildScratchSize);
+                   (buildScratchSize != 0 ? validRange(scratch.desc.size, offset, buildScratchSize)
+                                          : offset < scratch.desc.size);
         }
 
         [[nodiscard]] Result<NativeBottomLevelGeometry> nativeTriangleGeometryRetainingBuffers(
@@ -592,12 +629,24 @@ namespace rachis::vulkan
         [[nodiscard]] Result<std::vector<VkAccelerationStructureInstanceKHR>> nativeInstancesRetainingBottomLevels(
             const VulkanAccelerationManager& accelerationStructures,
             std::span<const AccelerationStructureInstance> instances,
-            std::vector<std::shared_ptr<void>>& retained)
+            VulkanTopLevelInstances& prepared)
         {
             std::vector<VkAccelerationStructureInstanceKHR> nativeInstances;
             nativeInstances.reserve(instances.size());
+            prepared.dependencies.reserve(instances.size() * 2U);
+            prepared.dependencyTrackers.reserve(instances.size());
             for (const auto& instance : instances)
             {
+                if (!validTopLevelInstance(instance))
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A TLAS instance needs an instanceId and hitGroupOffset below 2^24, an instanceMask below "
+                        "2^8, known flags without both forceOpaque and forceNonOpaque, and a finite transform whose "
+                        "3x3 part is invertible.",
+                    });
+                }
                 auto bottom = accelerationStructures.resolve(instance.bottomLevel);
                 if (!bottom || bottom->type != AccelerationStructureType::bottomLevel || bottom->deviceAddress == 0 ||
                     bottom->version == nullptr)
@@ -609,9 +658,12 @@ namespace rachis::vulkan
                     });
                 }
                 nativeInstances.push_back(nativeInstance(instance, bottom->deviceAddress));
-                retained.push_back(bottom->keepAlive);
-                retained.push_back(bottom->version);
+                prepared.dependencies.push_back(std::move(bottom->keepAlive));
+                prepared.dependencies.push_back(std::move(bottom->version));
+                prepared.dependencyTrackers.push_back(std::move(bottom->use.executionTracker));
             }
+            detail::deduplicateSharedPointers(prepared.dependencies);
+            detail::deduplicateSharedPointers(prepared.dependencyTrackers);
             return nativeInstances;
         }
 
@@ -672,12 +724,13 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(written.error()));
             }
             auto resolved = resources.resolveBindingBuffer(*buffer);
-            if (!resolved || resolved->deviceAddress == 0)
+            if (!resolved || resolved->deviceAddress == 0 ||
+                resolved->deviceAddress % accelerationStructureInstanceAddressAlignment != 0)
             {
                 return std::unexpected(Error{
                     ErrorCode::nativeFailure,
                     0,
-                    "Vulkan could not address the TLAS instance buffer.",
+                    "Vulkan could not give the TLAS instance buffer a 16-byte aligned device address.",
                 });
             }
             return UploadedInstances{
@@ -706,7 +759,156 @@ namespace rachis::vulkan
                 .flags = {},
             };
         }
+
+        constexpr std::uint32_t instanceRecordAlignment = 16;
+
+        static_assert(instanceRecordAlignment == accelerationStructureInstanceAddressAlignment);
+
+        static_assert(sizeof(VkAccelerationStructureInstanceKHR) == sizeof(AccelerationStructureInstanceRecord));
+        static_assert(offsetof(VkAccelerationStructureInstanceKHR, accelerationStructureReference) ==
+                      offsetof(AccelerationStructureInstanceRecord, bottomLevel));
+        static_assert(instanceRecordAlignment == alignof(AccelerationStructureInstanceRecord));
+        static_assert(static_cast<std::uint32_t>(AccelerationStructureInstanceFlag::triangleCullDisable) ==
+                      static_cast<std::uint32_t>(VK_GEOMETRY_INSTANCE_TRIANGLE_FACING_CULL_DISABLE_BIT_KHR));
+        static_assert(static_cast<std::uint32_t>(AccelerationStructureInstanceFlag::triangleFrontCounterClockwise) ==
+                      static_cast<std::uint32_t>(VK_GEOMETRY_INSTANCE_TRIANGLE_FRONT_COUNTERCLOCKWISE_BIT_KHR));
+        static_assert(static_cast<std::uint32_t>(AccelerationStructureInstanceFlag::forceOpaque) ==
+                      static_cast<std::uint32_t>(VK_GEOMETRY_INSTANCE_FORCE_OPAQUE_BIT_KHR));
+        static_assert(static_cast<std::uint32_t>(AccelerationStructureInstanceFlag::forceNonOpaque) ==
+                      static_cast<std::uint32_t>(VK_GEOMETRY_INSTANCE_FORCE_NO_OPAQUE_BIT_KHR));
+
+        [[nodiscard]] Result<VulkanResourceAllocator::ResolvedBindingBuffer> validatedInstanceBuffer(
+            const VulkanResourceAllocator& resources, BufferHandle handle, std::uint64_t offset, std::uint32_t count)
+        {
+            auto buffer = resources.resolveBindingBuffer(handle);
+            if (!buffer)
+            {
+                return std::unexpected(std::move(buffer.error()));
+            }
+            const std::uint64_t recordBytes =
+                static_cast<std::uint64_t>(count) * sizeof(VkAccelerationStructureInstanceKHR);
+            if (!liveBuildInputBuffer(buffer) || buffer->desc.memoryType == MemoryType::readback ||
+                offset % instanceRecordAlignment != 0 ||
+                (buffer->deviceAddress + offset) % instanceRecordAlignment != 0 ||
+                !validRange(buffer->desc.size, offset, recordBytes))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "TLAS instance records require a live, non-readback build-input buffer that holds every record "
+                    "from an aligned offset.",
+                });
+            }
+            return buffer;
+        }
+
+        [[nodiscard]] Result<VulkanTopLevelInstances> prepareSpanInstances(
+            const VulkanAccelerationManager& accelerationStructures,
+            VulkanResourceAllocator& resources,
+            std::span<const AccelerationStructureInstance> instances,
+            TemporaryBuffer& uploadOwner)
+        {
+            VulkanTopLevelInstances prepared;
+            auto native = nativeInstancesRetainingBottomLevels(accelerationStructures, instances, prepared);
+            if (!native)
+            {
+                return std::unexpected(std::move(native.error()));
+            }
+            auto uploaded = uploadInstances(resources, *native, uploadOwner);
+            if (!uploaded)
+            {
+                return std::unexpected(std::move(uploaded.error()));
+            }
+            prepared.deviceAddress = uploaded->deviceAddress;
+            prepared.count = static_cast<std::uint32_t>(native->size());
+            prepared.owners.push_back(std::move(uploaded->keepAlive));
+            return prepared;
+        }
+
+        [[nodiscard]] Result<VulkanTopLevelInstances> prepareBufferInstances(const VulkanResourceAllocator& resources,
+                                                                             BufferHandle instanceBuffer,
+                                                                             std::uint64_t instanceOffset,
+                                                                             std::uint32_t instanceCount)
+        {
+            auto buffer = validatedInstanceBuffer(resources, instanceBuffer, instanceOffset, instanceCount);
+            if (!buffer)
+            {
+                return std::unexpected(std::move(buffer.error()));
+            }
+            VulkanTopLevelInstances prepared;
+            prepared.deviceAddress = buffer->deviceAddress + instanceOffset;
+            prepared.count = instanceCount;
+            prepared.owners.push_back(std::move(buffer->keepAlive));
+            return prepared;
+        }
+
+        constexpr std::string_view inPlaceUpdateConsumerConflict =
+            "An acceleration structure cannot be read while another command recording updates it in place.";
+
+        struct AccelerationStructureConsumerHold final
+        {
+            detail::AccelerationStructureExecutionLease lease;
+            std::shared_ptr<VulkanAccelerationStructureVersion> version;
+        };
     } // namespace
+
+    Status retainVulkanAccelerationStructureConsumers(VulkanCommandBuffer& commandBuffer,
+                                                      std::span<const VulkanAccelerationStructureUse> uses)
+    {
+        if (uses.empty())
+        {
+            return {};
+        }
+        std::vector<std::shared_ptr<void>> holds;
+        try
+        {
+            holds.reserve(uses.size());
+            detail::reserveAdditional(commandBuffer.retained(), uses.size());
+            const auto recordingId = commandBuffer.accelerationStructureRecordingId();
+            for (const auto& use : uses)
+            {
+                if (use.version == nullptr || use.executionTracker == nullptr)
+                {
+                    continue;
+                }
+                const std::scoped_lock lock(use.version->mutex);
+                const auto version = use.version->current;
+                if (version == nullptr)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidState,
+                        0,
+                        "A bound acceleration-structure descriptor has no built version.",
+                    });
+                }
+                std::vector<std::shared_ptr<detail::AccelerationStructureExecutionTracker>> trackers;
+                trackers.reserve(version->dependencyTrackers.size() + 1U);
+                trackers.push_back(use.executionTracker);
+                trackers.insert(trackers.end(), version->dependencyTrackers.begin(), version->dependencyTrackers.end());
+                auto lease = detail::AccelerationStructureExecutionLease::tryAcquireConsumers(trackers, recordingId);
+                if (!lease)
+                {
+                    return std::unexpected(
+                        Error{ErrorCode::invalidState, 0, std::string(inPlaceUpdateConsumerConflict)});
+                }
+                holds.push_back(std::make_shared<AccelerationStructureConsumerHold>(AccelerationStructureConsumerHold{
+                    .lease = std::move(*lease),
+                    .version = version,
+                }));
+            }
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Acceleration-structure binding leases could not be retained.",
+            });
+        }
+        auto& retained = commandBuffer.retained();
+        std::ranges::move(holds, std::back_inserter(retained));
+        return {};
+    }
 
     VulkanAccelerationManager::AccelerationStructureKeepAlive::~AccelerationStructureKeepAlive()
     {
@@ -716,17 +918,22 @@ namespace rachis::vulkan
     void VulkanAccelerationManager::AccelerationStructureKeepAlive::releaseNow() noexcept
     {
         std::shared_ptr<void> releasedStorage;
+        std::shared_ptr<AccelerationStructureStorageLease> releasedLease;
         {
             const std::scoped_lock lock(mutex);
             if (table != nullptr && table->vkDestroyAccelerationStructureKHR != nullptr && device != VK_NULL_HANDLE &&
                 accelerationStructure != VK_NULL_HANDLE)
             {
                 table->vkDestroyAccelerationStructureKHR(device, accelerationStructure, nullptr);
+#ifdef RACHIS_TESTING
+                test::liveAccelerationStructures().fetch_sub(1, std::memory_order_relaxed);
+#endif
             }
             accelerationStructure = VK_NULL_HANDLE;
             device = VK_NULL_HANDLE;
             table = nullptr;
             releasedStorage = std::move(storage);
+            releasedLease = std::move(storageLease);
         }
     }
 
@@ -801,12 +1008,12 @@ namespace rachis::vulkan
 
         table_->vkGetAccelerationStructureBuildSizesKHR(
             device_, VK_ACCELERATION_STRUCTURE_BUILD_TYPE_DEVICE_KHR, &info, primitiveCounts, &sizes);
-        if (sizes.accelerationStructureSize == 0 || sizes.buildScratchSize == 0)
+        if (sizes.accelerationStructureSize == 0)
         {
             return std::unexpected(Error{
                 ErrorCode::nativeFailure,
                 0,
-                "Vulkan returned empty acceleration-structure build sizes for otherwise valid input.",
+                "Vulkan returned an empty acceleration-structure size for otherwise valid input.",
             });
         }
         return AccelerationStructureBuildSizes{
@@ -816,24 +1023,72 @@ namespace rachis::vulkan
         };
     }
 
-    Status VulkanAccelerationManager::recordBuildBarrier(VkCommandBuffer command, QueueType queueType) const
+    VkPipelineStageFlags2 VulkanAccelerationManager::readerStages(QueueType queueType) const noexcept
     {
-        VkPipelineStageFlags2 dstStages =
-            VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT_KHR;
+        VkPipelineStageFlags2 stages =
+            VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
         if (queueType == QueueType::graphics)
         {
-            dstStages |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT_KHR;
+            stages |= VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+            if (capabilities_ != nullptr && capabilities_->geometryShaders)
+            {
+                stages |= VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT;
+            }
+            if (capabilities_ != nullptr && capabilities_->tessellationShaders)
+            {
+                stages |= VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT |
+                          VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT;
+            }
+            if (capabilities_ != nullptr && capabilities_->taskShaders)
+            {
+                stages |= VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT;
+            }
+            if (capabilities_ != nullptr && capabilities_->meshShaders)
+            {
+                stages |= VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT;
+            }
         }
         if (capabilities_ != nullptr && capabilities_->rayTracing)
         {
-            dstStages |= VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+            stages |= VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
         }
+        return stages;
+    }
+
+    void VulkanAccelerationManager::recordInPlaceUpdateBarrier(VkCommandBuffer command,
+                                                               QueueType queueType) const noexcept
+    {
+        const VkMemoryBarrier2 barrier{
+            .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+            .pNext = {},
+            .srcStageMask = readerStages(queueType),
+            .srcAccessMask = VK_ACCESS_2_NONE,
+            .dstStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
+            .dstAccessMask =
+                VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
+        };
+        const VkDependencyInfo dependency{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .pNext = {},
+            .dependencyFlags = {},
+            .memoryBarrierCount = 1,
+            .pMemoryBarriers = &barrier,
+            .bufferMemoryBarrierCount = {},
+            .pBufferMemoryBarriers = {},
+            .imageMemoryBarrierCount = {},
+            .pImageMemoryBarriers = {},
+        };
+        table_->vkCmdPipelineBarrier2(command, &dependency);
+    }
+
+    Status VulkanAccelerationManager::recordBuildBarrier(VkCommandBuffer command, QueueType queueType) const
+    {
         const VkMemoryBarrier2 barrier{
             .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
             .pNext = {},
             .srcStageMask = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR,
             .srcAccessMask = VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
-            .dstStageMask = dstStages,
+            .dstStageMask = readerStages(queueType),
             .dstAccessMask =
                 VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR,
         };
@@ -875,6 +1130,7 @@ namespace rachis::vulkan
         std::vector<std::uint32_t> primitiveCounts;
         geometries.reserve(input.geometries.size());
         primitiveCounts.reserve(input.geometries.size());
+        std::uint64_t totalPrimitives = 0;
         for (const auto& geometry : input.geometries)
         {
             auto native = validatedBottomLevelGeometry(*resources_, geometry);
@@ -882,8 +1138,27 @@ namespace rachis::vulkan
             {
                 return std::unexpected(std::move(native.error()));
             }
+            if (!geometries.empty() && native->geometry.geometryType != geometries.front().geometryType)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A BLAS build cannot mix triangle and AABB geometries.",
+                });
+            }
             geometries.push_back(native->geometry);
             primitiveCounts.push_back(native->primitiveCount);
+            totalPrimitives += native->primitiveCount;
+        }
+        if (const auto limit = capabilities_->rayTracingLimits.maxPrimitivesPerBottomLevel;
+            limit != 0 && totalPrimitives > limit)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The geometries of a BLAS build hold more primitives in total than the device's "
+                "maxPrimitivesPerBottomLevel limit.",
+            });
         }
         return queryBuildSizes(VK_ACCELERATION_STRUCTURE_TYPE_BOTTOM_LEVEL_KHR,
                                input.flags,
@@ -963,44 +1238,57 @@ namespace rachis::vulkan
             return std::unexpected(
                 makeVulkanError(vulkanResultErrorCode(created), created, "vkCreateAccelerationStructureKHR"));
         }
-        if (!desc.label.empty())
-        {
-            setVulkanObjectName(instanceTable_,
-                                device_,
-                                VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR,
-                                reinterpret_cast<std::uint64_t>(native),
-                                std::string(desc.label).c_str());
-        }
+#ifdef RACHIS_TESTING
+        test::liveAccelerationStructures().fetch_add(1, std::memory_order_relaxed);
+#endif
         return native;
     }
 
     std::shared_ptr<VulkanAccelerationManager::AccelerationStructureRecord> VulkanAccelerationManager::makeRecord(
         const AccelerationStructureDesc& desc,
         std::uint64_t size,
-        VkAccelerationStructureKHR native,
         std::shared_ptr<void> storageKeepAlive,
         std::shared_ptr<AccelerationStructureStorageLease> storageLease) const
     {
-        const VkAccelerationStructureDeviceAddressInfoKHR addressInfo{
-            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
-            .pNext = {},
-            .accelerationStructure = native,
-        };
+#ifdef RACHIS_TESTING
+        throwInjectedVulkanBadAlloc(VulkanBadAllocPoint::accelerationStructureRecord);
+#endif
         auto record = std::make_shared<AccelerationStructureRecord>();
         record->type = desc.type;
         record->storage = desc.storage;
         record->offset = desc.offset;
         record->size = size;
         record->label = std::string(desc.label);
-        record->accelerationStructure = native;
-        record->deviceAddress = table_->vkGetAccelerationStructureDeviceAddressKHR(device_, &addressInfo);
         record->keepAlive = std::make_shared<AccelerationStructureKeepAlive>();
         record->keepAlive->device = device_;
         record->keepAlive->table = table_;
-        record->keepAlive->accelerationStructure = native;
         record->keepAlive->storage = std::move(storageKeepAlive);
-        record->storageLease = std::move(storageLease);
+        record->keepAlive->storageLease = std::move(storageLease);
         return record;
+    }
+
+    void VulkanAccelerationManager::adoptNativeAccelerationStructure(AccelerationStructureRecord& record,
+                                                                     VkAccelerationStructureKHR native) const noexcept
+    {
+        {
+            const std::scoped_lock lock(record.keepAlive->mutex);
+            record.keepAlive->accelerationStructure = native;
+        }
+        record.accelerationStructure = native;
+        const VkAccelerationStructureDeviceAddressInfoKHR addressInfo{
+            .sType = VK_STRUCTURE_TYPE_ACCELERATION_STRUCTURE_DEVICE_ADDRESS_INFO_KHR,
+            .pNext = {},
+            .accelerationStructure = native,
+        };
+        record.deviceAddress = table_->vkGetAccelerationStructureDeviceAddressKHR(device_, &addressInfo);
+        if (!record.label.empty())
+        {
+            setVulkanObjectName(instanceTable_,
+                                device_,
+                                VK_OBJECT_TYPE_ACCELERATION_STRUCTURE_KHR,
+                                reinterpret_cast<std::uint64_t>(native),
+                                record.label.c_str());
+        }
     }
 
     Result<AccelerationStructureHandle> VulkanAccelerationManager::registerRecord(
@@ -1044,12 +1332,13 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(lease.error()));
         }
+        auto record = makeRecord(desc, size, std::move(storage->keepAlive), std::move(*lease));
         auto native = createNativeAccelerationStructure(desc, storage->buffer, size);
         if (!native)
         {
             return std::unexpected(std::move(native.error()));
         }
-        auto record = makeRecord(desc, size, *native, std::move(storage->keepAlive), std::move(*lease));
+        adoptNativeAccelerationStructure(*record, *native);
         return registerRecord(std::move(record));
     }
 
@@ -1080,7 +1369,7 @@ namespace rachis::vulkan
                 "The acceleration-structure handle is invalid or stale.",
             });
         }
-        std::shared_ptr<void> version;
+        std::shared_ptr<VulkanAccelerationStructureVersion> version;
         {
             const std::scoped_lock versionLock((*found)->version->mutex);
             version = (*found)->version->current;
@@ -1092,19 +1381,24 @@ namespace rachis::vulkan
             .size = (*found)->size,
             .keepAlive = (*found)->keepAlive,
             .version = std::move(version),
+            .use =
+                VulkanAccelerationStructureUse{
+                    .version = (*found)->version,
+                    .executionTracker = (*found)->executionTracker,
+                },
         };
     }
 
-    Status VulkanAccelerationManager::beginFirstBuild(VulkanCommandBuffer& commandBuffer,
-                                                      AccelerationStructureHandle destination,
-                                                      AccelerationStructureBuildFlag flags,
-                                                      std::vector<std::shared_ptr<void>> buildOwners)
+    Status VulkanAccelerationManager::publishBuild(VulkanCommandBuffer& commandBuffer,
+                                                   AccelerationStructureHandle destination,
+                                                   PublishedBuild build)
     {
-        std::shared_ptr<void> version;
+        const bool inPlace = build.write == detail::AccelerationStructureWrite::updateInPlace;
+        std::shared_ptr<detail::AccelerationStructureExecutionLease> executionLease;
         try
         {
-            version = std::make_shared<int>(0);
-            detail::reserveAdditional(commandBuffer.retained(), buildOwners.size() + 2U);
+            executionLease = std::make_shared<detail::AccelerationStructureExecutionLease>();
+            detail::reserveAdditional(commandBuffer.retained(), build.owners.size() + 4U);
             detail::reserveAdditional(commandBuffer.accelerationStructurePublications(), 1U);
         }
         catch (const std::bad_alloc&)
@@ -1115,6 +1409,7 @@ namespace rachis::vulkan
                 "Failed to allocate acceleration-structure build retention.",
             });
         }
+        const auto recordingId = commandBuffer.accelerationStructureRecordingId();
         const std::scoped_lock lock(mutex_);
         auto* record = structures_.find(destination);
         if (record == nullptr || *record == nullptr)
@@ -1125,20 +1420,86 @@ namespace rachis::vulkan
                 "The acceleration-structure handle is invalid or stale.",
             });
         }
-        const std::scoped_lock versionLock((*record)->version->mutex);
-        if ((*record)->version->current != nullptr)
+        std::shared_ptr<AccelerationStructureRecord> sourceRecord;
+        if (build.sourceVersion != nullptr && build.source != destination)
+        {
+            auto* found = structures_.find(build.source);
+            if (found == nullptr || *found == nullptr)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The TLAS update source handle is invalid or stale.",
+                });
+            }
+            sourceRecord = *found;
+        }
+        std::unique_lock versionLock((*record)->version->mutex, std::defer_lock);
+        std::unique_lock<std::mutex> sourceVersionLock;
+        if (sourceRecord != nullptr)
+        {
+            sourceVersionLock = std::unique_lock(sourceRecord->version->mutex, std::defer_lock);
+            std::lock(versionLock, sourceVersionLock);
+        }
+        else
+        {
+            versionLock.lock();
+        }
+        auto& slot = *(*record)->version;
+        if (build.sourceVersion != nullptr &&
+            (sourceRecord != nullptr ? sourceRecord->version->current : slot.current) != build.sourceVersion)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "The TLAS update source was rebuilt or rolled back while the update was being recorded.",
+            });
+        }
+        if (!inPlace && slot.current != nullptr)
         {
             return std::unexpected(Error{ErrorCode::invalidState, 0, std::string(immutableDestinationMessage)});
         }
-        (*record)->buildFlags = flags;
-        (*record)->version->current = version;
+        if (inPlace && slot.current == nullptr)
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidState, 0, "An in-place TLAS update requires a built target."});
+        }
+        if (inPlace && !(*record)->executionTracker->canUpdateInPlace(recordingId))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "An in-place TLAS update cannot overwrite an acceleration structure with active GPU execution.",
+            });
+        }
+        auto lease = detail::AccelerationStructureExecutionLease::tryAcquireProducer(
+            (*record)->executionTracker, recordingId, build.consumers, build.write);
+        if (!lease)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                lease.error() == detail::AccelerationStructureLeaseConflict::consumer
+                    ? std::string(inPlaceUpdateConsumerConflict)
+                    : std::string("An acceleration-structure build cannot overwrite an acceleration structure with "
+                                  "active GPU execution."),
+            });
+        }
+        *executionLease = std::move(*lease);
+        auto previous = std::exchange(slot.current, build.version);
         auto& retained = commandBuffer.retained();
         retained.push_back((*record)->keepAlive);
-        retained.push_back(version);
-        std::ranges::move(buildOwners, std::back_inserter(retained));
+        retained.push_back(build.version);
+        retained.push_back(std::move(executionLease));
+        if (previous != nullptr)
+        {
+            retained.push_back(previous);
+        }
+        std::ranges::move(build.owners, std::back_inserter(retained));
         commandBuffer.accelerationStructurePublications().push_back(VulkanAccelerationStructurePublication{
             .slot = (*record)->version,
-            .published = version,
+            .published = build.version,
+            .previous = std::move(previous),
         });
         return {};
     }
@@ -1191,7 +1552,23 @@ namespace rachis::vulkan
             return std::unexpected(std::move(nativeInput.error()));
         }
         buildOwners.push_back(scratch->keepAlive);
-        if (auto begun = beginFirstBuild(commandBuffer, desc.destination, desc.input.flags, std::move(buildOwners));
+        std::shared_ptr<VulkanAccelerationStructureVersion> version;
+        try
+        {
+            version = std::make_shared<VulkanAccelerationStructureVersion>();
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Failed to allocate acceleration-structure build retention.",
+            });
+        }
+        version->buildFlags = desc.input.flags;
+        if (auto begun = publishBuild(commandBuffer,
+                                      desc.destination,
+                                      PublishedBuild{.version = std::move(version), .owners = std::move(buildOwners)});
             !begun)
         {
             return begun;
@@ -1206,8 +1583,13 @@ namespace rachis::vulkan
         return recordBuildBarrier(commandBuffer.native(), commandBuffer.queueType());
     }
 
-    Status VulkanAccelerationManager::buildTopLevel(VulkanCommandBuffer& commandBuffer,
-                                                    const TopLevelAccelerationStructureBuildDesc& desc)
+    Result<VulkanAccelerationManager::TopLevelBuildTarget> VulkanAccelerationManager::resolveTopLevelBuildTarget(
+        const VulkanCommandBuffer& commandBuffer,
+        AccelerationStructureHandle destination,
+        std::size_t instanceCount,
+        AccelerationStructureBuildFlag flags,
+        BufferHandle scratch,
+        std::uint64_t scratchOffset) const
     {
         if (!supported())
         {
@@ -1222,32 +1604,32 @@ namespace rachis::vulkan
                 "A TLAS build requires a graphics or compute command buffer outside a rendering scope.",
             });
         }
-        if (desc.instances.size() > std::numeric_limits<std::uint32_t>::max())
+        if (instanceCount > std::numeric_limits<std::uint32_t>::max())
         {
             return std::unexpected(Error{ErrorCode::invalidArgument, 0, "The TLAS instance count is not portable."});
         }
         const TopLevelAccelerationStructureBuildInput input{
-            .instanceCount = static_cast<std::uint32_t>(desc.instances.size()),
-            .flags = desc.flags,
+            .instanceCount = static_cast<std::uint32_t>(instanceCount),
+            .flags = flags,
         };
         auto sizes = queryTopLevelBuildSizes(input);
         if (!sizes)
         {
             return std::unexpected(std::move(sizes.error()));
         }
-        auto destination = resolve(desc.destination);
-        auto scratch = resources_->resolveBindingBuffer(desc.scratch);
-        if (!destination)
+        auto resolvedDestination = resolve(destination);
+        auto resolvedScratch = resources_->resolveBindingBuffer(scratch);
+        if (!resolvedDestination)
         {
-            return std::unexpected(std::move(destination.error()));
+            return std::unexpected(std::move(resolvedDestination.error()));
         }
-        if (!scratch)
+        if (!resolvedScratch)
         {
-            return std::unexpected(std::move(scratch.error()));
+            return std::unexpected(std::move(resolvedScratch.error()));
         }
-        if (destination->type != AccelerationStructureType::topLevel ||
-            destination->size < sizes->accelerationStructureSize ||
-            !validBuildScratchRange(*scratch, desc.scratchOffset, scratchAlignment_, sizes->buildScratchSize))
+        if (resolvedDestination->type != AccelerationStructureType::topLevel ||
+            resolvedDestination->size < sizes->accelerationStructureSize ||
+            !validBuildScratchRange(*resolvedScratch, scratchOffset, scratchAlignment_, sizes->buildScratchSize))
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -1255,40 +1637,419 @@ namespace rachis::vulkan
                 "A TLAS build requires a sufficiently large TLAS destination and aligned dedicated scratch range.",
             });
         }
-        if (destination->version != nullptr)
+        if (resolvedDestination->version != nullptr)
         {
             return std::unexpected(Error{ErrorCode::invalidState, 0, std::string(immutableDestinationMessage)});
         }
+        return TopLevelBuildTarget{
+            .handle = destination,
+            .destination = std::move(*resolvedDestination),
+            .scratch = std::move(*resolvedScratch),
+            .scratchOffset = scratchOffset,
+            .flags = flags,
+        };
+    }
 
-        std::vector<std::shared_ptr<void>> buildOwners;
-        auto instances = nativeInstancesRetainingBottomLevels(*this, desc.instances, buildOwners);
-        if (!instances)
+    namespace
+    {
+
+        [[nodiscard]] Result<std::shared_ptr<VulkanAccelerationStructureVersion>> makeTopLevelVersion(
+            AccelerationStructureBuildFlag flags, VulkanTopLevelInstances& instances)
         {
-            return std::unexpected(std::move(instances.error()));
+            try
+            {
+                auto version = std::make_shared<VulkanAccelerationStructureVersion>();
+                version->buildFlags = flags;
+                version->instanceCount = instances.count;
+                version->dependencies = std::move(instances.dependencies);
+                version->dependencyTrackers = instances.dependencyTrackers;
+                return version;
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::outOfMemory,
+                    0,
+                    "Failed to allocate acceleration-structure build retention.",
+                });
+            }
         }
-        TemporaryBuffer instanceBuffer(*resources_);
-        auto uploadedInstances = uploadInstances(*resources_, *instances, instanceBuffer);
-        if (!uploadedInstances)
+
+    } // namespace
+
+    Status VulkanAccelerationManager::recordTopLevelBuild(VulkanCommandBuffer& commandBuffer,
+                                                          const TopLevelBuildTarget& target,
+                                                          VulkanTopLevelInstances instances)
+    {
+        auto version = makeTopLevelVersion(target.flags, instances);
+        if (!version)
         {
-            return std::unexpected(std::move(uploadedInstances.error()));
+            return std::unexpected(std::move(version.error()));
         }
-        buildOwners.push_back(uploadedInstances->keepAlive);
-        buildOwners.push_back(scratch->keepAlive);
-        if (auto begun = beginFirstBuild(commandBuffer, desc.destination, desc.flags, std::move(buildOwners)); !begun)
+        instances.owners.push_back(target.scratch.keepAlive);
+        if (auto begun = publishBuild(commandBuffer,
+                                      target.handle,
+                                      PublishedBuild{
+                                          .version = std::move(*version),
+                                          .owners = std::move(instances.owners),
+                                          .consumers = std::move(instances.dependencyTrackers),
+                                      });
+            !begun)
         {
             return begun;
         }
 
-        const auto geometry = nativeInstancesGeometry(uploadedInstances->deviceAddress);
+        const auto geometry = nativeInstancesGeometry(instances.deviceAddress);
         const auto info = nativeBuildGeometryInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
-                                                  desc.flags,
+                                                  target.flags,
                                                   std::span(&geometry, 1),
-                                                  destination->accelerationStructure,
-                                                  scratch->deviceAddress + desc.scratchOffset);
-        const auto range = nativeBuildRange(static_cast<std::uint32_t>(instances->size()));
+                                                  target.destination.accelerationStructure,
+                                                  target.scratch.deviceAddress + target.scratchOffset);
+        const auto range = nativeBuildRange(instances.count);
         const VkAccelerationStructureBuildRangeInfoKHR* rangePointer = &range;
         table_->vkCmdBuildAccelerationStructuresKHR(commandBuffer.native(), 1, &info, &rangePointer);
         return recordBuildBarrier(commandBuffer.native(), commandBuffer.queueType());
+    }
+
+    Status VulkanAccelerationManager::buildTopLevel(VulkanCommandBuffer& commandBuffer,
+                                                    const TopLevelAccelerationStructureBuildDesc& desc)
+    {
+        auto target = resolveTopLevelBuildTarget(
+            commandBuffer, desc.destination, desc.instances.size(), desc.flags, desc.scratch, desc.scratchOffset);
+        if (!target)
+        {
+            return std::unexpected(std::move(target.error()));
+        }
+        TemporaryBuffer instanceBuffer(*resources_);
+        auto instances = prepareSpanInstances(*this, *resources_, desc.instances, instanceBuffer);
+        if (!instances)
+        {
+            return std::unexpected(std::move(instances.error()));
+        }
+        return recordTopLevelBuild(commandBuffer, *target, std::move(*instances));
+    }
+
+    Status VulkanAccelerationManager::buildTopLevelFromBuffer(VulkanCommandBuffer& commandBuffer,
+                                                              const TopLevelAccelerationStructureBufferBuildDesc& desc)
+    {
+        auto target = resolveTopLevelBuildTarget(
+            commandBuffer, desc.destination, desc.instanceCount, desc.flags, desc.scratch, desc.scratchOffset);
+        if (!target)
+        {
+            return std::unexpected(std::move(target.error()));
+        }
+        auto instances =
+            prepareBufferInstances(*resources_, desc.instanceBuffer, desc.instanceOffset, desc.instanceCount);
+        if (!instances)
+        {
+            return std::unexpected(std::move(instances.error()));
+        }
+        return recordTopLevelBuild(commandBuffer, *target, std::move(*instances));
+    }
+
+    Result<VulkanAccelerationManager::TopLevelUpdateTarget> VulkanAccelerationManager::resolveTopLevelUpdateTarget(
+        const VulkanCommandBuffer& commandBuffer, const TopLevelUpdateRequest& request) const
+    {
+        if (!supported())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported, 0, "Acceleration-structure updates require acceleration-structure support."});
+        }
+        if (!canRecordAccelerationStructureBuild(commandBuffer))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "A TLAS update requires a graphics or compute command buffer outside a rendering scope.",
+            });
+        }
+        if (request.inPlace != (request.source == request.destination) ||
+            request.instanceCount > std::numeric_limits<std::uint32_t>::max())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                request.inPlace ? "An in-place TLAS update requires one target and a portable instance count."
+                                : "A TLAS update requires distinct handles and a portable instance count.",
+            });
+        }
+        auto sizes = queryTopLevelBuildSizes({
+            .instanceCount = static_cast<std::uint32_t>(request.instanceCount),
+            .flags = request.flags,
+        });
+        if (!sizes)
+        {
+            return std::unexpected(std::move(sizes.error()));
+        }
+        auto source = resolve(request.source);
+        if (!source)
+        {
+            return std::unexpected(std::move(source.error()));
+        }
+        auto destination = request.inPlace ? source : resolve(request.destination);
+        if (!destination)
+        {
+            return std::unexpected(std::move(destination.error()));
+        }
+        auto scratch = resources_->resolveBindingBuffer(request.scratch);
+        if (!scratch)
+        {
+            return std::unexpected(std::move(scratch.error()));
+        }
+        if (source->type != AccelerationStructureType::topLevel ||
+            destination->type != AccelerationStructureType::topLevel ||
+            !validBuildScratchRange(*scratch, request.scratchOffset, scratchAlignment_, sizes->updateScratchSize))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A TLAS update requires compatible TLAS handles, destination storage, and aligned update scratch.",
+            });
+        }
+        if (source->version == nullptr || (!request.inPlace && destination->version != nullptr))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                request.inPlace ? "An in-place TLAS update requires a built target."
+                                : "A TLAS update requires a built source and an unbuilt immutable destination.",
+            });
+        }
+        if (destination->size < sizes->accelerationStructureSize)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A TLAS update destination must fit the update input's prebuild size.",
+            });
+        }
+        if (!hasAny(source->version->buildFlags, AccelerationStructureBuildFlag::allowUpdate) ||
+            request.flags != source->version->buildFlags || request.instanceCount != source->version->instanceCount)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A TLAS update must preserve the update-enabled source flags and instance count.",
+            });
+        }
+        return TopLevelUpdateTarget{
+            .request = request,
+            .source = std::move(*source),
+            .destination = std::move(*destination),
+            .scratch = std::move(*scratch),
+        };
+    }
+
+    Status VulkanAccelerationManager::recordTopLevelUpdate(VulkanCommandBuffer& commandBuffer,
+                                                           const TopLevelUpdateTarget& target,
+                                                           VulkanTopLevelInstances instances)
+    {
+        auto version = makeTopLevelVersion(target.request.flags, instances);
+        if (!version)
+        {
+            return std::unexpected(std::move(version.error()));
+        }
+        auto consumers = std::move(instances.dependencyTrackers);
+        instances.owners.push_back(target.scratch.keepAlive);
+#ifdef RACHIS_TESTING
+        if (auto hook = std::exchange(test::beforeTopLevelUpdatePublication(), {}); hook)
+        {
+            hook();
+        }
+#endif
+        if (!target.request.inPlace)
+        {
+            consumers.push_back(target.source.use.executionTracker);
+            instances.owners.push_back(target.source.keepAlive);
+            instances.owners.push_back(target.source.version);
+        }
+        if (auto begun =
+                publishBuild(commandBuffer,
+                             target.request.destination,
+                             PublishedBuild{
+                                 .version = std::move(*version),
+                                 .owners = std::move(instances.owners),
+                                 .consumers = std::move(consumers),
+                                 .write = target.request.inPlace ? detail::AccelerationStructureWrite::updateInPlace
+                                                                 : detail::AccelerationStructureWrite::publishVersion,
+                                 .source = target.request.source,
+                                 .sourceVersion = target.source.version,
+                             });
+            !begun)
+        {
+            return begun;
+        }
+
+        const auto geometry = nativeInstancesGeometry(instances.deviceAddress);
+        auto info = nativeBuildGeometryInfo(VK_ACCELERATION_STRUCTURE_TYPE_TOP_LEVEL_KHR,
+                                            target.request.flags,
+                                            std::span(&geometry, 1),
+                                            target.destination.accelerationStructure,
+                                            target.scratch.deviceAddress + target.request.scratchOffset);
+        info.mode = VK_BUILD_ACCELERATION_STRUCTURE_MODE_UPDATE_KHR;
+        if (target.request.inPlace)
+        {
+            recordInPlaceUpdateBarrier(commandBuffer.native(), commandBuffer.queueType());
+        }
+        info.srcAccelerationStructure = target.source.accelerationStructure;
+        const auto range = nativeBuildRange(instances.count);
+        const VkAccelerationStructureBuildRangeInfoKHR* rangePointer = &range;
+        table_->vkCmdBuildAccelerationStructuresKHR(commandBuffer.native(), 1, &info, &rangePointer);
+        return recordBuildBarrier(commandBuffer.native(), commandBuffer.queueType());
+    }
+
+    Status VulkanAccelerationManager::updateTopLevelFromSpan(VulkanCommandBuffer& commandBuffer,
+                                                             const TopLevelUpdateRequest& request,
+                                                             std::span<const AccelerationStructureInstance> instances)
+    {
+        auto target = resolveTopLevelUpdateTarget(commandBuffer, request);
+        if (!target)
+        {
+            return std::unexpected(std::move(target.error()));
+        }
+        TemporaryBuffer instanceBuffer(*resources_);
+        auto prepared = prepareSpanInstances(*this, *resources_, instances, instanceBuffer);
+        if (!prepared)
+        {
+            return std::unexpected(std::move(prepared.error()));
+        }
+        return recordTopLevelUpdate(commandBuffer, *target, std::move(*prepared));
+    }
+
+    Status VulkanAccelerationManager::updateTopLevelFromInstanceBuffer(VulkanCommandBuffer& commandBuffer,
+                                                                       const TopLevelUpdateRequest& request,
+                                                                       BufferHandle instanceBuffer,
+                                                                       std::uint64_t instanceOffset)
+    {
+        auto target = resolveTopLevelUpdateTarget(commandBuffer, request);
+        if (!target)
+        {
+            return std::unexpected(std::move(target.error()));
+        }
+        auto prepared = prepareBufferInstances(
+            *resources_, instanceBuffer, instanceOffset, static_cast<std::uint32_t>(request.instanceCount));
+        if (!prepared)
+        {
+            return std::unexpected(std::move(prepared.error()));
+        }
+        return recordTopLevelUpdate(commandBuffer, *target, std::move(*prepared));
+    }
+
+    Status VulkanAccelerationManager::updateTopLevel(VulkanCommandBuffer& commandBuffer,
+                                                     const TopLevelAccelerationStructureUpdateDesc& desc)
+    {
+        return updateTopLevelFromSpan(commandBuffer,
+                                      {
+                                          .source = desc.source,
+                                          .destination = desc.destination,
+                                          .instanceCount = desc.instances.size(),
+                                          .flags = desc.flags,
+                                          .scratch = desc.scratch,
+                                          .scratchOffset = desc.scratchOffset,
+                                          .inPlace = false,
+                                      },
+                                      desc.instances);
+    }
+
+    Status VulkanAccelerationManager::updateTopLevelInPlace(VulkanCommandBuffer& commandBuffer,
+                                                            const TopLevelAccelerationStructureInPlaceUpdateDesc& desc)
+    {
+        return updateTopLevelFromSpan(commandBuffer,
+                                      {
+                                          .source = desc.target,
+                                          .destination = desc.target,
+                                          .instanceCount = desc.instances.size(),
+                                          .flags = desc.flags,
+                                          .scratch = desc.scratch,
+                                          .scratchOffset = desc.scratchOffset,
+                                          .inPlace = true,
+                                      },
+                                      desc.instances);
+    }
+
+    Status VulkanAccelerationManager::updateTopLevelFromBuffer(
+        VulkanCommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferUpdateDesc& desc)
+    {
+        return updateTopLevelFromInstanceBuffer(commandBuffer,
+                                                {
+                                                    .source = desc.source,
+                                                    .destination = desc.destination,
+                                                    .instanceCount = desc.instanceCount,
+                                                    .flags = desc.flags,
+                                                    .scratch = desc.scratch,
+                                                    .scratchOffset = desc.scratchOffset,
+                                                    .inPlace = false,
+                                                },
+                                                desc.instanceBuffer,
+                                                desc.instanceOffset);
+    }
+
+    Status VulkanAccelerationManager::updateTopLevelInPlaceFromBuffer(
+        VulkanCommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc)
+    {
+        return updateTopLevelFromInstanceBuffer(commandBuffer,
+                                                {
+                                                    .source = desc.target,
+                                                    .destination = desc.target,
+                                                    .instanceCount = desc.instanceCount,
+                                                    .flags = desc.flags,
+                                                    .scratch = desc.scratch,
+                                                    .scratchOffset = desc.scratchOffset,
+                                                    .inPlace = true,
+                                                },
+                                                desc.instanceBuffer,
+                                                desc.instanceOffset);
+    }
+
+    Result<AccelerationStructureInstanceLayout> VulkanAccelerationManager::instanceLayout() const
+    {
+        if (!supported())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Acceleration-structure instance records require acceleration-structure support.",
+            });
+        }
+        return AccelerationStructureInstanceLayout{
+            .format = AccelerationStructureInstanceFormat::packed64,
+            .size = sizeof(VkAccelerationStructureInstanceKHR),
+            .alignment = instanceRecordAlignment,
+        };
+    }
+
+    Result<std::uint64_t> VulkanAccelerationManager::reference(AccelerationStructureHandle bottomLevel) const
+    {
+        if (!supported())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Acceleration-structure references require acceleration-structure support.",
+            });
+        }
+        auto resolved = resolve(bottomLevel);
+        if (!resolved)
+        {
+            return std::unexpected(std::move(resolved.error()));
+        }
+        if (resolved->type != AccelerationStructureType::bottomLevel)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "Only a bottom-level acceleration structure has a reference that instance records can name.",
+            });
+        }
+        if (resolved->deviceAddress == 0)
+        {
+            return std::unexpected(Error{
+                ErrorCode::nativeFailure,
+                0,
+                "Vulkan returned no device address for the bottom-level acceleration structure.",
+            });
+        }
+        return resolved->deviceAddress;
     }
 
     Status VulkanAccelerationManager::updateBottomLevel(VulkanCommandBuffer&,
@@ -1298,23 +2059,10 @@ namespace rachis::vulkan
             Error{ErrorCode::unsupported, 0, "Vulkan out-of-place BLAS updates are not implemented."});
     }
 
-    Status VulkanAccelerationManager::updateTopLevel(VulkanCommandBuffer&,
-                                                     const TopLevelAccelerationStructureUpdateDesc&)
-    {
-        return std::unexpected(
-            Error{ErrorCode::unsupported, 0, "Vulkan out-of-place TLAS updates are not implemented."});
-    }
-
     Status VulkanAccelerationManager::updateBottomLevelInPlace(VulkanCommandBuffer&,
                                                                const BottomLevelAccelerationStructureInPlaceUpdateDesc&)
     {
         return std::unexpected(Error{ErrorCode::unsupported, 0, "Vulkan in-place BLAS updates are not implemented."});
-    }
-
-    Status VulkanAccelerationManager::updateTopLevelInPlace(VulkanCommandBuffer&,
-                                                            const TopLevelAccelerationStructureInPlaceUpdateDesc&)
-    {
-        return std::unexpected(Error{ErrorCode::unsupported, 0, "Vulkan in-place TLAS updates are not implemented."});
     }
 
     Status VulkanAccelerationManager::compact(VulkanCommandBuffer&, const AccelerationStructureCompactionDesc&)

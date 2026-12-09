@@ -155,7 +155,7 @@ namespace rachis::vulkan
     namespace
     {
 
-        thread_local std::array<bool, 3> injectedBadAllocs{};
+        thread_local std::array<bool, 6> injectedBadAllocs{};
 
         void throwInjectedBadAlloc(VulkanBadAllocPoint point)
         {
@@ -170,6 +170,11 @@ namespace rachis::vulkan
     void injectVulkanBadAlloc(VulkanBadAllocPoint point, bool armed) noexcept
     {
         injectedBadAllocs[static_cast<std::size_t>(point)] = armed;
+    }
+
+    void throwInjectedVulkanBadAlloc(VulkanBadAllocPoint point)
+    {
+        throwInjectedBadAlloc(point);
     }
 #endif
 
@@ -855,6 +860,27 @@ namespace rachis::vulkan
         allCommandsBarrierSources_ = enabled;
     }
 
+    bool VulkanResourceAllocator::waitsOnAllCommandsBeforeBarriers() const noexcept
+    {
+        const std::scoped_lock lock(mutex_);
+        return allCommandsBarrierSources_;
+    }
+
+    void VulkanResourceAllocator::enableConditionalRendering(bool enabled) noexcept
+    {
+        const std::scoped_lock lock(mutex_);
+        conditionalRendering_ = enabled;
+        const auto conditional = static_cast<std::uint32_t>(PipelineStage::conditionalExecution);
+        const auto stages = static_cast<std::uint32_t>(barrierStages_);
+        barrierStages_ = static_cast<PipelineStage>(enabled ? stages | conditional : stages & ~conditional);
+    }
+
+    void VulkanResourceAllocator::enableSeparateDepthStencilLayouts(bool enabled) noexcept
+    {
+        const std::scoped_lock lock(mutex_);
+        separateDepthStencilLayouts_ = enabled;
+    }
+
 #ifdef RACHIS_TESTING
     void VulkanResourceAllocator::initializeDispatchForTesting(VkDevice device,
                                                                const VolkDeviceTable* table,
@@ -1024,6 +1050,8 @@ namespace rachis::vulkan
         accelerationStructureScratchAlignment_ = 0;
         barrierStages_ = corePipelineStages;
         allCommandsBarrierSources_ = false;
+        conditionalRendering_ = false;
+        separateDepthStencilLayouts_ = true;
         maxMemoryAllocationSize_ = std::numeric_limits<std::uint64_t>::max();
         if (device_ != VK_NULL_HANDLE && table_ != nullptr && table_->vkDestroyCommandPool != nullptr &&
             transferPool_ != VK_NULL_HANDLE)
@@ -1349,9 +1377,8 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(allocationCreate.error()));
         }
-        const VkDeviceSize minAlignment = std::max(
-            hasAny(desc.usage, BufferUsage::shaderBindingTable) ? shaderGroupBaseAlignment_ : 0,
-            hasAny(desc.usage, BufferUsage::accelerationStructureScratch) ? accelerationStructureScratchAlignment_ : 0);
+        const VkDeviceSize minAlignment =
+            bufferAddressAlignment(desc.usage, shaderGroupBaseAlignment_, accelerationStructureScratchAlignment_);
         const auto createBuffer = [&](const VmaAllocationCreateInfo& allocation) {
             if (minAlignment > 1)
             {
@@ -2590,11 +2617,21 @@ namespace rachis::vulkan
                 "Buffer fill is unavailable because the Vulkan device table is incomplete.",
             });
         }
-        retainNative(retained, record->keepAlive);
-        table_->vkCmdFillBuffer(command, record->buffer, 0, record->desc.size, value);
+        recordFillBufferLocked(command, *record, 0, record->desc.size, value, retained);
         return {};
     }
 #endif
+
+    void VulkanResourceAllocator::recordFillBufferLocked(VkCommandBuffer command,
+                                                         const BufferRecord& record,
+                                                         std::uint64_t offset,
+                                                         std::uint64_t size,
+                                                         std::uint32_t value,
+                                                         std::vector<std::shared_ptr<void>>* retained)
+    {
+        retainNative(retained, record.keepAlive);
+        table_->vkCmdFillBuffer(command, record.buffer, offset, size, value);
+    }
 
     Status VulkanResourceAllocator::validateBufferDesc(const BufferDesc& desc) const
     {
@@ -2733,6 +2770,12 @@ namespace rachis::vulkan
         {
             info.usage |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
         }
+#ifdef VK_EXT_conditional_rendering
+        if (conditionalRendering_ && hasAny(desc.usage, BufferUsage::predicate))
+        {
+            info.usage |= VK_BUFFER_USAGE_CONDITIONAL_RENDERING_BIT_EXT;
+        }
+#endif
         return info;
     }
 
@@ -3161,7 +3204,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr bool isCompressedFormat(Format format) noexcept
@@ -3500,6 +3543,7 @@ namespace rachis::vulkan
             case Format::unknown:
             case Format::d32Float:
             case Format::d24UnormS8Uint:
+            case Format::d32FloatS8Uint:
             case Format::bc1RgbaUnorm:
             case Format::bc1RgbaUnormSrgb:
             case Format::bc2RgbaUnorm:
@@ -4977,7 +5021,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] Status validateViewAspect(TextureAspect aspect, Format textureFormat)
         {
-            if ((aspect == TextureAspect::stencil && textureFormat != Format::d24UnormS8Uint) ||
+            if ((aspect == TextureAspect::stencil && !detail::formatHasStencil(textureFormat)) ||
                 (aspect == TextureAspect::depth && !isDepthFormat(textureFormat)) ||
                 (aspect == TextureAspect::color && isDepthFormat(textureFormat)))
             {
@@ -5146,7 +5190,7 @@ namespace rachis::vulkan
                                                                    std::uint32_t layerCount) noexcept
         {
             const bool depthAndStencil = desc.usage == TextureViewUsage::depthStencil &&
-                                         textureFormat == Format::d24UnormS8Uint &&
+                                         detail::formatHasStencil(textureFormat) &&
                                          desc.aspect != TextureAspect::stencil;
             return VkImageSubresourceRange{
                 .aspectMask = depthAndStencil ? VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT
@@ -5445,10 +5489,12 @@ namespace rachis::vulkan
                 "A binding write references a stale or foreign texture view handle.",
             });
         }
+        const auto* texture = textures_.find(record->texture);
         return ResolvedBindingTextureView{
             .view = record->view,
             .usage = record->desc.usage,
             .keepAlive = record->keepAlive,
+            .swapchainLease = texture != nullptr ? texture->swapchainLease : nullptr,
         };
     }
 

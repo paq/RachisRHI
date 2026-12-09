@@ -2,6 +2,8 @@
 #include "RhiTestSupport.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <d3d12.h>
+#include <d3d12sdklayers.h>
 
 #include <array>
 #include <cstddef>
@@ -201,8 +203,8 @@ TEST_CASE("variable-count tails execute dynamically indexed sparse descriptors",
 TEST_CASE("variable-count root descriptor ranges use DESCRIPTORS_VOLATILE under GPU validation and shared-heap writes",
           "[size:medium][rhi][binding][bindless][compute][warp]")
 {
-    // D3D12_MESSAGE_ID_CREATE_ROOT_SIGNATURE_UNBOUNDED_STATIC_DESCRIPTOR_RANGE (1277)
-    constexpr std::uint32_t unboundedStaticRangeMessageId = 1277;
+    constexpr auto unboundedStaticRangeMessageId =
+        static_cast<std::uint32_t>(D3D12_MESSAGE_ID_CREATE_ROOT_SIGNATURE_UNBOUNDED_STATIC_DESCRIPTORS);
 
     struct DiagnosticCapture final
     {
@@ -229,7 +231,6 @@ TEST_CASE("variable-count root descriptor ranges use DESCRIPTORS_VOLATILE under 
     auto device = std::move(*created);
     REQUIRE(rachis::test::requireCapabilities(device).variableDescriptorCountBindingArrays);
 
-    // Verify unbounded sampler tails also serialize as DESCRIPTORS_VOLATILE with no 1277 info diagnostic.
     const std::array samplerVariableEntries{
         rachis::BindingLayoutEntry{
             0,
@@ -354,7 +355,6 @@ TEST_CASE("variable-count root descriptor ranges use DESCRIPTORS_VOLATILE under 
     const std::array<std::uint32_t, 2> dynamicOffsets{0, 0};
     REQUIRE(device.bindComputeBindingSet(*command, 1, *dynamicSet, dynamicOffsets).has_value());
 
-    // Mutate higher shared-heap slots while the unbounded command list is still open and recording.
     const std::array neighborWrites{
         rachis::BindingWrite{0, 0, rachis::BufferBinding{*neighborBuffer, 0, bindingSize, sizeof(std::uint32_t)}},
     };
@@ -382,7 +382,6 @@ TEST_CASE("variable-count root descriptor ranges use DESCRIPTORS_VOLATILE under 
 
     auto submitted = device.submit(std::move(*command));
     REQUIRE(submitted.has_value());
-    // Mutate neighbor descriptor slots again while the submission is in flight.
     const std::array clearNeighbor{
         rachis::BindingWrite{.binding = 0, .arrayElement = 0, .resource = std::monostate{}},
     };

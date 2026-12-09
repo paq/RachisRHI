@@ -141,7 +141,7 @@ if(RACHIS_ENABLE_METAL)
     find_library(RACHIS_IOKIT_FRAMEWORK IOKit REQUIRED)
     message(STATUS "Rachis Metal: AppleClang ${CMAKE_CXX_COMPILER_VERSION}, SDK ${RACHIS_APPLE_SDK_VERSION}, "
         "deployment ${CMAKE_OSX_DEPLOYMENT_TARGET}, language Objective-C++ ARC. "
-        "slangc 2026.17.1+ is required to cook metallib. "
+        "slangc 2026.20+ is required to cook metallib. "
         "Vulkan SDK, dxc, and spirv-val are not configure requirements.")
 endif()
 
@@ -333,11 +333,21 @@ if(RACHIS_ENABLE_VULKAN)
         OPTIONS ${rachis_mipmaps_spirv_options}
         COMMENT "Cooking Vulkan SPIR-V GenerateMipmaps3D"
     )
+    rachis_cook_dxc_spirv(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/src/Vulkan/Shaders/CountedDispatchArguments.hlsl"
+        ENTRY main
+        PROFILE cs_6_0
+        OUTPUT "${rachis_rhi_spirv_dir}/CountedDispatchArguments.spv"
+        HEADER "${rachis_rhi_spirv_dir}/RachisCountedDispatchArguments.spirv.h"
+        SYMBOL g_rachisCountedDispatchArgumentsSpirv
+        COMMENT "Cooking Vulkan SPIR-V CountedDispatchArguments"
+    )
     add_custom_target(RachisRHISpirvShaders ALL
         DEPENDS
             "${rachis_rhi_spirv_dir}/GenerateMipmaps1D.spv"
             "${rachis_rhi_spirv_dir}/GenerateMipmaps2D.spv"
             "${rachis_rhi_spirv_dir}/GenerateMipmaps3D.spv"
+            "${rachis_rhi_spirv_dir}/CountedDispatchArguments.spv"
     )
 endif()
 
@@ -490,6 +500,13 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
         COMMENT "Cooking Vulkan SPIR-V VariableBinding"
     )
     rachis_cook_dxc_spirv(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/UpdateAfterBindBinding.hlsl"
+        ENTRY main
+        PROFILE cs_6_0
+        OUTPUT "${rachis_rhi_spirv_dir}/UpdateAfterBindBinding.spv"
+        COMMENT "Cooking Vulkan SPIR-V UpdateAfterBindBinding"
+    )
+    rachis_cook_dxc_spirv(
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/Shader16Bit.hlsl"
         ENTRY main
         PROFILE cs_6_2
@@ -519,13 +536,6 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
         COMMENT "Cooking Vulkan SPIR-V ShaderInt64AtomicTypedResource"
     )
     rachis_cook_dxc_spirv(
-        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ShaderInt64AtomicStorageBuffer.hlsl"
-        ENTRY main
-        PROFILE cs_6_6
-        OUTPUT "${rachis_rhi_spirv_dir}/ShaderInt64AtomicStorageBuffer.spv"
-        COMMENT "Cooking Vulkan SPIR-V ShaderInt64AtomicStorageBuffer"
-    )
-    rachis_cook_dxc_spirv(
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SubgroupOperations.hlsl"
         ENTRY main
         PROFILE cs_6_0
@@ -545,6 +555,20 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
         PROFILE cs_6_0
         OUTPUT "${rachis_rhi_spirv_dir}/VulkanComputeWrite.scale.spv"
         COMMENT "Cooking Vulkan SPIR-V VulkanComputeWrite.scale"
+    )
+    rachis_cook_dxc_spirv(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/VulkanComputeWrite.hlsl"
+        ENTRY countDispatch
+        PROFILE cs_6_0
+        OUTPUT "${rachis_rhi_spirv_dir}/VulkanComputeWrite.countDispatch.spv"
+        COMMENT "Cooking Vulkan SPIR-V VulkanComputeWrite.countDispatch"
+    )
+    rachis_cook_dxc_spirv(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ConditionalExecution.hlsl"
+        ENTRY main
+        PROFILE cs_6_0
+        OUTPUT "${rachis_rhi_spirv_dir}/ConditionalExecution.spv"
+        COMMENT "Cooking Vulkan SPIR-V ConditionalExecution"
     )
     rachis_cook_dxc_spirv(
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DynamicBindingCounter.hlsl"
@@ -982,6 +1006,27 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
         OUTPUT "${rachis_rhi_spirv_dir}/TaskMeshWorkload.ps.spv"
         COMMENT "Cooking RHI test Vulkan SPIR-V TaskMeshWorkload.ps"
     )
+    foreach(rachis_draw_index_entry IN ITEMS
+            drawIndexVertex:vs_6_0:DrawIndex.vs plainVertex:vs_6_0:DrawIndex.plain.vs
+            drawIndexMesh:ms_6_5:DrawIndex.ms recordPixel:ps_6_0:DrawIndex.ps)
+        string(REPLACE ":" ";" rachis_draw_index_parts "${rachis_draw_index_entry}")
+        list(GET rachis_draw_index_parts 0 rachis_draw_index_name)
+        list(GET rachis_draw_index_parts 1 rachis_draw_index_profile)
+        list(GET rachis_draw_index_parts 2 rachis_draw_index_output)
+        set(rachis_draw_index_options)
+        if(rachis_draw_index_profile STREQUAL "ms_6_5")
+            set(rachis_draw_index_options -fspv-extension=SPV_EXT_mesh_shader)
+        endif()
+        rachis_cook_dxc_spirv(
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawIndex.hlsl"
+            ENTRY ${rachis_draw_index_name}
+            PROFILE ${rachis_draw_index_profile}
+            OUTPUT "${rachis_rhi_spirv_dir}/${rachis_draw_index_output}.spv"
+            OPTIONS ${rachis_draw_index_options}
+            INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+            COMMENT "Cooking RHI test Vulkan SPIR-V ${rachis_draw_index_output}"
+        )
+    endforeach()
     rachis_cook_dxc_spirv(
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/RayQueryWorkload.hlsl"
         ENTRY main
@@ -989,6 +1034,21 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
         OUTPUT "${rachis_rhi_spirv_dir}/RayQueryWorkload.spv"
         OPTIONS -fspv-extension=SPV_KHR_ray_query
         COMMENT "Cooking RHI test Vulkan SPIR-V RayQueryWorkload"
+    )
+    rachis_cook_dxc_spirv(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/InstanceRecordWriter.hlsl"
+        ENTRY main
+        PROFILE cs_6_0
+        OUTPUT "${rachis_rhi_spirv_dir}/InstanceRecordWriter.spv"
+        COMMENT "Cooking RHI test Vulkan SPIR-V InstanceRecordWriter"
+    )
+    rachis_cook_dxc_spirv(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/InstanceBufferRayQuery.hlsl"
+        ENTRY main
+        PROFILE cs_6_5
+        OUTPUT "${rachis_rhi_spirv_dir}/InstanceBufferRayQuery.spv"
+        OPTIONS -fspv-extension=SPV_KHR_ray_query
+        COMMENT "Cooking RHI test Vulkan SPIR-V InstanceBufferRayQuery"
     )
     rachis_cook_dxc_spirv(
         SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/RayTracingPipeline.hlsl"
@@ -1059,14 +1119,16 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
             "${rachis_rhi_spirv_dir}/VulkanHeadlessParity.textured.ps.spv"
             "${rachis_rhi_spirv_dir}/PartiallyBoundBinding.spv"
             "${rachis_rhi_spirv_dir}/VariableBinding.spv"
+            "${rachis_rhi_spirv_dir}/UpdateAfterBindBinding.spv"
             "${rachis_rhi_spirv_dir}/Shader16Bit.spv"
             "${rachis_rhi_spirv_dir}/ShaderInt64.spv"
             "${rachis_rhi_spirv_dir}/ShaderInt64AtomicGroupShared.spv"
             "${rachis_rhi_spirv_dir}/ShaderInt64AtomicTypedResource.spv"
-            "${rachis_rhi_spirv_dir}/ShaderInt64AtomicStorageBuffer.spv"
             "${rachis_rhi_spirv_dir}/SubgroupOperations.spv"
             "${rachis_rhi_spirv_dir}/VulkanComputeWrite.spv"
             "${rachis_rhi_spirv_dir}/VulkanComputeWrite.scale.spv"
+            "${rachis_rhi_spirv_dir}/VulkanComputeWrite.countDispatch.spv"
+            "${rachis_rhi_spirv_dir}/ConditionalExecution.spv"
             "${rachis_rhi_spirv_dir}/DynamicBindingCounter.spv"
             "${rachis_rhi_spirv_dir}/UniformBufferRange.spv"
             "${rachis_rhi_spirv_dir}/DynamicUniformBufferArray.spv"
@@ -1128,7 +1190,13 @@ if(RACHIS_ENABLE_VULKAN AND rachis_build_tests)
             "${rachis_rhi_spirv_dir}/TaskMeshWorkload.ms.spv"
             "${rachis_rhi_spirv_dir}/TaskMeshWorkload.no-task.ms.spv"
             "${rachis_rhi_spirv_dir}/TaskMeshWorkload.ps.spv"
+            "${rachis_rhi_spirv_dir}/DrawIndex.vs.spv"
+            "${rachis_rhi_spirv_dir}/DrawIndex.plain.vs.spv"
+            "${rachis_rhi_spirv_dir}/DrawIndex.ms.spv"
+            "${rachis_rhi_spirv_dir}/DrawIndex.ps.spv"
             "${rachis_rhi_spirv_dir}/RayQueryWorkload.spv"
+            "${rachis_rhi_spirv_dir}/InstanceRecordWriter.spv"
+            "${rachis_rhi_spirv_dir}/InstanceBufferRayQuery.spv"
             "${rachis_rhi_spirv_dir}/RayTracingPipeline.raygen.spv"
             "${rachis_rhi_spirv_dir}/RayTracingPipeline.miss.spv"
             "${rachis_rhi_spirv_dir}/RayTracingPushConstants.raygen.spv"
@@ -1243,8 +1311,157 @@ if(RACHIS_ENABLE_METAL AND rachis_build_tests)
     rachis_rhi_slang_metallib(MipmapAfterRendering.vs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MipmapAfterRendering.hlsl" fullscreenVertex)
     rachis_rhi_slang_metallib(MipmapAfterRendering.slow.ps.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MipmapAfterRendering.hlsl" slowPixel)
     rachis_rhi_slang_metallib(MipmapAfterRendering.blend.ps.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MipmapAfterRendering.hlsl" blendPixel)
+    rachis_rhi_slang_metallib(MetalMeshShader.as.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" taskMain)
+    rachis_rhi_slang_metallib(MetalMeshShader.ms.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" meshMain)
+    rachis_rhi_slang_metallib(MetalMeshShader.no-task.ms.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" meshNoTask)
+    rachis_rhi_slang_metallib(MetalMeshShader.fixed.ms.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" meshFixed)
+    rachis_rhi_slang_metallib(MetalMeshShader.fixed.as.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" taskFixed)
+    rachis_rhi_slang_metallib(MetalMeshShader.grid.as.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" taskGrid)
+    rachis_rhi_slang_metallib(MetalMeshShader.count.ms.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" meshCount)
+    rachis_rhi_slang_metallib(MetalMeshShader.ps.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" meshPixel)
+    rachis_rhi_slang_metallib(MetalMeshShader.missing.ps.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshShader.slang" meshPixelMissing)
+    rachis_rhi_slang_metallib(MetalIndirectCount.cs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalIndirectCount.slang" countMain)
+    rachis_rhi_slang_metallib(MetalBindingArrays.cs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalBindingArrays.slang" bindingArraysMain)
+    rachis_rhi_slang_metallib(MetalUpdateAfterBind.cs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalUpdateAfterBind.slang" updateAfterBindMain)
+    rachis_rhi_slang_metallib(MetalSamplerArrays.cs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalSamplerArrays.slang" samplerArraysMain)
+    rachis_rhi_slang_metallib(MetalTextureArrays.cs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalTextureArrays.slang" textureArraysMain)
+    rachis_rhi_slang_metallib(MetalEntryBindingArray.cs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalEntryBindingArray.slang" entryArrayMain)
+    rachis_rhi_slang_metallib(MetalGraphicsBindingArray.vs.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalGraphicsBindingArray.slang" arrayVertex)
+    rachis_rhi_slang_metallib(MetalGraphicsBindingArray.ps.metallib "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalGraphicsBindingArray.slang" arrayPixel)
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawIndex.hlsl"
+        ENTRY drawIndexVertex
+        STAGE vertex
+        OUTPUT "${rachis_rhi_metallib_dir}/DrawIndex.vs.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib DrawIndex.vs"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawIndex.hlsl"
+        ENTRY plainVertex
+        STAGE vertex
+        OUTPUT "${rachis_rhi_metallib_dir}/DrawIndex.plain.vs.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib DrawIndex.plain.vs"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshRecords.slang"
+        ENTRY recordTask
+        STAGE amplification
+        OUTPUT "${rachis_rhi_metallib_dir}/MetalMeshRecords.as.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib MetalMeshRecords.as"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshRecords.slang"
+        ENTRY recordMesh
+        STAGE mesh
+        OUTPUT "${rachis_rhi_metallib_dir}/MetalMeshRecords.ms.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib MetalMeshRecords.ms"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshRecords.slang"
+        ENTRY recordMeshFromTask
+        STAGE mesh
+        OUTPUT "${rachis_rhi_metallib_dir}/MetalMeshRecords.task.ms.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib MetalMeshRecords.task.ms"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MetalMeshRecords.slang"
+        ENTRY recordColor
+        STAGE pixel
+        OUTPUT "${rachis_rhi_metallib_dir}/MetalMeshRecords.ps.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib MetalMeshRecords.ps"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawIndex.hlsl"
+        ENTRY drawIndexMesh
+        STAGE mesh
+        OUTPUT "${rachis_rhi_metallib_dir}/DrawIndex.ms.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib DrawIndex.ms"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawIndex.hlsl"
+        ENTRY recordPixel
+        STAGE pixel
+        OUTPUT "${rachis_rhi_metallib_dir}/DrawIndex.ps.metallib"
+        INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+        COMMENT "Cooking Metal metallib DrawIndex.ps"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/GraphicsTriangle.hlsl"
+        ENTRY inputVertex
+        STAGE vertex
+        OUTPUT "${rachis_rhi_metallib_dir}/GraphicsTriangle.input.vs.metallib"
+        COMMENT "Cooking Metal metallib GraphicsTriangle.input.vs"
+    )
+    rachis_cook_slang_metallib(
+        SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/GraphicsTriangle.hlsl"
+        ENTRY pixelMain
+        STAGE pixel
+        OUTPUT "${rachis_rhi_metallib_dir}/GraphicsTriangle.ps.metallib"
+        COMMENT "Cooking Metal metallib GraphicsTriangle.ps"
+    )
     add_custom_target(RachisRHITestMetalShaders ALL
         DEPENDS
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.as.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.as.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.ms.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.ms.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.no-task.ms.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.no-task.ms.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.fixed.ms.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.fixed.ms.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.fixed.as.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.fixed.as.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.grid.as.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.grid.as.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.count.ms.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.count.ms.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.ps.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.ps.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.missing.ps.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshShader.missing.ps.pnms"
+            "${rachis_rhi_metallib_dir}/MetalIndirectCount.cs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalIndirectCount.cs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalBindingArrays.cs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalBindingArrays.cs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalUpdateAfterBind.cs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalUpdateAfterBind.cs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalSamplerArrays.cs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalSamplerArrays.cs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalTextureArrays.cs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalTextureArrays.cs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalEntryBindingArray.cs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalEntryBindingArray.cs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalGraphicsBindingArray.vs.metallib"
+            "${rachis_rhi_metallib_dir}/MetalGraphicsBindingArray.vs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalGraphicsBindingArray.ps.metallib"
+            "${rachis_rhi_metallib_dir}/MetalGraphicsBindingArray.ps.pnms"
+            "${rachis_rhi_metallib_dir}/DrawIndex.vs.metallib"
+            "${rachis_rhi_metallib_dir}/DrawIndex.vs.pnms"
+            "${rachis_rhi_metallib_dir}/DrawIndex.plain.vs.metallib"
+            "${rachis_rhi_metallib_dir}/DrawIndex.plain.vs.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.as.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.as.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.ms.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.ms.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.task.ms.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.task.ms.pnms"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.ps.metallib"
+            "${rachis_rhi_metallib_dir}/MetalMeshRecords.ps.pnms"
+            "${rachis_rhi_metallib_dir}/DrawIndex.ms.metallib"
+            "${rachis_rhi_metallib_dir}/DrawIndex.ms.pnms"
+            "${rachis_rhi_metallib_dir}/DrawIndex.ps.metallib"
+            "${rachis_rhi_metallib_dir}/DrawIndex.ps.pnms"
+            "${rachis_rhi_metallib_dir}/GraphicsTriangle.input.vs.metallib"
+            "${rachis_rhi_metallib_dir}/GraphicsTriangle.input.vs.pnms"
+            "${rachis_rhi_metallib_dir}/GraphicsTriangle.ps.metallib"
+            "${rachis_rhi_metallib_dir}/GraphicsTriangle.ps.pnms"
             "${rachis_rhi_metallib_dir}/BootstrapTriangle.vs.metallib"
             "${rachis_rhi_metallib_dir}/BootstrapTriangle.vs.pnms"
             "${rachis_rhi_metallib_dir}/BootstrapTriangle.ps.metallib"
@@ -1388,6 +1605,7 @@ add_library(RachisRHID3D12 STATIC
     src/D3D12/D3D12Device.cpp
     src/D3D12/D3D12Diagnostics.cpp
     src/D3D12/D3D12Descriptor.cpp
+    src/D3D12/D3D12FillAndClear.cpp
     src/D3D12/D3D12Mipmap.cpp
     src/D3D12/D3D12Pipeline.cpp
     src/D3D12/D3D12Query.cpp
@@ -1465,6 +1683,7 @@ if(RACHIS_ENABLE_VULKAN)
         src/Vulkan/VulkanGraphics.cpp
         src/Vulkan/VulkanHeaps.cpp
         src/Vulkan/VulkanImageUtilities.cpp
+        src/Vulkan/VulkanIndirectDispatch.cpp
         src/Vulkan/VulkanQueues.cpp
         src/Vulkan/VulkanResources.cpp
         src/Vulkan/VulkanRuntime.cpp
@@ -1518,6 +1737,8 @@ if(RACHIS_ENABLE_METAL)
         src/Metal/MetalDevice.mm
         src/Metal/MetalDiagnostics.mm
         src/Metal/MetalEncoding.mm
+        src/Metal/MetalFillAndClear.mm
+        src/Metal/MetalIndirectRecords.mm
         src/Metal/MetalPipelines.mm
         src/Metal/MetalQueries.mm
         src/Metal/MetalResources.mm
@@ -1577,6 +1798,7 @@ set_target_properties(RachisRHI PROPERTIES
     RACHIS_ENABLE_METAL "${RACHIS_ENABLE_METAL}"
     EXPORT_PROPERTIES "RACHIS_ENABLE_D3D12;RACHIS_ENABLE_VULKAN;RACHIS_ENABLE_METAL"
 )
+set_target_properties(RachisRHI PROPERTIES RACHIS_SHADER_INCLUDE_DIR "${rachis_rhi_public_include_dir}")
 
 target_include_directories(RachisRHI
     PUBLIC
@@ -1701,6 +1923,17 @@ if(rachis_build_tests)
     set(rachis_c_abi_graphics_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/CAbiGraphicsTriangle.hlsl")
     set(rachis_c_abi_vulkan_graphics_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/CAbiGraphicsTriangleVulkan.hlsl")
     set(rachis_c_abi_indexed_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/CAbiGraphicsIndexed.hlsl")
+    set(rachis_c_abi_draw_index_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/CAbiDrawIndex.hlsl")
+    set(rachis_c_abi_binding_array_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/CAbiBindingArray.hlsl")
+    set(rachis_c_abi_indirect_dispatch_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/CAbiIndirectDispatch.hlsl")
+    set(rachis_c_abi_subgroup_source "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SubgroupSize.hlsl")
+    set(rachis_c_abi_subgroup_sizes 4 8 16 32 64 128)
+    set(rachis_c_abi_draw_index_entries
+        indirectVertex:vertex:vs_6_0:vertex
+        meshMain:mesh:ms_6_5:mesh
+        taskMain:task:as_6_5:amplification
+        meshFromTask:taskMesh:ms_6_5:mesh
+        recordPixel:pixel:ps_6_5:pixel)
     set(rachis_c_abi_shader_outputs)
     if(RACHIS_ENABLE_D3D12)
         rachis_cook_dxc_dxil(
@@ -1743,6 +1976,49 @@ if(rachis_build_tests)
                 COMMENT "Compiling the Rachis C ABI indexed graphics ${stage} shader"
             )
             list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.${stage}.dxil")
+        endforeach()
+        foreach(rachis_c_abi_entry IN LISTS rachis_c_abi_draw_index_entries)
+            string(REPLACE ":" ";" rachis_c_abi_entry_parts "${rachis_c_abi_entry}")
+            list(GET rachis_c_abi_entry_parts 0 entry)
+            list(GET rachis_c_abi_entry_parts 1 stage)
+            list(GET rachis_c_abi_entry_parts 2 profile)
+            rachis_cook_dxc_dxil(
+                SOURCE "${rachis_c_abi_draw_index_source}"
+                ENTRY ${entry}
+                PROFILE ${profile}
+                OUTPUT "${rachis_c_abi_shader_dir}/CAbiDrawIndex.${stage}.dxil"
+                INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+                COMMENT "Compiling the Rachis C ABI draw-index ${stage} shader"
+            )
+            list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiDrawIndex.${stage}.dxil")
+        endforeach()
+        rachis_cook_dxc_dxil(
+            SOURCE "${rachis_c_abi_binding_array_source}"
+            ENTRY arrayPixel
+            PROFILE ps_6_0
+            OUTPUT "${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.dxil"
+            COMMENT "Compiling the Rachis C ABI binding-array pixel shader"
+        )
+        rachis_cook_dxc_dxil(
+            SOURCE "${rachis_c_abi_indirect_dispatch_source}"
+            ENTRY countGroups
+            PROFILE cs_6_0
+            OUTPUT "${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.dxil"
+            COMMENT "Compiling the Rachis C ABI indirect dispatch shader"
+        )
+        list(APPEND rachis_c_abi_shader_outputs
+            "${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.dxil"
+            "${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.dxil")
+        foreach(size IN ITEMS ${rachis_c_abi_subgroup_sizes})
+            rachis_cook_dxc_dxil(
+                SOURCE "${rachis_c_abi_subgroup_source}"
+                ENTRY main
+                PROFILE cs_6_6
+                OUTPUT "${rachis_c_abi_shader_dir}/CAbiSubgroupSize${size}.dxil"
+                DEFINES RACHIS_D3D12=1 RACHIS_SUBGROUP_SIZE=${size}
+                COMMENT "Compiling the Rachis C ABI subgroup-size ${size} shader"
+            )
+            list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiSubgroupSize${size}.dxil")
         endforeach()
     endif()
     if(RACHIS_ENABLE_VULKAN)
@@ -1795,6 +2071,56 @@ if(rachis_build_tests)
             "${rachis_c_abi_shader_dir}/CAbiGraphicsTriangle.pixel.spv"
             "${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.vertex.spv"
             "${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.pixel.spv")
+        foreach(rachis_c_abi_entry IN LISTS rachis_c_abi_draw_index_entries)
+            string(REPLACE ":" ";" rachis_c_abi_entry_parts "${rachis_c_abi_entry}")
+            list(GET rachis_c_abi_entry_parts 0 entry)
+            list(GET rachis_c_abi_entry_parts 1 stage)
+            list(GET rachis_c_abi_entry_parts 2 profile)
+            set(rachis_c_abi_spirv_options)
+            if(profile MATCHES "^(ms|as)_")
+                set(rachis_c_abi_spirv_options -fspv-extension=SPV_EXT_mesh_shader)
+            elseif(profile STREQUAL "ps_6_5")
+                set(profile ps_6_0)
+            endif()
+            rachis_cook_dxc_spirv(
+                SOURCE "${rachis_c_abi_draw_index_source}"
+                ENTRY ${entry}
+                PROFILE ${profile}
+                OUTPUT "${rachis_c_abi_shader_dir}/CAbiDrawIndex.${stage}.spv"
+                OPTIONS ${rachis_c_abi_spirv_options}
+                INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+                COMMENT "Cooking Vulkan SPIR-V CAbiDrawIndex ${stage}"
+            )
+            list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiDrawIndex.${stage}.spv")
+        endforeach()
+        rachis_cook_dxc_spirv(
+            SOURCE "${rachis_c_abi_binding_array_source}"
+            ENTRY arrayPixel
+            PROFILE ps_6_0
+            OUTPUT "${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.spv"
+            COMMENT "Cooking Vulkan SPIR-V CAbiBindingArray pixel"
+        )
+        rachis_cook_dxc_spirv(
+            SOURCE "${rachis_c_abi_indirect_dispatch_source}"
+            ENTRY countGroups
+            PROFILE cs_6_0
+            OUTPUT "${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.spv"
+            COMMENT "Cooking Vulkan SPIR-V CAbiIndirectDispatch"
+        )
+        foreach(size IN ITEMS 1 2 ${rachis_c_abi_subgroup_sizes})
+            rachis_cook_dxc_spirv(
+                SOURCE "${rachis_c_abi_subgroup_source}"
+                ENTRY main
+                PROFILE cs_6_0
+                OUTPUT "${rachis_c_abi_shader_dir}/CAbiSubgroupSize${size}.spv"
+                DEFINES RACHIS_SUBGROUP_SIZE=${size}
+                COMMENT "Cooking Vulkan SPIR-V CAbiSubgroupSize${size}"
+            )
+            list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiSubgroupSize${size}.spv")
+        endforeach()
+        list(APPEND rachis_c_abi_shader_outputs
+            "${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.spv"
+            "${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.spv")
     endif()
     if(RACHIS_ENABLE_METAL)
         rachis_cook_slang_metallib(
@@ -1842,6 +2168,49 @@ if(rachis_build_tests)
             "${rachis_c_abi_shader_dir}/CAbiGraphicsTriangle.pixel.pnms"
             "${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.vertex.pnms"
             "${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.pixel.pnms")
+        foreach(rachis_c_abi_entry IN LISTS rachis_c_abi_draw_index_entries)
+            string(REPLACE ":" ";" rachis_c_abi_entry_parts "${rachis_c_abi_entry}")
+            list(GET rachis_c_abi_entry_parts 0 entry)
+            list(GET rachis_c_abi_entry_parts 1 stage)
+            list(GET rachis_c_abi_entry_parts 3 slang_stage)
+            rachis_cook_slang_metallib(
+                SOURCE "${rachis_c_abi_draw_index_source}"
+                ENTRY ${entry}
+                STAGE ${slang_stage}
+                OUTPUT "${rachis_c_abi_shader_dir}/CAbiDrawIndex.${stage}.metallib"
+                INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}"
+                COMMENT "Cooking Metal PNMS CAbiDrawIndex ${stage}"
+            )
+            list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiDrawIndex.${stage}.pnms")
+        endforeach()
+        rachis_cook_slang_metallib(
+            SOURCE "${rachis_c_abi_binding_array_source}"
+            ENTRY arrayPixel
+            STAGE pixel
+            OUTPUT "${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.metallib"
+            COMMENT "Cooking Metal PNMS CAbiBindingArray pixel"
+        )
+        rachis_cook_slang_metallib(
+            SOURCE "${rachis_c_abi_indirect_dispatch_source}"
+            ENTRY countGroups
+            STAGE compute
+            OUTPUT "${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.metallib"
+            COMMENT "Cooking Metal PNMS CAbiIndirectDispatch"
+        )
+        foreach(size IN ITEMS ${rachis_c_abi_subgroup_sizes})
+            rachis_cook_slang_metallib(
+                SOURCE "${rachis_c_abi_subgroup_source}"
+                ENTRY main
+                STAGE compute
+                OUTPUT "${rachis_c_abi_shader_dir}/CAbiSubgroupSize${size}.metallib"
+                DEFINES RACHIS_SUBGROUP_SIZE=${size}
+                COMMENT "Cooking Metal PNMS CAbiSubgroupSize${size}"
+            )
+            list(APPEND rachis_c_abi_shader_outputs "${rachis_c_abi_shader_dir}/CAbiSubgroupSize${size}.pnms")
+        endforeach()
+        list(APPEND rachis_c_abi_shader_outputs
+            "${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.pnms"
+            "${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.pnms")
     endif()
     if(rachis_c_abi_shader_outputs)
         add_custom_target(RachisCAbiShaders DEPENDS ${rachis_c_abi_shader_outputs})
@@ -1899,7 +2268,17 @@ if(rachis_build_tests)
                 RACHIS_CABI_GRAPHICS_VERTEX_PATH="${rachis_c_abi_shader_dir}/CAbiGraphicsTriangle.vertex.${graphics_extension}"
                 RACHIS_CABI_GRAPHICS_PIXEL_PATH="${rachis_c_abi_shader_dir}/CAbiGraphicsTriangle.pixel.${graphics_extension}"
                 RACHIS_CABI_INDEXED_VERTEX_PATH="${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.vertex.${graphics_extension}"
-                RACHIS_CABI_INDEXED_PIXEL_PATH="${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.pixel.${graphics_extension}")
+                RACHIS_CABI_INDEXED_PIXEL_PATH="${rachis_c_abi_shader_dir}/CAbiGraphicsIndexed.pixel.${graphics_extension}"
+                RACHIS_CABI_DRAW_INDEX_VERTEX_PATH="${rachis_c_abi_shader_dir}/CAbiDrawIndex.vertex.${graphics_extension}"
+                RACHIS_CABI_DRAW_INDEX_MESH_PATH="${rachis_c_abi_shader_dir}/CAbiDrawIndex.mesh.${graphics_extension}"
+                RACHIS_CABI_DRAW_INDEX_TASK_PATH="${rachis_c_abi_shader_dir}/CAbiDrawIndex.task.${graphics_extension}"
+                RACHIS_CABI_DRAW_INDEX_TASK_MESH_PATH="${rachis_c_abi_shader_dir}/CAbiDrawIndex.taskMesh.${graphics_extension}"
+                RACHIS_CABI_DRAW_INDEX_PIXEL_PATH="${rachis_c_abi_shader_dir}/CAbiDrawIndex.pixel.${graphics_extension}"
+                RACHIS_CABI_BINDING_ARRAY_PIXEL_PATH="${rachis_c_abi_shader_dir}/CAbiBindingArray.pixel.${graphics_extension}"
+                RACHIS_CABI_INDIRECT_DISPATCH_PATH="${rachis_c_abi_shader_dir}/CAbiIndirectDispatch.${graphics_extension}")
+            target_compile_definitions(${target} PRIVATE
+                RACHIS_CABI_SUBGROUP_SHADER_PREFIX="${rachis_c_abi_shader_dir}/CAbiSubgroupSize"
+                RACHIS_CABI_SUBGROUP_SHADER_EXTENSION=".${graphics_extension}")
         endif()
         catch_discover_tests(${target} TEST_PREFIX "${target}."
             DISCOVERY_MODE PRE_TEST ADD_TAGS_AS_LABELS PROPERTIES TIMEOUT 60)
@@ -2032,6 +2411,13 @@ if(rachis_build_tests)
             -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/CheckDispatchCopyBarriers.cmake")
     set_tests_properties(RachisDispatchCopyBarriers PROPERTIES LABELS "size:small" TIMEOUT 30)
 
+    add_test(NAME RachisShaderDepfileScripts
+        COMMAND "${CMAKE_COMMAND}"
+            "-DSOURCE_DIR=${CMAKE_CURRENT_SOURCE_DIR}"
+            "-DWORK_DIR=${CMAKE_CURRENT_BINARY_DIR}/rachis-depfile-scripts"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/tests/support/CheckShaderDepfileScripts.cmake")
+    set_tests_properties(RachisShaderDepfileScripts PROPERTIES LABELS "size:small" TIMEOUT 30)
+
     function(rachis_add_c_abi_fault_tests target test_prefix backend adapter size skip_host_only)
         if(backend STREQUAL "RACHIS_BACKEND_D3D12")
             set(fault_backend_def RACHIS_CABI_FAULT_BACKEND_D3D12=1)
@@ -2163,7 +2549,7 @@ if(rachis_build_tests)
     set(rachis_rhi_test_dxil_outputs)
     set(rachis_rhi_test_dxil_sources)
     function(rachis_rhi_test_dxil name source profile)
-        cmake_parse_arguments(DXIL "" "ENTRY" "OPTIONS" ${ARGN})
+        cmake_parse_arguments(DXIL "" "ENTRY" "OPTIONS;INCLUDE_DIRECTORIES" ${ARGN})
         set(output "${rachis_rhi_dxil_dir}/${name}")
         rachis_cook_dxc_dxil(
             SOURCE "${source}"
@@ -2171,6 +2557,7 @@ if(rachis_build_tests)
             PROFILE "${profile}"
             OUTPUT "${output}"
             OPTIONS ${DXIL_OPTIONS}
+            INCLUDE_DIRECTORIES ${DXIL_INCLUDE_DIRECTORIES}
             COMMENT "Compiling DXIL ${name}"
         )
         set(rachis_rhi_test_dxil_outputs ${rachis_rhi_test_dxil_outputs} "${output}" PARENT_SCOPE)
@@ -2180,8 +2567,10 @@ if(rachis_build_tests)
         tests/core/FrontendDefaultsAndInternalsContractTests.cpp
         tests/core/FrontendValidationContractTests.cpp
         tests/core/HandleTableTests.cpp
+        tests/core/InPlaceBindingRetentionTests.cpp
         tests/core/PipelineLayoutDerivationTests.cpp
         tests/core/PresentTimingHistoryTests.cpp
+        tests/core/PublicDescriptorCompatibilityTests.cpp
         tests/core/RayTracingShaderTableLayoutTests.cpp
         tests/core/ShaderBinaryToolContractTests.cpp
         tests/core/ShaderInterfaceReflectionTests.cpp
@@ -2192,6 +2581,7 @@ if(rachis_build_tests)
         tests/d3d12/binding/BindingSetUpdateContractTests.cpp
         tests/d3d12/binding/DynamicBindingContractTests.cpp
         tests/d3d12/binding/PartiallyBoundBindingContractTests.cpp
+        tests/d3d12/binding/UpdateAfterBindBindingContractTests.cpp
         tests/d3d12/binding/VariableBindingContractTests.cpp
         tests/d3d12/commands/BufferBarrierRangeContractTests.cpp
         tests/d3d12/commands/CommandPoolContractTests.cpp
@@ -2238,6 +2628,7 @@ if(rachis_build_tests)
         tests/d3d12/queries/QueueClockCalibrationContractTests.cpp
         tests/d3d12/queries/TimestampQueryContractTests.cpp
         tests/d3d12/raytracing/RayQueryContractTests.cpp
+        tests/d3d12/raytracing/TopLevelInstanceBufferContractTests.cpp
         tests/d3d12/raytracing/RayTracingPipelineContractTests.cpp
         tests/d3d12/rendering/AttachmentClearContractTests.cpp
         tests/d3d12/rendering/DepthBoundsContractTests.cpp
@@ -2247,6 +2638,7 @@ if(rachis_build_tests)
         tests/d3d12/rendering/GeometryShaderContractTests.cpp
         tests/d3d12/rendering/GraphicsContractTests.cpp
         tests/d3d12/rendering/IndependentStencilReferenceContractTests.cpp
+        tests/d3d12/rendering/DrawIndexContractTests.cpp
         tests/d3d12/rendering/IndirectDrawContractTests.cpp
         tests/d3d12/rendering/LayeredRenderingContractTests.cpp
         tests/d3d12/rendering/LogicOperationContractTests.cpp
@@ -2266,6 +2658,7 @@ if(rachis_build_tests)
         tests/d3d12/resources/BlockCompressedFormatContractTests.cpp
         tests/d3d12/resources/BufferContractTests.cpp
         tests/d3d12/resources/BufferCopyBatchContractTests.cpp
+        tests/d3d12/resources/FillAndClearContractTests.cpp
         tests/d3d12/resources/MinMipSamplerFeedbackContractTests.cpp
         tests/d3d12/resources/MipRegionUsedSamplerFeedbackContractTests.cpp
         tests/d3d12/resources/MipmapContractTests.cpp
@@ -2308,10 +2701,12 @@ if(rachis_build_tests)
         tests/portable/GeneratedShaderInterfaceTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
         tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
+        tests/vulkan/binding/VulkanUpdateAfterBindContractTests.cpp
         tests/vulkan/commands/VulkanBarrierContractTests.cpp
         tests/vulkan/commands/VulkanCommandPoolContractTests.cpp
         tests/vulkan/commands/VulkanQueueContractTests.cpp
         tests/vulkan/compute/VulkanComputeContractTests.cpp
+        tests/vulkan/compute/VulkanIndirectDispatchBatchContractTests.cpp
         tests/vulkan/device/VulkanBackendDispatchContractTests.cpp
         tests/vulkan/device/VulkanDeviceLossContractTests.cpp
         tests/vulkan/device/VulkanHandleProvenanceContractTests.cpp
@@ -2336,10 +2731,13 @@ if(rachis_build_tests)
         tests/vulkan/presentation/VulkanResizeLifecycleContractTests.cpp
         tests/vulkan/presentation/VulkanSurfaceColorContractTests.cpp
         tests/vulkan/presentation/VulkanSurfaceContractTests.cpp
+        tests/vulkan/queries/VulkanConditionalExecutionContractTests.cpp
         tests/vulkan/queries/VulkanQueryContractTests.cpp
         tests/vulkan/raytracing/VulkanRayQueryContractTests.cpp
         tests/vulkan/raytracing/VulkanRayTracingPipelineContractTests.cpp
+        tests/vulkan/raytracing/VulkanTopLevelInstanceBufferContractTests.cpp
         tests/vulkan/rendering/VulkanGraphicsContractTests.cpp
+        tests/vulkan/rendering/VulkanDrawIndexContractTests.cpp
         tests/vulkan/rendering/VulkanHeadlessParityContractTests.cpp
         tests/vulkan/rendering/VulkanIndirectContractTests.cpp
         tests/vulkan/rendering/VulkanMeshShaderContractTests.cpp
@@ -2348,6 +2746,7 @@ if(rachis_build_tests)
         tests/vulkan/rendering/VulkanVariableRateShadingContractTests.cpp
         tests/vulkan/resources/VulkanBufferContractTests.cpp
         tests/vulkan/resources/VulkanCopiesContractTests.cpp
+        tests/vulkan/resources/VulkanFillAndClearContractTests.cpp
         tests/vulkan/resources/VulkanImageUtilityContractTests.cpp
         tests/vulkan/resources/VulkanMipmapSrgbContractTests.cpp
         tests/vulkan/resources/VulkanTextureContractTests.cpp
@@ -2371,6 +2770,8 @@ if(rachis_build_tests)
             RACHIS_TEST_COMPUTE_SHADER_PATH="${rachis_rhi_dxil_dir}/ComputeWrite.dxil"
             RACHIS_TEST_INDIRECT_DISPATCH_BATCH_SHADER_PATH="${rachis_rhi_dxil_dir}/IndirectDispatchBatch.dxil"
             RACHIS_TEST_RAY_QUERY_SHADER_PATH="${rachis_rhi_dxil_dir}/RayQuery.dxil"
+            RACHIS_TEST_INSTANCE_RECORD_WRITER_SHADER_PATH="${rachis_rhi_dxil_dir}/InstanceRecordWriter.dxil"
+            RACHIS_TEST_INSTANCE_BUFFER_RAY_QUERY_SHADER_PATH="${rachis_rhi_dxil_dir}/InstanceBufferRayQuery.dxil"
             RACHIS_TEST_RAY_TRACING_PIPELINE_SHADER_PATH="${rachis_rhi_dxil_dir}/RayTracingPipeline.dxil"
             RACHIS_TEST_CONDITIONAL_EXECUTION_SHADER_PATH="${rachis_rhi_dxil_dir}/ConditionalExecution.dxil"
             RACHIS_TEST_SPECIALIZATION_VARIANT_7_PATH="${rachis_rhi_dxil_dir}/SpecializationVariant7.dxil"
@@ -2408,6 +2809,10 @@ if(rachis_build_tests)
             RACHIS_TEST_MESH_SHADER_PATH="${rachis_rhi_dxil_dir}/MeshShader.ms.dxil"
             RACHIS_TEST_MESH_NO_TASK_SHADER_PATH="${rachis_rhi_dxil_dir}/MeshShader.no-task.ms.dxil"
             RACHIS_TEST_MESH_PIXEL_SHADER_PATH="${rachis_rhi_dxil_dir}/MeshShader.ps.dxil"
+            RACHIS_TEST_DRAW_INDEX_VERTEX_SHADER_PATH="${rachis_rhi_dxil_dir}/DrawIndex.vs.dxil"
+            RACHIS_TEST_DRAW_INDEX_PLAIN_VERTEX_SHADER_PATH="${rachis_rhi_dxil_dir}/DrawIndex.plain.vs.dxil"
+            RACHIS_TEST_DRAW_INDEX_MESH_SHADER_PATH="${rachis_rhi_dxil_dir}/DrawIndex.ms.dxil"
+            RACHIS_TEST_DRAW_INDEX_PIXEL_SHADER_PATH="${rachis_rhi_dxil_dir}/DrawIndex.ps.dxil"
             RACHIS_TEST_DUAL_SOURCE_PIXEL_SHADER_PATH="${rachis_rhi_dxil_dir}/DualSourceBlend.ps.dxil"
             RACHIS_TEST_RASTERIZER_ORDERED_STORAGE_PIXEL_SHADER_PATH="${rachis_rhi_dxil_dir}/RasterizerOrderedStorage.ps.dxil"
             RACHIS_TEST_FRAGMENT_PRIMITIVE_ID_VERTEX_SHADER_PATH="${rachis_rhi_dxil_dir}/FragmentPrimitiveId.vs.dxil"
@@ -2434,6 +2839,7 @@ if(rachis_build_tests)
             RACHIS_TEST_INDIRECT_COMPUTE_SHADER_PATH="${rachis_rhi_dxil_dir}/IndirectArguments.dxil"
             RACHIS_TEST_PARTIALLY_BOUND_BINDING_SHADER_PATH="${rachis_rhi_dxil_dir}/PartiallyBoundBinding.dxil"
             RACHIS_TEST_VARIABLE_BINDING_SHADER_PATH="${rachis_rhi_dxil_dir}/VariableBinding.dxil"
+            RACHIS_TEST_UPDATE_AFTER_BIND_BINDING_SHADER_PATH="${rachis_rhi_dxil_dir}/UpdateAfterBindBinding.dxil"
             RACHIS_TEST_TEXTURE_VIEW_COMPONENT_SWIZZLE_SHADER_PATH="${rachis_rhi_dxil_dir}/TextureViewComponentSwizzle.dxil"
             RACHIS_TEST_MIPMAP_SHADER_READ_COMPUTE_SHADER_PATH="${rachis_rhi_dxil_dir}/MipmapShaderRead.dxil"
             RACHIS_TEST_MIPMAP_SHADER_READ_VERTEX_SHADER_PATH="${rachis_rhi_dxil_dir}/MipmapShaderRead.vs.dxil"
@@ -2483,6 +2889,8 @@ if(rachis_build_tests)
     rachis_rhi_test_dxil(BlockCompressedTexture.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/BlockCompressedTexture.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(SamplerReduction.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SamplerReduction.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(RayQuery.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/RayQuery.hlsl" cs_6_5 ENTRY main)
+    rachis_rhi_test_dxil(InstanceRecordWriter.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/InstanceRecordWriter.hlsl" cs_6_0 ENTRY main)
+    rachis_rhi_test_dxil(InstanceBufferRayQuery.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/InstanceBufferRayQuery.hlsl" cs_6_5 ENTRY main)
     rachis_rhi_test_dxil(RayTracingPipeline.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/RayTracingPipeline.hlsl" lib_6_3)
     rachis_rhi_test_dxil(ConditionalExecution.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ConditionalExecution.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(SpecializationVariant7.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SpecializationVariant.hlsl" cs_6_0 ENTRY main OPTIONS -D RACHIS_SPECIALIZED_VALUE=7)
@@ -2499,6 +2907,7 @@ if(rachis_build_tests)
     rachis_rhi_test_dxil(DynamicUniformBufferArray.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DynamicUniformBufferArray.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(PartiallyBoundBinding.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/PartiallyBoundBinding.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(VariableBinding.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/VariableBinding.hlsl" cs_6_0 ENTRY main)
+    rachis_rhi_test_dxil(UpdateAfterBindBinding.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/UpdateAfterBindBinding.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(TextureViewComponentSwizzle.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/TextureViewComponentSwizzle.hlsl" cs_6_0 ENTRY main)
     rachis_rhi_test_dxil(MipmapShaderRead.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MipmapShaderRead.hlsl" cs_6_0 ENTRY computeMain)
     rachis_rhi_test_dxil(GraphicsDirect.vs.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/GraphicsTriangle.hlsl" vs_6_0 ENTRY directVertex)
@@ -2526,6 +2935,17 @@ if(rachis_build_tests)
     rachis_rhi_test_dxil(MeshShader.ms.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MeshShader.hlsl" ms_6_5 ENTRY meshMain)
     rachis_rhi_test_dxil(MeshShader.no-task.ms.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MeshShader.hlsl" ms_6_5 ENTRY meshNoTask)
     rachis_rhi_test_dxil(MeshShader.ps.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/MeshShader.hlsl" ps_6_5 ENTRY meshPixel)
+    foreach(rachis_draw_index_entry IN ITEMS
+            drawIndexVertex:vs_6_0:DrawIndex.vs plainVertex:vs_6_0:DrawIndex.plain.vs
+            drawIndexMesh:ms_6_5:DrawIndex.ms recordPixel:ps_6_5:DrawIndex.ps)
+        string(REPLACE ":" ";" rachis_draw_index_parts "${rachis_draw_index_entry}")
+        list(GET rachis_draw_index_parts 0 rachis_draw_index_name)
+        list(GET rachis_draw_index_parts 1 rachis_draw_index_profile)
+        list(GET rachis_draw_index_parts 2 rachis_draw_index_output)
+        rachis_rhi_test_dxil(${rachis_draw_index_output}.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DrawIndex.hlsl"
+            ${rachis_draw_index_profile} ENTRY ${rachis_draw_index_name}
+            INCLUDE_DIRECTORIES "${rachis_rhi_public_include_dir}")
+    endforeach()
     rachis_rhi_test_dxil(DualSourceBlend.ps.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/DualSourceBlend.hlsl" ps_6_0 ENTRY main)
     rachis_rhi_test_dxil(RasterizerOrderedStorage.ps.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/RasterizerOrderedStorage.hlsl" ps_6_0 ENTRY main)
     rachis_rhi_test_dxil(FragmentPrimitiveId.vs.dxil "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/FragmentShaderBuiltins.hlsl" vs_6_0 ENTRY primitiveIdVertex)
@@ -2564,8 +2984,10 @@ if(rachis_build_tests)
             tests/core/FrontendDefaultsAndInternalsContractTests.cpp
             tests/core/FrontendValidationContractTests.cpp
             tests/core/HandleTableTests.cpp
+            tests/core/InPlaceBindingRetentionTests.cpp
             tests/core/PipelineLayoutDerivationTests.cpp
             tests/core/PresentTimingHistoryTests.cpp
+            tests/core/PublicDescriptorCompatibilityTests.cpp
             tests/core/RayTracingShaderTableLayoutTests.cpp
             tests/core/ShaderBinaryToolContractTests.cpp
             tests/core/ShaderInterfaceReflectionTests.cpp
@@ -2595,10 +3017,12 @@ if(rachis_build_tests)
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
             tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
+            tests/vulkan/binding/VulkanUpdateAfterBindContractTests.cpp
             tests/vulkan/commands/VulkanBarrierContractTests.cpp
             tests/vulkan/commands/VulkanCommandPoolContractTests.cpp
             tests/vulkan/commands/VulkanQueueContractTests.cpp
             tests/vulkan/compute/VulkanComputeContractTests.cpp
+            tests/vulkan/compute/VulkanIndirectDispatchBatchContractTests.cpp
             tests/vulkan/device/VulkanBackendDispatchContractTests.cpp
             tests/vulkan/device/VulkanDeviceLossContractTests.cpp
             tests/vulkan/device/VulkanHandleProvenanceContractTests.cpp
@@ -2619,10 +3043,13 @@ if(rachis_build_tests)
             tests/vulkan/pipelines/VulkanStageLinkageContractTests.cpp
             tests/vulkan/presentation/VulkanAcquireTeardownContractTests.cpp
             tests/vulkan/presentation/VulkanLinuxSurfaceContractTests.cpp
+            tests/vulkan/queries/VulkanConditionalExecutionContractTests.cpp
             tests/vulkan/queries/VulkanQueryContractTests.cpp
             tests/vulkan/raytracing/VulkanRayQueryContractTests.cpp
             tests/vulkan/raytracing/VulkanRayTracingPipelineContractTests.cpp
+            tests/vulkan/raytracing/VulkanTopLevelInstanceBufferContractTests.cpp
             tests/vulkan/rendering/VulkanGraphicsContractTests.cpp
+            tests/vulkan/rendering/VulkanDrawIndexContractTests.cpp
             tests/vulkan/rendering/VulkanHeadlessParityContractTests.cpp
             tests/vulkan/rendering/VulkanIndirectContractTests.cpp
             tests/vulkan/rendering/VulkanMeshShaderContractTests.cpp
@@ -2631,6 +3058,7 @@ if(rachis_build_tests)
             tests/vulkan/rendering/VulkanVariableRateShadingContractTests.cpp
             tests/vulkan/resources/VulkanBufferContractTests.cpp
             tests/vulkan/resources/VulkanCopiesContractTests.cpp
+            tests/vulkan/resources/VulkanFillAndClearContractTests.cpp
             tests/vulkan/resources/VulkanImageUtilityContractTests.cpp
             tests/vulkan/resources/VulkanMipmapSrgbContractTests.cpp
             tests/vulkan/resources/VulkanTextureContractTests.cpp
@@ -2697,8 +3125,10 @@ if(rachis_build_tests)
             tests/core/FrontendDefaultsAndInternalsContractTests.cpp
             tests/core/FrontendValidationContractTests.cpp
             tests/core/HandleTableTests.cpp
+            tests/core/InPlaceBindingRetentionTests.cpp
             tests/core/PipelineLayoutDerivationTests.cpp
             tests/core/PresentTimingHistoryTests.cpp
+            tests/core/PublicDescriptorCompatibilityTests.cpp
             tests/core/RayTracingShaderTableLayoutTests.cpp
             tests/core/ShaderBinaryToolContractTests.cpp
             tests/core/ShaderInterfaceReflectionTests.cpp
@@ -2709,7 +3139,9 @@ if(rachis_build_tests)
             tests/d3d12/internals/D3D12DxilSignatureTests.cpp
             tests/d3d12/internals/D3D12RuntimePoliciesTests.cpp
             tests/d3d12/internals/D3D12SwapchainLeaseTests.cpp
+            tests/metal/binding/MetalBindingArrayContractTests.cpp
             tests/metal/binding/MetalBindingContractTests.cpp
+            tests/metal/binding/MetalUpdateAfterBindContractTests.cpp
             tests/metal/commands/MetalBarrierContractTests.cpp
             tests/metal/commands/MetalCommandPoolContractTests.cpp
             tests/metal/commands/MetalQueueContractTests.cpp
@@ -2736,14 +3168,19 @@ if(rachis_build_tests)
             tests/metal/queries/MetalQueryContractTests.cpp
             tests/metal/raytracing/MetalRayTracingContractTests.cpp
             tests/metal/rendering/MetalHeadlessParityContractTests.cpp
+            tests/metal/rendering/MetalDrawIndexContractTests.cpp
+            tests/metal/rendering/MetalIndirectContractTests.cpp
             tests/metal/rendering/MetalLayeredRenderingContractTests.cpp
+            tests/metal/rendering/MetalMeshShaderContractTests.cpp
             tests/metal/rendering/MetalRasterContractTests.cpp
             tests/metal/rendering/MetalUnsupportedRasterFeatureContractTests.cpp
             tests/metal/resources/MetalBufferContractTests.cpp
             tests/metal/resources/MetalCopiesContractTests.cpp
+            tests/metal/resources/MetalFillAndClearContractTests.cpp
             tests/metal/resources/MetalImageUtilityContractTests.cpp
             tests/metal/resources/MetalTextureContractTests.cpp
             tests/metal/shaders/MetalShaderArithmeticContractTests.cpp
+            tests/metal/shaders/MetalShaderCapabilityContractTests.cpp
             tests/metal/shaders/MetalShaderCookingContractTests.cpp
             tests/metal/shaders/MetalShaderModuleContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
@@ -2879,6 +3316,37 @@ if(rachis_build_tests)
                     REFLECT)
             endforeach()
         endif()
+        rachis_add_shader(RachisRHITests
+            NAME GeneratedBindingArray
+            SOURCE tests/shaders/GeneratedBindingArray.hlsl
+            ENTRY main
+            STAGE compute
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME GeneratedEntryBindingArray
+            SOURCE tests/shaders/GeneratedEntryBindingArray.slang
+            ENTRY entryArrayMain
+            STAGE compute
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME GeneratedDrawIndexVertex
+            SOURCE tests/shaders/DrawIndex.hlsl
+            ENTRY drawIndexVertex
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME GeneratedDrawIndexVertexSlang
+            SOURCE tests/shaders/DrawIndex.hlsl
+            LANGUAGE SLANG
+            ENTRY drawIndexVertex
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME GeneratedDrawIndexPixel
+            SOURCE tests/shaders/DrawIndex.hlsl
+            ENTRY recordPixel
+            STAGE pixel
+            REFLECT)
         add_executable(RachisFakeSlangc tests/support/FakeSlangc.cpp)
         rachis_configure_rhi_target(RachisFakeSlangc)
         set_target_properties(RachisFakeSlangc PROPERTIES
@@ -2930,6 +3398,29 @@ if(rachis_build_tests)
             LANGUAGE SLANG
             ENTRY drawIdPixel
             STAGE pixel)
+        if(NOT RACHIS_ENABLE_METAL)
+            rachis_add_shader(RachisRHITests
+                NAME ShaderInt64AtomicStorageBuffer
+                SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/ShaderInt64AtomicStorageBuffer.hlsl"
+                ENTRY main
+                STAGE compute
+                SHADER_MODEL 6_6)
+        endif()
+        foreach(size IN ITEMS 4 8 16 32 64 128)
+            rachis_add_shader(RachisRHITests
+                NAME SubgroupSize${size}
+                SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SubgroupSize.hlsl"
+                ENTRY main
+                STAGE compute
+                SHADER_MODEL 6_6
+                DEFINES RACHIS_SUBGROUP_SIZE=${size})
+        endforeach()
+        rachis_add_shader(RachisRHITests
+            NAME SubgroupSizeAny
+            SOURCE "${CMAKE_CURRENT_SOURCE_DIR}/tests/shaders/SubgroupSize.hlsl"
+            ENTRY main
+            STAGE compute
+            SHADER_MODEL 6_6)
         if(TARGET RachisCAbiShaders)
             add_dependencies(RachisRHITests RachisCAbiShaders)
             target_compile_definitions(RachisRHITests PRIVATE
@@ -2963,6 +3454,7 @@ if(RACHIS_INSTALL)
 set(rachis_package_cmake_dir "${CMAKE_INSTALL_LIBDIR}/cmake/Rachis")
 set(rachis_private_library_dir "${CMAKE_INSTALL_LIBDIR}/Rachis")
 set(rachis_runtime_dir "${CMAKE_INSTALL_BINDIR}")
+set(rachis_include_dir "${CMAKE_INSTALL_INCLUDEDIR}")
 
 function(rachis_install_bundled_archive name target)
     get_target_property(type ${target} TYPE)
@@ -3003,7 +3495,7 @@ install(TARGETS ${rachis_package_targets} EXPORT RachisTargets
     RUNTIME DESTINATION "${CMAKE_INSTALL_BINDIR}"
     INCLUDES DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}")
 install(DIRECTORY include/Rachis DESTINATION "${CMAKE_INSTALL_INCLUDEDIR}"
-    FILES_MATCHING PATTERN "*.h")
+    FILES_MATCHING PATTERN "*.h" PATTERN "*.hlsli")
 install(FILES LICENSE THIRD_PARTY_NOTICES.md README.md CHANGELOG.md
     DESTINATION "${CMAKE_INSTALL_DATADIR}/doc/Rachis")
 install(DIRECTORY docs
@@ -3020,7 +3512,7 @@ install(DIRECTORY third_party/
 configure_package_config_file(cmake/RachisConfig.cmake.in
     "${CMAKE_CURRENT_BINARY_DIR}/RachisConfig.cmake"
     INSTALL_DESTINATION "${rachis_package_cmake_dir}"
-    PATH_VARS rachis_private_library_dir rachis_runtime_dir)
+    PATH_VARS rachis_private_library_dir rachis_runtime_dir rachis_include_dir)
 write_basic_package_version_file("${CMAKE_CURRENT_BINARY_DIR}/RachisConfigVersion.cmake"
     VERSION "${RACHIS_PACKAGE_VERSION}" COMPATIBILITY SameMinorVersion)
 install(FILES "${CMAKE_CURRENT_BINARY_DIR}/RachisConfig.cmake"
@@ -3034,6 +3526,7 @@ install(FILES
     cmake/RachisShaderBinaryTools.cmake
     cmake/WriteShaderArtifactKey.cmake
     cmake/WriteShaderDepfile.cmake
+    cmake/WriteShaderReflection.cmake
     DESTINATION "${rachis_package_cmake_dir}")
 endif()
 

@@ -9,12 +9,22 @@
 #include <cstdint>
 #include <memory>
 #include <mutex>
+#include <span>
 #include <string>
 #include <vector>
 #include <volk.h>
 
 namespace rachis::vulkan
 {
+
+    struct VulkanTopLevelInstances final
+    {
+        VkDeviceAddress deviceAddress = 0;
+        std::uint32_t count = 0;
+        std::vector<std::shared_ptr<void>> owners;
+        std::vector<std::shared_ptr<void>> dependencies;
+        std::vector<std::shared_ptr<detail::AccelerationStructureExecutionTracker>> dependencyTrackers;
+    };
 
     class VulkanAccelerationManager final
     {
@@ -26,7 +36,8 @@ namespace rachis::vulkan
             AccelerationStructureType type = AccelerationStructureType::bottomLevel;
             std::uint64_t size = 0;
             std::shared_ptr<void> keepAlive;
-            std::shared_ptr<void> version;
+            std::shared_ptr<VulkanAccelerationStructureVersion> version;
+            VulkanAccelerationStructureUse use;
         };
 
         VulkanAccelerationManager() = default;
@@ -64,6 +75,14 @@ namespace rachis::vulkan
                                                       const BottomLevelAccelerationStructureInPlaceUpdateDesc& desc);
         [[nodiscard]] Status updateTopLevelInPlace(VulkanCommandBuffer& commandBuffer,
                                                    const TopLevelAccelerationStructureInPlaceUpdateDesc& desc);
+        [[nodiscard]] Result<AccelerationStructureInstanceLayout> instanceLayout() const;
+        [[nodiscard]] Result<std::uint64_t> reference(AccelerationStructureHandle bottomLevel) const;
+        [[nodiscard]] Status buildTopLevelFromBuffer(VulkanCommandBuffer& commandBuffer,
+                                                     const TopLevelAccelerationStructureBufferBuildDesc& desc);
+        [[nodiscard]] Status updateTopLevelFromBuffer(VulkanCommandBuffer& commandBuffer,
+                                                      const TopLevelAccelerationStructureBufferUpdateDesc& desc);
+        [[nodiscard]] Status updateTopLevelInPlaceFromBuffer(
+            VulkanCommandBuffer& commandBuffer, const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc);
         [[nodiscard]] Status compact(VulkanCommandBuffer& commandBuffer,
                                      const AccelerationStructureCompactionDesc& desc);
         [[nodiscard]] Result<ResolvedAccelerationStructure> resolve(
@@ -91,6 +110,7 @@ namespace rachis::vulkan
             const VolkDeviceTable* table = nullptr;
             VkAccelerationStructureKHR accelerationStructure = VK_NULL_HANDLE;
             std::shared_ptr<void> storage;
+            std::shared_ptr<AccelerationStructureStorageLease> storageLease;
             mutable std::mutex mutex;
 
             ~AccelerationStructureKeepAlive();
@@ -106,11 +126,21 @@ namespace rachis::vulkan
             std::string label;
             VkAccelerationStructureKHR accelerationStructure = VK_NULL_HANDLE;
             VkDeviceAddress deviceAddress = 0;
-            AccelerationStructureBuildFlag buildFlags = AccelerationStructureBuildFlag::none;
             std::shared_ptr<AccelerationStructureKeepAlive> keepAlive;
-            std::shared_ptr<AccelerationStructureStorageLease> storageLease;
             std::shared_ptr<VulkanAccelerationStructureVersionSlot> version =
                 std::make_shared<VulkanAccelerationStructureVersionSlot>();
+            std::shared_ptr<detail::AccelerationStructureExecutionTracker> executionTracker =
+                std::make_shared<detail::AccelerationStructureExecutionTracker>();
+        };
+
+        struct PublishedBuild final
+        {
+            std::shared_ptr<VulkanAccelerationStructureVersion> version;
+            std::vector<std::shared_ptr<void>> owners;
+            std::vector<std::shared_ptr<detail::AccelerationStructureExecutionTracker>> consumers;
+            detail::AccelerationStructureWrite write = detail::AccelerationStructureWrite::publishVersion;
+            AccelerationStructureHandle source{};
+            std::shared_ptr<VulkanAccelerationStructureVersion> sourceVersion;
         };
 
         [[nodiscard]] bool supported() const noexcept;
@@ -120,7 +150,9 @@ namespace rachis::vulkan
             std::uint32_t geometryCount,
             const VkAccelerationStructureGeometryKHR* geometries,
             const std::uint32_t* primitiveCounts) const;
+        [[nodiscard]] VkPipelineStageFlags2 readerStages(QueueType queueType) const noexcept;
         [[nodiscard]] Status recordBuildBarrier(VkCommandBuffer command, QueueType queueType) const;
+        void recordInPlaceUpdateBarrier(VkCommandBuffer command, QueueType queueType) const noexcept;
         [[nodiscard]] Result<std::shared_ptr<AccelerationStructureStorageLease>> leaseStorageRange(BufferHandle storage,
                                                                                                    std::uint64_t offset,
                                                                                                    std::uint64_t size);
@@ -129,15 +161,65 @@ namespace rachis::vulkan
         [[nodiscard]] std::shared_ptr<AccelerationStructureRecord> makeRecord(
             const AccelerationStructureDesc& desc,
             std::uint64_t size,
-            VkAccelerationStructureKHR native,
             std::shared_ptr<void> storageKeepAlive,
             std::shared_ptr<AccelerationStructureStorageLease> storageLease) const;
+        void adoptNativeAccelerationStructure(AccelerationStructureRecord& record,
+                                              VkAccelerationStructureKHR native) const noexcept;
         [[nodiscard]] Result<AccelerationStructureHandle> registerRecord(
             std::shared_ptr<AccelerationStructureRecord> record);
-        [[nodiscard]] Status beginFirstBuild(VulkanCommandBuffer& commandBuffer,
-                                             AccelerationStructureHandle destination,
-                                             AccelerationStructureBuildFlag flags,
-                                             std::vector<std::shared_ptr<void>> buildOwners);
+        [[nodiscard]] Status publishBuild(VulkanCommandBuffer& commandBuffer,
+                                          AccelerationStructureHandle destination,
+                                          PublishedBuild build);
+
+        struct TopLevelBuildTarget final
+        {
+            AccelerationStructureHandle handle{};
+            ResolvedAccelerationStructure destination;
+            VulkanResourceAllocator::ResolvedBindingBuffer scratch;
+            std::uint64_t scratchOffset = 0;
+            AccelerationStructureBuildFlag flags = AccelerationStructureBuildFlag::none;
+        };
+
+        struct TopLevelUpdateRequest final
+        {
+            AccelerationStructureHandle source{};
+            AccelerationStructureHandle destination{};
+            std::size_t instanceCount = 0;
+            AccelerationStructureBuildFlag flags = AccelerationStructureBuildFlag::none;
+            BufferHandle scratch{};
+            std::uint64_t scratchOffset = 0;
+            bool inPlace = false;
+        };
+
+        struct TopLevelUpdateTarget final
+        {
+            TopLevelUpdateRequest request;
+            ResolvedAccelerationStructure source;
+            ResolvedAccelerationStructure destination;
+            VulkanResourceAllocator::ResolvedBindingBuffer scratch;
+        };
+
+        [[nodiscard]] Result<TopLevelBuildTarget> resolveTopLevelBuildTarget(const VulkanCommandBuffer& commandBuffer,
+                                                                             AccelerationStructureHandle destination,
+                                                                             std::size_t instanceCount,
+                                                                             AccelerationStructureBuildFlag flags,
+                                                                             BufferHandle scratch,
+                                                                             std::uint64_t scratchOffset) const;
+        [[nodiscard]] Status recordTopLevelBuild(VulkanCommandBuffer& commandBuffer,
+                                                 const TopLevelBuildTarget& target,
+                                                 VulkanTopLevelInstances instances);
+        [[nodiscard]] Result<TopLevelUpdateTarget> resolveTopLevelUpdateTarget(
+            const VulkanCommandBuffer& commandBuffer, const TopLevelUpdateRequest& request) const;
+        [[nodiscard]] Status recordTopLevelUpdate(VulkanCommandBuffer& commandBuffer,
+                                                  const TopLevelUpdateTarget& target,
+                                                  VulkanTopLevelInstances instances);
+        [[nodiscard]] Status updateTopLevelFromSpan(VulkanCommandBuffer& commandBuffer,
+                                                    const TopLevelUpdateRequest& request,
+                                                    std::span<const AccelerationStructureInstance> instances);
+        [[nodiscard]] Status updateTopLevelFromInstanceBuffer(VulkanCommandBuffer& commandBuffer,
+                                                              const TopLevelUpdateRequest& request,
+                                                              BufferHandle instanceBuffer,
+                                                              std::uint64_t instanceOffset);
 
         VkDevice device_ = VK_NULL_HANDLE;
         const VolkDeviceTable* table_ = nullptr;

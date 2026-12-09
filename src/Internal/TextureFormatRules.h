@@ -7,6 +7,16 @@
 namespace rachis::detail
 {
 
+    [[nodiscard]] constexpr bool formatHasStencil(Format format) noexcept
+    {
+        return format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;
+    }
+
+    [[nodiscard]] constexpr bool formatHasDepth(Format format) noexcept
+    {
+        return format == Format::d32Float || formatHasStencil(format);
+    }
+
     inline constexpr FormatFeature allTextureDimensionFeatures =
         FormatFeature::texture1D | FormatFeature::texture2D | FormatFeature::texture3D | FormatFeature::cube;
 

@@ -875,6 +875,7 @@ namespace
         bool drawIndirectCount = false;
         bool maintenance4 = false;
         bool maintenance5 = false;
+        bool conditionalRendering = false;
         bool shaderDrawParameters = false;
         bool presentIdFeature = false;
         bool presentWaitFeature = false;
@@ -981,6 +982,12 @@ namespace
             {
                 const auto* m5 = reinterpret_cast<const VkPhysicalDeviceMaintenance5FeaturesKHR*>(cursor);
                 gCapturedDeviceCreate->maintenance5 = m5->maintenance5 == VK_TRUE;
+            }
+            else if (cursor->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT)
+            {
+                const auto* conditional =
+                    reinterpret_cast<const VkPhysicalDeviceConditionalRenderingFeaturesEXT*>(cursor);
+                gCapturedDeviceCreate->conditionalRendering = conditional->conditionalRendering == VK_TRUE;
             }
             cursor = cursor->pNext;
         }
@@ -1113,6 +1120,63 @@ TEST_CASE("createVulkanLogicalDevice enables VK_KHR_maintenance5 only when the d
         CHECK(std::ranges::contains(captured.enabledExtensions,
                                     std::string_view{VK_KHR_MAINTENANCE_5_EXTENSION_NAME}) == maintenance5);
         CHECK(captured.maintenance4);
+    }
+}
+
+TEST_CASE("createVulkanLogicalDevice enables VK_EXT_conditional_rendering only when the device provides it",
+          "[size:small][rhi][vulkan][device-create][predicate]")
+{
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    instanceTable.vkGetPhysicalDeviceFeatures2 = &mockDeviceCreateFeatures2;
+    instanceTable.vkCreateDevice = &mockCaptureCreateDevice;
+    instanceTable.vkGetDeviceProcAddr = &mockCreateDeviceGetProcAddr;
+
+    const rachis::VulkanInstanceReport instanceReport{
+        .apiMajor = 1,
+        .apiMinor = 3,
+        .khrSurface = true,
+        .khrWin32Surface = true,
+        .khrWaylandSurface = true,
+        .khrPortabilityEnumeration = true,
+    };
+
+    rachis::vulkan::VulkanPhysicalDeviceRecord record{};
+    record.physical = fakeVk<VkPhysicalDevice>(0x42);
+    record.report = baselineProfileDevice();
+    record.queues = {.graphics = 0, .compute = 0, .transfer = 0};
+    gMockSupportMaintenance4 = true;
+
+    for (const bool conditionalRendering : {true, false})
+    {
+        CAPTURE(conditionalRendering);
+        record.conditionalRendering = conditionalRendering;
+        CapturedDeviceCreation captured;
+        gCapturedDeviceCreate = &captured;
+        rachis::vulkan::VulkanQueueHandles queues{};
+        const auto created =
+            rachis::vulkan::createVulkanLogicalDevice(instanceTable, record, instanceReport, queues, false);
+        gCapturedDeviceCreate = nullptr;
+        REQUIRE(created.has_value());
+        CHECK(captured.conditionalRendering == conditionalRendering);
+        CHECK(std::ranges::contains(captured.enabledExtensions,
+                                    std::string_view{VK_EXT_CONDITIONAL_RENDERING_EXTENSION_NAME}) ==
+              conditionalRendering);
+
+        const auto published = rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false);
+        CHECK(published.conditionalExecution == conditionalRendering);
+        CHECK(published.multiDispatchIndirect);
+    }
+
+    for (const bool bufferDeviceAddress : {true, false})
+    {
+        for (const bool shaderInt64 : {true, false})
+        {
+            CAPTURE(bufferDeviceAddress, shaderInt64);
+            record.bufferDeviceAddress = bufferDeviceAddress;
+            record.shaderInt64 = shaderInt64;
+            const auto published = rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false);
+            CHECK(published.dispatchIndirectCount == (bufferDeviceAddress && shaderInt64));
+        }
     }
 }
 
@@ -1678,6 +1742,23 @@ TEST_CASE("Vulkan queue selection gives each queue type its own native queue unl
         CHECK(queues.graphics != queues.copy);
         CHECK(queues.compute != queues.copy);
         CHECK(queues.present == queues.graphics);
+    }
+
+    SECTION("graphics needs a family that also computes, and compute never lands on a graphics-only family")
+    {
+        const std::array graphicsFirst{
+            queueFamily(graphics | transfer, 2),
+            queueFamily(general, 2),
+        };
+        const auto selected = rachis::vulkan::selectVulkanQueueFamilies(graphicsFirst);
+        checkSelectedQueues(selected, {.family = 1, .index = 0}, {.family = 1, .index = 1}, {.family = 0, .index = 0});
+
+        const std::array onlyGraphicsOnly{
+            queueFamily(graphics | transfer, 2),
+            queueFamily(compute | transfer, 1),
+        };
+        const auto separated = rachis::vulkan::selectVulkanQueueFamilies(onlyGraphicsOnly);
+        CHECK(separated.graphics == VK_QUEUE_FAMILY_IGNORED);
     }
 
     SECTION("a dedicated compute family serves compute when the graphics family has a single queue")
@@ -3798,6 +3879,7 @@ namespace
         std::vector<std::unique_ptr<std::byte[]>> hostAllocations;
         std::vector<RecordedDrawIndirectCall> draws;
         std::vector<RecordedBindDescriptorsCall> binds;
+        std::vector<VkDeviceSize> dispatchOffsets;
     };
 
     thread_local IndirectAndBindingMockState* gIndirectMock = nullptr;
@@ -4113,8 +4195,9 @@ namespace
         });
     }
 
-    VKAPI_ATTR void VKAPI_CALL indMockCmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize)
+    VKAPI_ATTR void VKAPI_CALL indMockCmdDispatchIndirect(VkCommandBuffer, VkBuffer, VkDeviceSize offset)
     {
+        gIndirectMock->dispatchOffsets.push_back(offset);
     }
     VKAPI_ATTR void VKAPI_CALL
     indMockCmdCopyBuffer(VkCommandBuffer, VkBuffer, VkBuffer, std::uint32_t, const VkBufferCopy*)
@@ -4364,8 +4447,24 @@ TEST_CASE("Vulkan multi-draw indirect, counted indirect, and native buffer align
         vkCb.computeState().pipelineOwner = csPipe;
         CHECK(graphics.dispatchIndirect(vkCb, {.argumentBuffer = *argBuf, .maxDispatchCount = 2}).error().code ==
               rachis::ErrorCode::unsupported);
+        CHECK(mock.dispatchOffsets.empty());
+
+        caps.multiDispatchIndirect = true;
+        REQUIRE(graphics
+                    .dispatchIndirect(vkCb,
+                                      {
+                                          .argumentBuffer = *argBuf,
+                                          .argumentOffset = 16,
+                                          .maxDispatchCount = 3,
+                                          .stride = 20,
+                                      })
+                    .has_value());
+        CHECK(mock.dispatchOffsets == std::vector<VkDeviceSize>{16, 36, 56});
+        REQUIRE(graphics.dispatchIndirect(vkCb, {.argumentBuffer = *argBuf, .maxDispatchCount = 0}).has_value());
+        CHECK(mock.dispatchOffsets.size() == 3);
         CHECK(graphics.dispatchIndirect(vkCb, {.argumentBuffer = *argBuf, .countBuffer = *cntBuf}).error().code ==
               rachis::ErrorCode::unsupported);
+        CHECK(mock.dispatchOffsets.size() == 3);
     }
 
     SECTION("dispatchMeshIndirect honors multiDrawIndirect, drawIndirectCount, maxDrawIndirectCount, and its "
@@ -5152,6 +5251,148 @@ TEST_CASE("Vulkan acceleration-structure scratch buffers start at the scratch-of
     {
         REQUIRE(acceleration.destroyAccelerationStructure(structure).has_value());
     }
+    acceleration.shutdown();
+    resources.shutdown();
+    gScratchMock = nullptr;
+    gShaderTableMock = nullptr;
+    gIndirectMock = nullptr;
+}
+
+TEST_CASE("Vulkan BLAS size queries hold every geometry to one type and the device's total primitive limit",
+          "[size:small][rhi][vulkan][ray-query]")
+{
+    IndirectAndBindingMockState indirectMock;
+    gIndirectMock = &indirectMock;
+    ShaderTableMockState bufferMock;
+    gShaderTableMock = &bufferMock;
+    ScratchMockState mock;
+    gScratchMock = &mock;
+
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    instanceTable.vkGetInstanceProcAddr = &indMockGetInstanceProcAddr;
+    instanceTable.vkGetDeviceProcAddr = &indMockGetDeviceProcAddr;
+    instanceTable.vkGetPhysicalDeviceProperties = &indMockGetPhysicalProps;
+    instanceTable.vkGetPhysicalDeviceProperties2 = &indMockGetPhysicalProps2;
+    instanceTable.vkGetPhysicalDeviceMemoryProperties = &indMockGetPhysicalMemProps;
+    instanceTable.vkGetPhysicalDeviceMemoryProperties2 = &indMockGetPhysicalMemProps2;
+
+    VolkDeviceTable table{};
+    table.vkAllocateMemory = &indMockAllocateMemory;
+    table.vkFreeMemory = &indMockFreeMemory;
+    table.vkMapMemory = &indMockMapMemory;
+    table.vkUnmapMemory = &indMockUnmapMemory;
+    table.vkFlushMappedMemoryRanges = &indMockFlushRanges;
+    table.vkInvalidateMappedMemoryRanges = &indMockInvalidateRanges;
+    table.vkCreateBuffer = &sbtMockCreateBuffer;
+    table.vkDestroyBuffer = &indMockDestroyBuffer;
+    table.vkGetBufferMemoryRequirements = &sbtMockGetBufferMemReqs;
+    table.vkGetBufferMemoryRequirements2 = &sbtMockGetBufferMemReqs2;
+    table.vkGetDeviceBufferMemoryRequirements = &sbtMockGetDeviceBufferMemReqs;
+    table.vkBindBufferMemory = &sbtMockBindBufferMemory;
+    table.vkBindBufferMemory2 = &sbtMockBindBufferMemory2;
+    table.vkGetBufferDeviceAddress = &sbtMockGetBufferDeviceAddress;
+    table.vkCreateImage = &indMockCreateImage;
+    table.vkDestroyImage = &indMockDestroyImage;
+    table.vkGetImageMemoryRequirements = &indMockGetImageMemReqs;
+    table.vkGetImageMemoryRequirements2 = &indMockGetImageMemReqs2;
+    table.vkGetDeviceImageMemoryRequirements = &indMockGetDeviceImageMemReqs;
+    table.vkBindImageMemory = &indMockBindImageMemory;
+    table.vkBindImageMemory2 = &indMockBindImageMemory2;
+    table.vkCmdCopyBuffer = &indMockCmdCopyBuffer;
+    table.vkCreateCommandPool = &indMockCreateCommandPool;
+    table.vkDestroyCommandPool = &indMockDestroyCommandPool;
+    table.vkAllocateCommandBuffers = &indMockAllocCmdBuffers;
+    table.vkFreeCommandBuffers = &indMockFreeCmdBuffers;
+    table.vkBeginCommandBuffer = &indMockBeginCmdBuffer;
+    table.vkEndCommandBuffer = &indMockEndCmdBuffer;
+    table.vkResetCommandBuffer = &indMockResetCmdBuffer;
+    table.vkResetCommandPool = &indMockResetCmdPool;
+    table.vkCreateAccelerationStructureKHR = &scratchMockCreateAccelerationStructure;
+    table.vkDestroyAccelerationStructureKHR = &scratchMockDestroyAccelerationStructure;
+    table.vkGetAccelerationStructureBuildSizesKHR = &scratchMockGetBuildSizes;
+    table.vkGetAccelerationStructureDeviceAddressKHR = &scratchMockGetAccelerationStructureAddress;
+    table.vkCmdBuildAccelerationStructuresKHR = &scratchMockCmdBuild;
+    table.vkCmdPipelineBarrier2 = &scratchMockCmdPipelineBarrier2;
+
+    const auto instance = fakeVk<VkInstance>(0xF8);
+    const auto physical = fakeVk<VkPhysicalDevice>(0xF9);
+    const auto device = fakeVk<VkDevice>(0xFA);
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    VkPhysicalDeviceMemoryProperties memProps{};
+    indMockGetPhysicalMemProps(physical, &memProps);
+
+    rachis::DeviceCapabilities caps{};
+    caps.rayQuery = true;
+    caps.rayTracingLimits.maxPrimitivesPerBottomLevel = 3;
+
+    rachis::vulkan::VulkanResourceAllocator resources;
+    REQUIRE(resources
+                .initialize(instance,
+                            &instanceTable,
+                            physical,
+                            device,
+                            &table,
+                            memProps,
+                            families,
+                            fakeVk<VkQueue>(0xFB),
+                            64,
+                            false,
+                            false,
+                            false,
+                            false,
+                            true,
+                            false,
+                            true,
+                            true,
+                            false,
+                            0,
+                            scratchMockAlignment)
+                .has_value());
+    rachis::vulkan::VulkanAccelerationManager acceleration;
+    acceleration.initialize(device, &table, &resources, &caps, scratchMockAlignment, &instanceTable);
+
+    const auto bounds = resources.createBuffer({
+        .size = 3U * 6U * sizeof(float),
+        .usage = rachis::BufferUsage::accelerationStructureBuildInput,
+    });
+    const auto vertices = resources.createBuffer({
+        .size = 3U * 3U * sizeof(float),
+        .usage = rachis::BufferUsage::accelerationStructureBuildInput,
+    });
+    REQUIRE(bounds.has_value());
+    REQUIRE(vertices.has_value());
+    const auto boxes = [&](std::uint32_t count) {
+        return rachis::AccelerationStructureGeometry{
+            .data = rachis::AccelerationStructureAabbGeometry{.buffer = *bounds, .count = count},
+        };
+    };
+    const rachis::AccelerationStructureGeometry triangle{
+        .data =
+            rachis::AccelerationStructureTriangleGeometry{
+                .vertexBuffer = *vertices,
+                .vertexCount = 3,
+                .vertexStride = 3U * sizeof(float),
+                .vertexFormat = rachis::AccelerationStructureVertexFormat::float32x3,
+            },
+    };
+    const auto query = [&](std::initializer_list<rachis::AccelerationStructureGeometry> geometries) {
+        const std::vector<rachis::AccelerationStructureGeometry> list(geometries);
+        return acceleration.queryBottomLevelBuildSizes({.geometries = list});
+    };
+    const auto requireRejected = [](const rachis::Result<rachis::AccelerationStructureBuildSizes>& sizes) {
+        REQUIRE_FALSE(sizes.has_value());
+        CHECK(sizes.error().code == rachis::ErrorCode::invalidArgument);
+    };
+
+    CHECK(query({boxes(1), boxes(2)}).has_value());
+    CHECK(query({triangle, triangle, triangle}).has_value());
+    requireRejected(query({boxes(2), boxes(2)}));
+    requireRejected(query({triangle, triangle, triangle, triangle}));
+    requireRejected(query({boxes(1), triangle}));
+    requireRejected(query({triangle, boxes(1)}));
+
+    REQUIRE(resources.destroyBuffer(*bounds).has_value());
+    REQUIRE(resources.destroyBuffer(*vertices).has_value());
     acceleration.shutdown();
     resources.shutdown();
     gScratchMock = nullptr;

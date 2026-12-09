@@ -7,6 +7,7 @@
 #       [LANGUAGE <HLSL|SLANG|GLSL>]
 #       ENTRY <entry point>
 #       STAGE <vertex|pixel|compute>
+#       [SHADER_MODEL <6_0|6_1|6_2|6_3|6_4|6_5|6_6>]
 #       [DEFINES <NAME=VALUE>...]
 #       [REFLECT])
 #
@@ -14,6 +15,11 @@
 # .glsl, .vert, .frag, and .comp are GLSL. Any other extension needs LANGUAGE. ENTRY is required
 # for HLSL and Slang. A GLSL shader's entry function is main, and ENTRY, which defaults to main,
 # names its SPIR-V entry point.
+#
+# SHADER_MODEL, 6_0 by default, is the HLSL shader model an HLSL or Slang shader is compiled for on
+# every backend: the dxc profile (cs_6_6 for SHADER_MODEL 6_6 and STAGE compute) and the slangc
+# -profile (sm_6_6). Raise it for shaders that use a feature of a later shader model, such as
+# 64-bit atomics (6_6). GLSL shaders ignore it.
 #
 # For every backend that Rachis::RHI was built with, the entry point is compiled with the
 # toolchain that backend and language expect:
@@ -26,7 +32,8 @@
 # Every backend defines RACHIS_D3D12=1, RACHIS_VULKAN=1, or RACHIS_METAL=1, and Vulkan SPIR-V is
 # for vulkan1.3, checked with spirv-val. HLSL and Slang SPIR-V also define __spirv__, which dxc
 # defines itself. GLSL is Vulkan-only: on the other backends its bytecode is empty, and
-# Rachis::RHI needs Vulkan.
+# Rachis::RHI needs Vulkan. HLSL and Slang compile with the RachisRHI include directory on the
+# include path, so a shader can include "Rachis/DrawIndex.hlsli".
 #
 # The results are embedded in "<identifier>.h", which <target> can include. It declares
 #
@@ -41,16 +48,21 @@
 # emits. rachis_shaders::reflection::<identifier> has
 #
 #   ShaderInterfaceDesc shaderInterface(Backend)      bindings, push constants, vertex inputs,
-#                                                     and workgroup size
+#                                                     workgroup size, and draw index
 #   span<const BindingLayoutEntry> bindingLayout(Backend, set)
 #                                                     the set's entries, visible to the stage
 #   span<const BindingPoolSize> bindingPoolSizes(Backend, set)
 #                                                     the pool sizes of one binding set
 #   span<const PushConstantRange> pushConstantRanges(Backend)
 #   uint32_t bindingSetCount(Backend)
+#   bool drawIndex(Backend)                           whether the shader reads the draw index, for
+#                                                     PipelineLayoutDesc::drawIndex
 #   ShaderModuleDesc moduleDesc(Backend, label)       stage, bytecode, entry point, interface
 #
-# and the same data per backend in its d3d12, vulkan, and metal namespaces. Each backend namespace
+# and the same data per backend in its d3d12, vulkan, and metal namespaces. Resources declared as
+# entry-point parameters are part of the interface. Slang reflects their bindings from the start of
+# the entry point's own parameters, so keep global resources out of the set they start in; on
+# Direct3D 12 their register space comes from the DXIL. Each backend namespace
 # also has a C++ struct for every constant buffer, push-constant block, and structured-buffer
 # element the shader uses, laid out as that backend lays it out, with static_assert checks of
 # every member's offset and of the size and alignment. Direct3D 12 and Metal layouts come from
@@ -82,13 +94,18 @@ function(_rachis_shaders_embed target name backend binary symbol out_header)
 endfunction()
 
 # Runs slangc -reflection-json on one backend's compilation of the source; no code is generated.
-function(_rachis_shaders_reflect target name backend slang_target source entry stage stem defines out_json)
+function(_rachis_shaders_reflect target name backend slang_target source entry stage profile stem defines includes
+    out_json)
     set(json "${stem}.${backend}.reflection.json")
     set(define_args)
     foreach(define IN LISTS defines)
         if(NOT define STREQUAL "")
             list(APPEND define_args "-D${define}")
         endif()
+    endforeach()
+    set(include_args)
+    foreach(directory IN LISTS includes)
+        list(APPEND include_args -I "${directory}")
     endforeach()
     set(target_args -target "${slang_target}")
     if(slang_target STREQUAL "spirv")
@@ -104,20 +121,27 @@ function(_rachis_shaders_reflect target name backend slang_target source entry s
         OUTPUT "${json}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
         COMMAND
+            "${CMAKE_COMMAND}"
+            "-DTARGET=${json}"
+            "-DDEPFILE=${json}.d"
+            -P "${RACHIS_SHADER_REFLECTION_SCRIPT}"
+            --
             "${RACHIS_SLANGC_EXECUTABLE}"
             "${source}"
             ${target_args}
             -no-codegen
-            -profile sm_6_0
+            -profile "${profile}"
             -matrix-layout-column-major
             -Wno-39029
             -Wno-39001
             -Wno-40100
             ${define_args}
+            ${include_args}
             -entry "${entry}"
             -stage "${stage}"
             -reflection-json "${json}"
-        DEPENDS "${source}"
+        DEPENDS "${source}" "${RACHIS_SHADER_REFLECTION_SCRIPT}"
+        DEPFILE "${json}.d"
         COMMENT "Reflecting the ${backend} interface of ${name} for ${target}"
         VERBATIM
     )
@@ -150,7 +174,7 @@ function(_rachis_shaders_language source language out_language)
 endfunction()
 
 function(rachis_add_shader target)
-    cmake_parse_arguments(PARSE_ARGV 1 SHADER "REFLECT" "NAME;SOURCE;LANGUAGE;ENTRY;STAGE" "DEFINES")
+    cmake_parse_arguments(PARSE_ARGV 1 SHADER "REFLECT" "NAME;SOURCE;LANGUAGE;ENTRY;STAGE;SHADER_MODEL" "DEFINES")
     if(SHADER_UNPARSED_ARGUMENTS)
         message(FATAL_ERROR "rachis_add_shader: unknown arguments '${SHADER_UNPARSED_ARGUMENTS}'.")
     endif()
@@ -182,12 +206,21 @@ function(rachis_add_shader target)
             "NAME must be unique within a target.")
     endif()
     set_property(GLOBAL APPEND PROPERTY RACHIS_SHADER_NAMES "${target}/${SHADER_NAME}")
+    if("${SHADER_SHADER_MODEL}" STREQUAL "")
+        set(SHADER_SHADER_MODEL 6_0)
+    endif()
+    if(NOT SHADER_SHADER_MODEL MATCHES "^6_[0-6]$")
+        message(FATAL_ERROR
+            "rachis_add_shader: SHADER_MODEL must be 6_0, 6_1, 6_2, 6_3, 6_4, 6_5, or 6_6 "
+            "(got '${SHADER_SHADER_MODEL}').")
+    endif()
+    set(slang_profile "sm_${SHADER_SHADER_MODEL}")
     if(SHADER_STAGE STREQUAL "vertex")
-        set(dxc_profile vs_6_0)
+        set(dxc_profile "vs_${SHADER_SHADER_MODEL}")
     elseif(SHADER_STAGE STREQUAL "pixel")
-        set(dxc_profile ps_6_0)
+        set(dxc_profile "ps_${SHADER_SHADER_MODEL}")
     elseif(SHADER_STAGE STREQUAL "compute")
-        set(dxc_profile cs_6_0)
+        set(dxc_profile "cs_${SHADER_SHADER_MODEL}")
     else()
         message(FATAL_ERROR
             "rachis_add_shader: STAGE must be vertex, pixel, or compute (got '${SHADER_STAGE}').")
@@ -206,6 +239,10 @@ function(rachis_add_shader target)
             set(enabled_${backend} OFF)
         endif()
     endforeach()
+    get_target_property(shader_includes Rachis::RHI RACHIS_SHADER_INCLUDE_DIR)
+    if(NOT shader_includes)
+        set(shader_includes)
+    endif()
     if(language STREQUAL "GLSL" AND NOT enabled_VULKAN)
         message(FATAL_ERROR
             "rachis_add_shader: GLSL shaders compile for Vulkan only, and Rachis::RHI was built without Vulkan. "
@@ -277,6 +314,7 @@ function(rachis_add_shader target)
     set(cases)
     set(reflections)
     set(layouts)
+    set(bytecodes)
 
     set(spirv_reflections)
     if(enabled_D3D12)
@@ -285,8 +323,10 @@ function(rachis_add_shader target)
                 SOURCE "${SHADER_SOURCE}"
                 ENTRY "${SHADER_ENTRY}"
                 STAGE "${SHADER_STAGE}"
+                PROFILE "${slang_profile}"
                 OUTPUT "${binary_stem}.dxil"
                 DEFINES RACHIS_D3D12=1 ${SHADER_DEFINES}
+                INCLUDE_DIRECTORIES ${shader_includes}
                 COMMENT "Compiling DXIL ${SHADER_NAME} for ${target}"
             )
         else()
@@ -296,14 +336,17 @@ function(rachis_add_shader target)
                 PROFILE "${dxc_profile}"
                 OUTPUT "${binary_stem}.dxil"
                 DEFINES RACHIS_D3D12=1 ${SHADER_DEFINES}
+                INCLUDE_DIRECTORIES ${shader_includes}
                 COMMENT "Compiling DXIL ${SHADER_NAME} for ${target}"
             )
         endif()
         _rachis_shaders_embed("${target}" "${SHADER_NAME}" d3d12 "${binary_stem}.dxil" "${symbol_stem}_dxil" header)
         if(SHADER_REFLECT)
             _rachis_shaders_reflect("${target}" "${SHADER_NAME}" d3d12 hlsl "${SHADER_SOURCE}" "${SHADER_ENTRY}"
-                "${SHADER_STAGE}" "${binary_stem}" "RACHIS_D3D12=1;${SHADER_DEFINES}" reflection)
+                "${SHADER_STAGE}" "${slang_profile}" "${binary_stem}" "RACHIS_D3D12=1;${SHADER_DEFINES}" "${shader_includes}"
+                reflection)
             list(APPEND reflections "d3d12=${reflection}")
+            list(APPEND bytecodes "d3d12=${binary_stem}.dxil")
         endif()
         list(APPEND headers "${header}")
         string(APPEND includes "#include \"${SHADER_NAME}.d3d12.h\"\n")
@@ -320,8 +363,10 @@ function(rachis_add_shader target)
                 SOURCE "${SHADER_SOURCE}"
                 ENTRY "${SHADER_ENTRY}"
                 STAGE "${SHADER_STAGE}"
+                PROFILE "${slang_profile}"
                 OUTPUT "${binary_stem}.spv"
                 DEFINES RACHIS_VULKAN=1 __spirv__=1 ${SHADER_DEFINES}
+                INCLUDE_DIRECTORIES ${shader_includes}
                 COMMENT "Compiling SPIR-V ${SHADER_NAME} for ${target}"
             )
         elseif(language STREQUAL "GLSL")
@@ -340,6 +385,7 @@ function(rachis_add_shader target)
                 PROFILE "${dxc_profile}"
                 OUTPUT "${binary_stem}.spv"
                 DEFINES RACHIS_VULKAN=1 ${SHADER_DEFINES}
+                INCLUDE_DIRECTORIES ${shader_includes}
                 COMMENT "Compiling SPIR-V ${SHADER_NAME} for ${target}"
             )
         endif()
@@ -351,11 +397,14 @@ function(rachis_add_shader target)
         elseif(SHADER_REFLECT)
             # dxc -spirv defines __spirv__; define it for slangc too, so both see the same source.
             _rachis_shaders_reflect("${target}" "${SHADER_NAME}" vulkan spirv "${SHADER_SOURCE}" "${SHADER_ENTRY}"
-                "${SHADER_STAGE}" "${binary_stem}" "RACHIS_VULKAN=1;__spirv__=1;${SHADER_DEFINES}" reflection)
+                "${SHADER_STAGE}" "${slang_profile}" "${binary_stem}" "RACHIS_VULKAN=1;__spirv__=1;${SHADER_DEFINES}"
+                "${shader_includes}"
+                reflection)
             list(APPEND reflections "vulkan=${reflection}")
             # dxc's relaxed std140 and std430 rules differ from Slang's, so Vulkan data layouts come from the
             # SPIR-V the compiler emitted.
             list(APPEND layouts "vulkan=${binary_stem}.spv")
+            list(APPEND bytecodes "vulkan=${binary_stem}.spv")
         endif()
         list(APPEND headers "${header}")
         string(APPEND includes "#include \"${SHADER_NAME}.vulkan.h\"\n")
@@ -369,20 +418,26 @@ function(rachis_add_shader target)
             SOURCE "${SHADER_SOURCE}"
             ENTRY "${SHADER_ENTRY}"
             STAGE "${SHADER_STAGE}"
+            PROFILE "${slang_profile}"
             OUTPUT "${binary_stem}.metallib"
             DEFINES ${SHADER_DEFINES}
+            INCLUDE_DIRECTORIES ${shader_includes}
             COMMENT "Compiling the Metal library ${SHADER_NAME} for ${target}"
         )
         _rachis_shaders_embed("${target}" "${SHADER_NAME}" metal "${binary_stem}.pnms" "${symbol_stem}_pnms" header)
         if(SHADER_REFLECT)
             # Metal's logical sets and bindings follow the SPIR-V layout, as RachisShaderBinaryTool plans them.
             _rachis_shaders_reflect("${target}" "${SHADER_NAME}" metal spirv "${SHADER_SOURCE}" "${SHADER_ENTRY}"
-                "${SHADER_STAGE}" "${binary_stem}" "RACHIS_METAL=1;${SHADER_DEFINES}" reflection)
+                "${SHADER_STAGE}" "${slang_profile}" "${binary_stem}" "RACHIS_METAL=1;${SHADER_DEFINES}" "${shader_includes}"
+                reflection)
             list(APPEND reflections "metal=${reflection}")
             # Slang compiles Metal itself, so its Metal reflection gives the data layouts.
             _rachis_shaders_reflect("${target}" "${SHADER_NAME}" metal-layout metal "${SHADER_SOURCE}"
-                "${SHADER_ENTRY}" "${SHADER_STAGE}" "${binary_stem}" "RACHIS_METAL=1;${SHADER_DEFINES}" layout)
+                "${SHADER_ENTRY}" "${SHADER_STAGE}" "${slang_profile}" "${binary_stem}" "RACHIS_METAL=1;${SHADER_DEFINES}"
+                "${shader_includes}"
+                layout)
             list(APPEND layouts "metal=${layout}")
+            list(APPEND bytecodes "metal=${binary_stem}.pnms")
         endif()
         list(APPEND headers "${header}")
         string(APPEND includes "#include \"${SHADER_NAME}.metal.h\"\n")
@@ -414,6 +469,11 @@ function(rachis_add_shader target)
         endforeach()
         foreach(item IN LISTS spirv_reflections)
             list(APPEND reflection_args --spirv-reflection "${item}")
+            string(REGEX REPLACE "^[a-z0-9]+=" "" file "${item}")
+            list(APPEND reflection_files "${file}")
+        endforeach()
+        foreach(item IN LISTS bytecodes)
+            list(APPEND reflection_args --bytecode "${item}")
             string(REGEX REPLACE "^[a-z0-9]+=" "" file "${item}")
             list(APPEND reflection_files "${file}")
         endforeach()

@@ -4,6 +4,7 @@
 #include "Internal/BackendDevice.h"
 #include "Internal/CommandBufferAccess.h"
 #include "Internal/DeviceAccess.h"
+#include "Internal/FillAndClearValidation.h"
 #include "Internal/PortableValidation.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -167,6 +168,7 @@ namespace
         };
         DeviceCapabilities caps{};
         AdapterInfo adapter{};
+        std::optional<rachis::ShaderWorkgroupSize> moduleWorkgroupSize{};
         std::size_t backendInvocations = 0;
 
         TrackingBackendDevice()
@@ -394,6 +396,19 @@ namespace
             ++backendInvocations;
             return {};
         }
+        [[nodiscard]] Status fillBuffer(
+            BackendCommandBuffer&, BufferHandle, std::uint64_t, std::uint64_t, std::uint32_t) override
+        {
+            ++backendInvocations;
+            return {};
+        }
+        [[nodiscard]] Status clearStorageTexture(BackendCommandBuffer&,
+                                                 TextureViewHandle,
+                                                 const rachis::StorageTextureClearValue&) override
+        {
+            ++backendInvocations;
+            return {};
+        }
         [[nodiscard]] Status bufferBarrier(BackendCommandBuffer&, const BufferBarrier&) override
         {
             ++backendInvocations;
@@ -550,7 +565,7 @@ namespace
         }
         [[nodiscard]] Result<ShaderInterfaceSnapshot> shaderModuleInterface(ShaderModuleHandle) const override
         {
-            return ShaderInterfaceSnapshot{};
+            return ShaderInterfaceSnapshot{.workgroupSize = moduleWorkgroupSize};
         }
         [[nodiscard]] Status destroyShaderModule(ShaderModuleHandle) override
         {
@@ -831,6 +846,47 @@ namespace
         {
             return SwapchainFrameTiming{};
         }
+
+        bool instanceRecords = false;
+        mutable std::size_t referenceQueries = 0;
+
+        [[nodiscard]] Result<rachis::AccelerationStructureInstanceLayout> queryAccelerationStructureInstanceLayout()
+            const override
+        {
+            if (!instanceRecords)
+            {
+                return std::unexpected(unsupportedOperation("queryAccelerationStructureInstanceLayout"));
+            }
+            return rachis::AccelerationStructureInstanceLayout{
+                .format = rachis::AccelerationStructureInstanceFormat::packed64,
+                .size = 64,
+                .alignment = 16,
+            };
+        }
+        [[nodiscard]] Result<std::uint64_t> queryAccelerationStructureReference(
+            rachis::AccelerationStructureHandle) const override
+        {
+            ++referenceQueries;
+            return 0x1000;
+        }
+        [[nodiscard]] Status buildTopLevelAccelerationStructureFromBuffer(
+            BackendCommandBuffer&, const rachis::TopLevelAccelerationStructureBufferBuildDesc&) override
+        {
+            ++backendInvocations;
+            return {};
+        }
+        [[nodiscard]] Status updateTopLevelAccelerationStructureFromBuffer(
+            BackendCommandBuffer&, const rachis::TopLevelAccelerationStructureBufferUpdateDesc&) override
+        {
+            ++backendInvocations;
+            return {};
+        }
+        [[nodiscard]] Status updateTopLevelAccelerationStructureInPlaceFromBuffer(
+            BackendCommandBuffer&, const rachis::TopLevelAccelerationStructureBufferInPlaceUpdateDesc&) override
+        {
+            ++backendInvocations;
+            return {};
+        }
     };
 
     [[nodiscard]] CommandBuffer makeCommandBuffer(std::uint64_t token, QueueType queueType = QueueType::graphics)
@@ -1025,6 +1081,94 @@ TEST_CASE("Device frontend keeps a rendering scope open while a query that began
     queries.reset();
 }
 
+TEST_CASE("Device frontend allows only draws, dispatches, and state commands inside conditional execution",
+          "[size:small][rhi][core][predicate]")
+{
+    auto backend = std::make_unique<TrackingBackendDevice>();
+    auto* raw = backend.get();
+    auto device = rachis::detail::DeviceAccess::make(std::move(backend));
+    auto cb = makeCommandBuffer(raw->token);
+    auto* native = rachis::detail::CommandBufferAccess::get(cb);
+    REQUIRE(native != nullptr);
+    native->queryState().activeConditionalExecution =
+        rachis::detail::ActiveConditionalExecution{.owner = std::make_shared<int>(1)};
+
+    const auto expectRejected = [&](std::string_view operation, const Status& status) {
+        INFO("Operation: " << operation);
+        REQUIRE_FALSE(status.has_value());
+        INFO("Error: " << status.error().message);
+        CHECK(status.error().code == ErrorCode::invalidState);
+        CHECK(raw->backendInvocations == 0);
+    };
+
+    expectRejected("copyBuffer", device.copyBuffer(cb, BufferCopy{.size = 16}));
+    expectRejected("copyBufferToTexture", device.copyBufferToTexture(cb, rachis::BufferTextureCopy{}));
+    expectRejected("copyTextureToBuffer", device.copyTextureToBuffer(cb, rachis::BufferTextureCopy{}));
+    expectRejected("copyTexture", device.copyTexture(cb, rachis::TextureCopy{}));
+    expectRejected("resolveTexture", device.resolveTexture(cb, TextureResolve{}));
+    expectRejected("generateMipmaps", device.generateMipmaps(cb, TextureMipmapGeneration{}));
+    expectRejected("beginRendering", device.beginRendering(cb, RenderingDesc{}));
+    expectRejected("dispatchRays", device.dispatchRays(cb, rachis::RayTracingDispatchDesc{}));
+    expectRejected("dispatchRaysIndirect", device.dispatchRaysIndirect(cb, rachis::RayTracingIndirectDispatchDesc{}));
+    expectRejected(
+        "buildBottomLevelAccelerationStructure",
+        device.buildBottomLevelAccelerationStructure(cb, rachis::BottomLevelAccelerationStructureBuildDesc{}));
+    expectRejected("buildTopLevelAccelerationStructure",
+                   device.buildTopLevelAccelerationStructure(cb, rachis::TopLevelAccelerationStructureBuildDesc{}));
+    expectRejected(
+        "updateBottomLevelAccelerationStructure",
+        device.updateBottomLevelAccelerationStructure(cb, rachis::BottomLevelAccelerationStructureUpdateDesc{}));
+    expectRejected("updateTopLevelAccelerationStructure",
+                   device.updateTopLevelAccelerationStructure(cb, rachis::TopLevelAccelerationStructureUpdateDesc{}));
+    expectRejected("buildTopLevelAccelerationStructureFromBuffer",
+                   device.buildTopLevelAccelerationStructureFromBuffer(
+                       cb, rachis::TopLevelAccelerationStructureBufferBuildDesc{}));
+    expectRejected("updateTopLevelAccelerationStructureFromBuffer",
+                   device.updateTopLevelAccelerationStructureFromBuffer(
+                       cb, rachis::TopLevelAccelerationStructureBufferUpdateDesc{}));
+    expectRejected("updateTopLevelAccelerationStructureInPlaceFromBuffer",
+                   device.updateTopLevelAccelerationStructureInPlaceFromBuffer(
+                       cb, rachis::TopLevelAccelerationStructureBufferInPlaceUpdateDesc{}));
+    expectRejected("fillBuffer", device.fillBuffer(cb, {}, 0, 16, 0));
+    expectRejected("clearStorageTexture",
+                   device.clearStorageTexture(
+                       cb, {}, rachis::StorageTextureClearValue{.type = rachis::StorageTextureClearType::uint32}));
+    expectRejected("compactAccelerationStructure",
+                   device.compactAccelerationStructure(cb, rachis::AccelerationStructureCompactionDesc{}));
+    expectRejected("serializeAccelerationStructure",
+                   device.serializeAccelerationStructure(cb, rachis::AccelerationStructureSerializationDesc{}));
+    expectRejected("deserializeAccelerationStructure",
+                   device.deserializeAccelerationStructure(cb, rachis::AccelerationStructureDeserializationDesc{}));
+    expectRejected("resetSamplerFeedbackMap", device.resetSamplerFeedbackMap(cb, rachis::SamplerFeedbackMapHandle{}));
+    expectRejected("decodeMinMipFeedback", device.decodeMinMipFeedback(cb, rachis::MinMipFeedbackDecode{}));
+    expectRejected("resolveTimestamps", device.resolveTimestamps(cb, rachis::TimestampQueryResolveDesc{}));
+    expectRejected("resolveOcclusionQueries", device.resolveOcclusionQueries(cb, rachis::OcclusionQueryResolveDesc{}));
+    expectRejected("resolvePipelineStatisticsQueries",
+                   device.resolvePipelineStatisticsQueries(cb, rachis::PipelineStatisticsQueryResolveDesc{}));
+
+    native->graphicsState().renderingOwner = std::make_shared<int>(2);
+    expectRejected("clearColorAttachment", device.clearColorAttachment(cb, 0, ClearColor{}));
+    expectRejected("clearDepthStencilAttachment",
+                   device.clearDepthStencilAttachment(cb, DepthStencilClearAspect::depth, 1.0F, 0));
+    expectRejected("endRendering", device.endRendering(cb));
+    CHECK(native->graphicsState().renderingOwner != nullptr);
+    CHECK(native->queryState().activeConditionalExecution.has_value());
+
+    REQUIRE(device.draw(cb, 3).has_value());
+    REQUIRE(device.drawIndirect(cb, IndirectDrawDesc{}).has_value());
+    CHECK(raw->backendInvocations == 2);
+    native->graphicsState().renderingOwner.reset();
+    REQUIRE(device.bufferBarrier(cb, BufferBarrier{}).has_value());
+    REQUIRE(device.dispatch(cb, 1, 1, 1).has_value());
+    REQUIRE(device.dispatchIndirect(cb, IndirectDispatchDesc{}).has_value());
+    CHECK(raw->backendInvocations == 5);
+
+    native->queryState().activeConditionalExecution.reset();
+    REQUIRE(device.copyBuffer(cb, BufferCopy{.size = 16}).has_value());
+    REQUIRE(device.beginRendering(cb, RenderingDesc{}).has_value());
+    CHECK(raw->backendInvocations == 7);
+}
+
 TEST_CASE("DeviceOperationalState::lost takes precedence over frontend invalidArgument, invalidState, and unsupported",
           "[size:small][rhi][core]")
 {
@@ -1069,6 +1213,111 @@ TEST_CASE("DeviceOperationalState::lost takes precedence over frontend invalidAr
     expectLost(device.createResourceHeap(ResourceHeapDesc{}).error());
 
     CHECK(raw->backendInvocations == 0);
+}
+
+TEST_CASE("Device frontend validates TLAS instance-buffer ranges and references before backend calls",
+          "[size:small][rhi][core]")
+{
+    auto backend = std::make_unique<TrackingBackendDevice>();
+    auto* raw = backend.get();
+    auto device = rachis::detail::DeviceAccess::make(std::move(backend));
+    auto cb = makeCommandBuffer(raw->token, QueueType::compute);
+    const BufferHandle records{.identity = 1};
+    const rachis::AccelerationStructureHandle source{.identity = 2};
+    const rachis::AccelerationStructureHandle destination{.identity = 3};
+    const rachis::TopLevelAccelerationStructureBufferBuildDesc build{
+        .destination = destination,
+        .instanceBuffer = records,
+        .instanceCount = 2,
+    };
+
+    const auto unsupportedBuild = device.buildTopLevelAccelerationStructureFromBuffer(cb, build);
+    REQUIRE_FALSE(unsupportedBuild.has_value());
+    CHECK(unsupportedBuild.error().code == ErrorCode::unsupported);
+    const auto unsupportedLayout = device.queryAccelerationStructureInstanceLayout();
+    REQUIRE_FALSE(unsupportedLayout.has_value());
+    CHECK(unsupportedLayout.error().code == ErrorCode::unsupported);
+    CHECK(raw->backendInvocations == 0);
+
+    raw->instanceRecords = true;
+    const auto expectRejected = [&](const Status& status) {
+        REQUIRE_FALSE(status.has_value());
+        CHECK(status.error().code == ErrorCode::invalidArgument);
+        CHECK(raw->backendInvocations == 0);
+    };
+    auto withoutBuffer = build;
+    withoutBuffer.instanceBuffer = {};
+    expectRejected(device.buildTopLevelAccelerationStructureFromBuffer(cb, withoutBuffer));
+    auto withoutInstances = build;
+    withoutInstances.instanceCount = 0;
+    expectRejected(device.buildTopLevelAccelerationStructureFromBuffer(cb, withoutInstances));
+    auto misaligned = build;
+    misaligned.instanceOffset = 8;
+    expectRejected(device.buildTopLevelAccelerationStructureFromBuffer(cb, misaligned));
+    auto overflowing = build;
+    overflowing.instanceOffset = std::numeric_limits<std::uint64_t>::max() - 63U;
+    expectRejected(device.buildTopLevelAccelerationStructureFromBuffer(cb, overflowing));
+    expectRejected(device.updateTopLevelAccelerationStructureFromBuffer(cb,
+                                                                        {
+                                                                            .source = source,
+                                                                            .destination = source,
+                                                                            .instanceBuffer = records,
+                                                                            .instanceCount = 2,
+                                                                        }));
+    expectRejected(device.updateTopLevelAccelerationStructureFromBuffer(cb,
+                                                                        {
+                                                                            .source = source,
+                                                                            .destination = destination,
+                                                                            .instanceBuffer = records,
+                                                                            .instanceOffset = 24,
+                                                                            .instanceCount = 2,
+                                                                        }));
+    expectRejected(device.updateTopLevelAccelerationStructureInPlaceFromBuffer(cb,
+                                                                               {
+                                                                                   .target = source,
+                                                                                   .instanceBuffer = records,
+                                                                                   .instanceCount = 0,
+                                                                               }));
+
+    auto foreignCb = makeCommandBuffer(raw->token + 1, QueueType::compute);
+    expectRejected(device.buildTopLevelAccelerationStructureFromBuffer(foreignCb, build));
+
+    const auto nullReference = device.queryAccelerationStructureReference({});
+    REQUIRE_FALSE(nullReference.has_value());
+    CHECK(nullReference.error().code == ErrorCode::invalidArgument);
+    CHECK(raw->referenceQueries == 0);
+    const auto reference = device.queryAccelerationStructureReference(source);
+    REQUIRE(reference.has_value());
+    CHECK(*reference == 0x1000);
+    CHECK(raw->referenceQueries == 1);
+
+    auto aligned = build;
+    aligned.instanceOffset = 48;
+    REQUIRE(device.buildTopLevelAccelerationStructureFromBuffer(cb, aligned).has_value());
+    REQUIRE(device
+                .updateTopLevelAccelerationStructureFromBuffer(cb,
+                                                               {
+                                                                   .source = source,
+                                                                   .destination = destination,
+                                                                   .instanceBuffer = records,
+                                                                   .instanceCount = 2,
+                                                               })
+                .has_value());
+    REQUIRE(device
+                .updateTopLevelAccelerationStructureInPlaceFromBuffer(cb,
+                                                                      {
+                                                                          .target = source,
+                                                                          .instanceBuffer = records,
+                                                                          .instanceCount = 2,
+                                                                      })
+                .has_value());
+    CHECK(raw->backendInvocations == 3);
+
+    raw->state = DeviceOperationalState::lost;
+    const auto lostBuild = device.buildTopLevelAccelerationStructureFromBuffer(cb, misaligned);
+    REQUIRE_FALSE(lostBuild.has_value());
+    CHECK(lostBuild.error().code == ErrorCode::deviceLost);
+    CHECK(raw->backendInvocations == 3);
 }
 
 TEST_CASE("Device frontend validates debug markers, debug group stack, thread affinity, and D3D12 disabled markers",
@@ -1365,6 +1614,183 @@ TEST_CASE("Device frontend validates viewports, scissors, blend constants, push 
     CHECK(raw->backendInvocations == 0);
 }
 
+TEST_CASE("Device frontend restricts buffer fills and storage-texture clears to compute-capable queues outside "
+          "rendering and validates ranges and clear values",
+          "[size:small][rhi][core][fill][clear]")
+{
+    using rachis::StorageTextureClearType;
+    using rachis::StorageTextureClearValue;
+    auto backend = std::make_unique<TrackingBackendDevice>();
+    auto* raw = backend.get();
+    auto device = rachis::detail::DeviceAccess::make(std::move(backend));
+    const StorageTextureClearValue uintValue{.type = StorageTextureClearType::uint32, .uint32 = {1, 2, 3, 4}};
+
+    auto copyCb = makeCommandBuffer(raw->token, QueueType::copy);
+    CHECK(device.fillBuffer(copyCb, {}, 0, 16, 0).error().code == ErrorCode::invalidState);
+    CHECK(device.clearStorageTexture(copyCb, {}, uintValue).error().code == ErrorCode::invalidState);
+
+    auto cb = makeCommandBuffer(raw->token);
+    auto* nativeCb = rachis::detail::CommandBufferAccess::get(cb);
+    REQUIRE(nativeCb != nullptr);
+    nativeCb->graphicsState().renderingOwner = std::make_shared<int>(1);
+    CHECK(device.fillBuffer(cb, {}, 0, 16, 0).error().code == ErrorCode::invalidState);
+    CHECK(device.clearStorageTexture(cb, {}, uintValue).error().code == ErrorCode::invalidState);
+    nativeCb->graphicsState().renderingOwner.reset();
+
+    CHECK(device.fillBuffer(cb, {}, 2, 16, 0).error().code == ErrorCode::invalidArgument);
+    CHECK(device.fillBuffer(cb, {}, 0, 0, 0).error().code == ErrorCode::invalidArgument);
+    CHECK(device.fillBuffer(cb, {}, 0, 6, 0).error().code == ErrorCode::invalidArgument);
+    CHECK(device.fillBuffer(cb, {}, std::numeric_limits<std::uint64_t>::max() - 3U, 8, 0).error().code ==
+          ErrorCode::invalidArgument);
+
+    auto unknownType = uintValue;
+    unknownType.type = static_cast<StorageTextureClearType>(3);
+    CHECK(device.clearStorageTexture(cb, {}, unknownType).error().code == ErrorCode::invalidArgument);
+    CHECK(raw->backendInvocations == 0);
+
+    auto ignoredNaN = uintValue;
+    ignoredNaN.float32[0] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(device.clearStorageTexture(cb, {}, ignoredNaN).has_value());
+    const auto notFiniteGreen = StorageTextureClearValue{
+        .type = StorageTextureClearType::float32,
+        .float32 = {0.0F, std::numeric_limits<float>::infinity(), 0.0F, 0.0F},
+    };
+    CHECK(device.clearStorageTexture(cb, {}, notFiniteGreen).has_value());
+    CHECK(device.fillBuffer(cb, {}, 4, rachis::wholeResource, 0xFFFFFFFFU).has_value());
+    CHECK(device.fillBuffer(cb, {}, std::numeric_limits<std::uint64_t>::max() - 7U, 4, 0).has_value());
+    auto computeCb = makeCommandBuffer(raw->token, QueueType::compute);
+    CHECK(device.fillBuffer(computeCb, {}, 0, 4, 0).has_value());
+    CHECK(device.clearStorageTexture(computeCb, {}, uintValue).has_value());
+    CHECK(raw->backendInvocations == 6);
+
+    raw->state = DeviceOperationalState::lost;
+    CHECK(device.fillBuffer(copyCb, {}, 0, 16, 0).error().code == ErrorCode::deviceLost);
+    CHECK(device.clearStorageTexture(cb, {}, unknownType).error().code == ErrorCode::deviceLost);
+    CHECK(raw->backendInvocations == 6);
+}
+
+TEST_CASE("Shared fill and clear rules resolve buffer ranges, usages, formats, and integer clear ranges",
+          "[size:small][rhi][core][fill][clear]")
+{
+    using rachis::BufferUsage;
+    using rachis::StorageTextureClearType;
+    using rachis::StorageTextureClearValue;
+    using rachis::TextureUsage;
+    using rachis::TextureViewUsage;
+    const BufferDesc fillable{.size = 64, .usage = BufferUsage::storage | BufferUsage::copyDestination};
+    CHECK(rachis::detail::resolveBufferFillRange(fillable, 0, rachis::wholeResource).value() == 64U);
+    CHECK(rachis::detail::resolveBufferFillRange(fillable, 60, rachis::wholeResource).value() == 4U);
+    CHECK(rachis::detail::resolveBufferFillRange(fillable, 8, 16).value() == 16U);
+    CHECK(rachis::detail::resolveBufferFillRange(fillable, 64, rachis::wholeResource).error().code ==
+          ErrorCode::invalidArgument);
+    CHECK(rachis::detail::resolveBufferFillRange(fillable, 60, 8).error().code == ErrorCode::invalidArgument);
+    CHECK(rachis::detail::resolveBufferFillRange(
+              BufferDesc{.size = 66, .usage = fillable.usage}, 0, rachis::wholeResource)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    CHECK(rachis::detail::resolveBufferFillRange(BufferDesc{.size = 64, .usage = BufferUsage::storage}, 0, 64)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    CHECK(rachis::detail::resolveBufferFillRange(BufferDesc{.size = 64, .usage = BufferUsage::copyDestination}, 0, 64)
+              .error()
+              .code == ErrorCode::invalidArgument);
+
+    const TextureDesc storage{
+        .format = Format::rgba8Uint,
+        .usage = TextureUsage::storage | TextureUsage::copyDestination,
+    };
+    const StorageTextureClearValue uintValue{.type = StorageTextureClearType::uint32, .uint32 = {255, 0, 7, 1}};
+    const auto accepted =
+        rachis::detail::validateStorageTextureClear(storage, TextureViewUsage::storage, Format::unknown, uintValue);
+    REQUIRE(accepted.has_value());
+    CHECK(accepted->type == StorageTextureClearType::uint32);
+    CHECK(accepted->channelCount == 4U);
+    CHECK(accepted->channelBits == 8U);
+    CHECK(rachis::detail::validateStorageTextureClear(storage, TextureViewUsage::sampled, Format::unknown, uintValue)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    auto withoutCopyDestination = storage;
+    withoutCopyDestination.usage = TextureUsage::storage;
+    CHECK(rachis::detail::validateStorageTextureClear(
+              withoutCopyDestination, TextureViewUsage::storage, Format::unknown, uintValue)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    auto multisampled = storage;
+    multisampled.sampleCount = 4;
+    CHECK(
+        rachis::detail::validateStorageTextureClear(multisampled, TextureViewUsage::storage, Format::unknown, uintValue)
+            .error()
+            .code == ErrorCode::invalidArgument);
+    auto tooWide = uintValue;
+    tooWide.uint32[1] = 256;
+    CHECK(rachis::detail::validateStorageTextureClear(storage, TextureViewUsage::storage, Format::unknown, tooWide)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    const StorageTextureClearValue floatValue{.type = StorageTextureClearType::float32, .float32 = {1.0F}};
+    CHECK(rachis::detail::validateStorageTextureClear(storage, TextureViewUsage::storage, Format::unknown, floatValue)
+              .error()
+              .code == ErrorCode::invalidArgument);
+
+    auto srgb = storage;
+    srgb.format = Format::rgba8UnormSrgb;
+    CHECK(rachis::detail::validateStorageTextureClear(srgb, TextureViewUsage::storage, Format::rgba8Unorm, floatValue)
+              .error()
+              .code == ErrorCode::unsupported);
+    for (const auto format : {Format::d32Float, Format::bc7RgbaUnorm, Format::r64Uint})
+    {
+        auto unsupported = storage;
+        unsupported.format = format;
+        CHECK(rachis::detail::validateStorageTextureClear(
+                  unsupported, TextureViewUsage::storage, Format::unknown, uintValue)
+                  .error()
+                  .code == ErrorCode::unsupported);
+    }
+
+    auto signedTexture = storage;
+    signedTexture.format = Format::rg16Sint;
+    StorageTextureClearValue sintValue{.type = StorageTextureClearType::sint32, .sint32 = {-32768, 32767, 99999, 0}};
+    CHECK(rachis::detail::validateStorageTextureClear(
+              signedTexture, TextureViewUsage::storage, Format::unknown, sintValue)
+              .has_value());
+    sintValue.sint32[0] = -32769;
+    CHECK(rachis::detail::validateStorageTextureClear(
+              signedTexture, TextureViewUsage::storage, Format::unknown, sintValue)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    signedTexture.format = Format::r32Sint;
+    CHECK(rachis::detail::validateStorageTextureClear(
+              signedTexture, TextureViewUsage::storage, Format::unknown, sintValue)
+              .has_value());
+
+    auto floatTexture = storage;
+    floatTexture.format = Format::r32Float;
+    constexpr float nan = std::numeric_limits<float>::quiet_NaN();
+    constexpr float infinity = std::numeric_limits<float>::infinity();
+    const StorageTextureClearValue absentNaN{.type = StorageTextureClearType::float32,
+                                             .float32 = {1.0F, nan, infinity, nan}};
+    CHECK(
+        rachis::detail::validateStorageTextureClear(floatTexture, TextureViewUsage::storage, Format::unknown, absentNaN)
+            .has_value());
+    const StorageTextureClearValue presentNaN{.type = StorageTextureClearType::float32, .float32 = {nan}};
+    CHECK(rachis::detail::validateStorageTextureClear(
+              floatTexture, TextureViewUsage::storage, Format::unknown, presentNaN)
+              .error()
+              .code == ErrorCode::invalidArgument);
+    floatTexture.format = Format::rg16Float;
+    CHECK(
+        rachis::detail::validateStorageTextureClear(floatTexture, TextureViewUsage::storage, Format::unknown, absentNaN)
+            .error()
+            .code == ErrorCode::invalidArgument);
+    auto normalizedTexture = storage;
+    normalizedTexture.format = Format::rgba8Unorm;
+    const StorageTextureClearValue alphaInfinity{.type = StorageTextureClearType::float32,
+                                                 .float32 = {0.0F, 0.0F, 0.0F, -infinity}};
+    CHECK(rachis::detail::validateStorageTextureClear(
+              normalizedTexture, TextureViewUsage::storage, Format::unknown, alphaInfinity)
+              .error()
+              .code == ErrorCode::invalidArgument);
+}
+
 TEST_CASE("Device frontend validates binding layouts and pools while preserving capability-gated unsupported types",
           "[size:small][rhi][core]")
 {
@@ -1481,6 +1907,81 @@ TEST_CASE("Device frontend validates binding layouts and pools while preserving 
 #endif
 }
 
+TEST_CASE("Device frontend admits update-after-bind entries only for array types without dynamic buffers",
+          "[size:small][rhi][core]")
+{
+    auto backend = std::make_unique<TrackingBackendDevice>();
+    auto* raw = backend.get();
+    raw->caps.updateAfterBindBindingArrays = true;
+    auto device = rachis::detail::DeviceAccess::make(std::move(backend));
+
+    const auto updateAfterBindEntry = [](std::uint32_t binding, BindingType type) {
+        return BindingLayoutEntry{
+            .binding = binding,
+            .type = type,
+            .count = 16,
+            .flags = BindingFlag::partiallyBound | BindingFlag::updateAfterBind,
+        };
+    };
+
+    for (const auto type : {BindingType::uniformBuffer,
+                            BindingType::sampler,
+                            BindingType::dynamicUniformBuffer,
+                            BindingType::dynamicReadOnlyStorageBuffer,
+                            BindingType::dynamicStorageBuffer,
+                            BindingType::accelerationStructure,
+                            BindingType::minMipFeedback,
+                            BindingType::mipRegionUsedFeedback})
+    {
+        CAPTURE(static_cast<int>(type));
+        const std::array entries{updateAfterBindEntry(0, type)};
+        const auto layout = device.createBindingLayout(BindingLayoutDesc{.entries = entries});
+        REQUIRE_FALSE(layout.has_value());
+        CHECK(layout.error().code == ErrorCode::invalidArgument);
+    }
+
+    const std::array withDynamicBuffer{
+        BindingLayoutEntry{.binding = 0, .type = BindingType::dynamicUniformBuffer},
+        updateAfterBindEntry(1, BindingType::sampledTexture),
+    };
+    const auto mixed = device.createBindingLayout(BindingLayoutDesc{.entries = withDynamicBuffer});
+    REQUIRE_FALSE(mixed.has_value());
+    CHECK(mixed.error().code == ErrorCode::invalidArgument);
+    CHECK(raw->backendInvocations == 0);
+
+    for (const auto type : {BindingType::sampledTexture,
+                            BindingType::storageTexture,
+                            BindingType::readOnlyStorageBuffer,
+                            BindingType::storageBuffer})
+    {
+        CAPTURE(static_cast<int>(type));
+        const std::array entries{
+            BindingLayoutEntry{.binding = 0, .type = BindingType::uniformBuffer},
+            updateAfterBindEntry(1, type),
+        };
+        CHECK(device.createBindingLayout(BindingLayoutDesc{.entries = entries}).has_value());
+    }
+    const std::array variable{BindingLayoutEntry{
+        .binding = 0,
+        .type = BindingType::sampledTexture,
+        .count = rachis::unboundedBindingCount,
+        .flags = BindingFlag::variableDescriptorCount | BindingFlag::updateAfterBind,
+    }};
+    CHECK(device.createBindingLayout(BindingLayoutDesc{.entries = variable}).has_value());
+    CHECK(raw->backendInvocations == 5);
+
+    raw->caps.updateAfterBindBindingArrays = false;
+    const std::array supported{updateAfterBindEntry(0, BindingType::sampledTexture)};
+    const auto unsupported = device.createBindingLayout(BindingLayoutDesc{.entries = supported});
+    REQUIRE_FALSE(unsupported.has_value());
+    CHECK(unsupported.error().code == ErrorCode::unsupported);
+    const std::array invalidType{updateAfterBindEntry(0, BindingType::sampler)};
+    const auto invalidBeforeUnsupported = device.createBindingLayout(BindingLayoutDesc{.entries = invalidType});
+    REQUIRE_FALSE(invalidBeforeUnsupported.has_value());
+    CHECK(invalidBeforeUnsupported.error().code == ErrorCode::invalidArgument);
+    CHECK(raw->backendInvocations == 5);
+}
+
 TEST_CASE("Device frontend rejects vertex layouts that break format alignment before backend calls",
           "[size:small][rhi][core]")
 {
@@ -1548,4 +2049,120 @@ TEST_CASE("Device frontend rejects vertex layouts that break format alignment be
     REQUIRE_FALSE(lost.has_value());
     CHECK(lost.error().code == ErrorCode::deviceLost);
     CHECK(raw->backendInvocations == 2 * acceptedLayouts.size());
+}
+
+TEST_CASE("Device frontend gates the draw index on shaderDrawIndex and on stages that can read it",
+          "[size:small][rhi][core][draw-index]")
+{
+    auto backend = std::make_unique<TrackingBackendDevice>();
+    auto* raw = backend.get();
+    auto device = rachis::detail::DeviceAccess::make(std::move(backend));
+    auto cb = makeCommandBuffer(raw->token);
+
+    const auto moduleReadingDrawIndex = [](ShaderStage stage) {
+        return ShaderModuleDesc{
+            .stage = stage,
+            .shaderInterface = rachis::ShaderInterfaceDesc{.drawIndex = true},
+        };
+    };
+    const auto checkCode = [](const auto& result, ErrorCode code) {
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().code == code);
+    };
+
+    checkCode(device.createShaderModule(moduleReadingDrawIndex(ShaderStage::vertex)), ErrorCode::unsupported);
+    checkCode(device.createShaderModule(moduleReadingDrawIndex(ShaderStage::mesh)), ErrorCode::unsupported);
+    checkCode(device.createPipelineLayout(PipelineLayoutDesc{.drawIndex = true}), ErrorCode::unsupported);
+    checkCode(device.drawIndirect(cb, IndirectDrawDesc{.drawIndexPrefix = true}), ErrorCode::unsupported);
+    checkCode(device.drawIndexedIndirect(cb, IndirectDrawDesc{.drawIndexPrefix = true}), ErrorCode::unsupported);
+    checkCode(device.dispatchMeshIndirect(cb, rachis::IndirectMeshDispatchDesc{.drawIndexPrefix = true}),
+              ErrorCode::unsupported);
+    for (const auto stage : {ShaderStage::pixel,
+                             ShaderStage::compute,
+                             ShaderStage::geometry,
+                             ShaderStage::hull,
+                             ShaderStage::domain,
+                             ShaderStage::rayGeneration})
+    {
+        checkCode(device.createShaderModule(moduleReadingDrawIndex(stage)), ErrorCode::invalidArgument);
+    }
+    CHECK(raw->backendInvocations == 0);
+
+    raw->caps.shaderDrawIndex = true;
+    for (const auto stage : {ShaderStage::vertex, ShaderStage::task, ShaderStage::mesh})
+    {
+        CHECK(device.createShaderModule(moduleReadingDrawIndex(stage)).has_value());
+    }
+    checkCode(device.createShaderModule(moduleReadingDrawIndex(ShaderStage::pixel)), ErrorCode::invalidArgument);
+    CHECK(device.createPipelineLayout(PipelineLayoutDesc{.drawIndex = true}).has_value());
+    CHECK(device.drawIndirect(cb, IndirectDrawDesc{.drawIndexPrefix = true}).has_value());
+    CHECK(device.drawIndexedIndirect(cb, IndirectDrawDesc{.drawIndexPrefix = true}).has_value());
+    CHECK(raw->backendInvocations == 6);
+
+    raw->state = DeviceOperationalState::lost;
+    raw->caps.shaderDrawIndex = false;
+    checkCode(device.createPipelineLayout(PipelineLayoutDesc{.drawIndex = true}), ErrorCode::deviceLost);
+    checkCode(device.createShaderModule(moduleReadingDrawIndex(ShaderStage::pixel)), ErrorCode::deviceLost);
+    CHECK(raw->backendInvocations == 6);
+}
+
+TEST_CASE("Device frontend checks a required subgroup size against the device and the workgroup before backend calls",
+          "[size:small][rhi][core]")
+{
+    auto backend = std::make_unique<TrackingBackendDevice>();
+    auto* raw = backend.get();
+    raw->caps.subgroupOperations = true;
+    raw->caps.subgroup = {.minSize = 16, .maxSize = 64, .requiredSizeStages = ShaderStage::compute};
+    raw->moduleWorkgroupSize = rachis::ShaderWorkgroupSize{64, 2, 1};
+    auto device = rachis::detail::DeviceAccess::make(std::move(backend));
+
+    const auto checkRejected = [&](std::uint32_t size, ErrorCode code, std::string_view message) {
+        CAPTURE(size);
+        const ComputePipelineDesc desc{.requiredSubgroupSize = size};
+        const auto pipeline = device.createComputePipeline(desc);
+        REQUIRE_FALSE(pipeline.has_value());
+        CHECK(pipeline.error().code == code);
+        CHECK(pipeline.error().message == message);
+        const auto compilation = device.beginComputePipelineCompilation(desc);
+        REQUIRE_FALSE(compilation.has_value());
+        CHECK(compilation.error().code == code);
+    };
+    constexpr std::string_view outsideRange =
+        "The required subgroup size is outside this device's subgroup size range.";
+    checkRejected(
+        24, ErrorCode::invalidArgument, "ComputePipelineDesc::requiredSubgroupSize must be zero or a power of two.");
+    checkRejected(8, ErrorCode::unsupported, outsideRange);
+    checkRejected(128, ErrorCode::unsupported, outsideRange);
+    raw->moduleWorkgroupSize = rachis::ShaderWorkgroupSize{48, 2, 1};
+    checkRejected(32,
+                  ErrorCode::invalidArgument,
+                  "A compute pipeline that requires a subgroup size needs a workgroup width that is a multiple of "
+                  "that size.");
+    CHECK(raw->backendInvocations == 0);
+
+    for (const std::uint32_t size : {0U, 16U})
+    {
+        CAPTURE(size);
+        const ComputePipelineDesc desc{.requiredSubgroupSize = size};
+        CHECK(device.createComputePipeline(desc).has_value());
+        CHECK(device.beginComputePipelineCompilation(desc).has_value());
+    }
+    CHECK(raw->backendInvocations == 4);
+
+    raw->caps.subgroup.requiredSizeStages = ShaderStage::none;
+    checkRejected(16, ErrorCode::unsupported, "This device cannot require a subgroup size for compute pipelines.");
+    CHECK(raw->backendInvocations == 4);
+    raw->caps.subgroup.requiredSizeStages = ShaderStage::compute;
+    raw->caps.subgroupOperations = false;
+    const ComputePipelineDesc withoutSubgroupOperations{.requiredSubgroupSize = 16};
+    CHECK(device.createComputePipeline(withoutSubgroupOperations).has_value());
+    CHECK(device.beginComputePipelineCompilation(withoutSubgroupOperations).has_value());
+    CHECK(raw->backendInvocations == 6);
+
+    raw->caps.subgroup.requiredSizeStages = ShaderStage::none;
+    raw->state = DeviceOperationalState::lost;
+    const auto lost = device.createComputePipeline(ComputePipelineDesc{.requiredSubgroupSize = 16});
+    REQUIRE_FALSE(lost.has_value());
+    CHECK(lost.error().code == ErrorCode::deviceLost);
+    CHECK(raw->backendInvocations == 6);
 }

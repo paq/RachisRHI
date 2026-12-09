@@ -239,7 +239,7 @@ namespace rachis::metal
                                                              const BufferTextureCopyRegion& region)
         {
             MTLBlitOption options = MTLBlitOptionNone;
-            if (desc.format == Format::d24UnormS8Uint)
+            if (metalFormatHasStencil(desc.format))
             {
                 options = region.textureSubresource.aspect == TextureAspect::stencil
                               ? MTLBlitOptionStencilFromDepthStencil
@@ -2468,11 +2468,16 @@ namespace rachis::metal
             .baseLayout = generation.baseLayout,
             .finalLayout = generation.finalLayout,
         };
+        auto staging = metalPrepareLayoutTransitions(native.layoutState(), layoutTransitions);
+        if (!staging)
+        {
+            return std::unexpected(std::move(staging.error()));
+        }
         if (auto encoded = encodeMetalMipmapChain(*this, mutex_, native_, native, chain, *resources); !encoded)
         {
             return encoded;
         }
-        metalStageLayoutTransitions(native.layoutState(), layoutTransitions);
+        metalCommitLayoutTransitions(native.layoutState(), *staging);
         return {};
     }
 

@@ -4,6 +4,7 @@
 #include "Internal/MetalMacosProfile.h"
 #include "Rachis/Command.h"
 #include "Rachis/Presentation.h"
+#include "Rachis/Resource.h"
 
 #include <array>
 #include <atomic>
@@ -18,6 +19,7 @@
 #include <span>
 #include <string_view>
 #include <utility>
+#include <vector>
 
 namespace rachis::metal
 {
@@ -33,6 +35,10 @@ namespace rachis::metal
     void setFailNextDrawable(bool fail) noexcept;
     void setFailNextResidencySetCreate(bool fail) noexcept;
     void setFailNextPipelineCacheSerialize(bool fail) noexcept;
+    void setFailNextDrawIndexTableGrowth(bool fail) noexcept;
+    void setFailNextBindingResidencyReserve(bool fail) noexcept;
+    void setFailNextLayoutStaging(bool fail) noexcept;
+    void setFailPushConstantSliceAfter(std::int64_t successes) noexcept;
     void setPipelineCacheTemporaryDirectory(std::string_view directory);
 
     [[nodiscard]] inline std::recursive_mutex& testHookMutex() noexcept
@@ -326,6 +332,7 @@ namespace rachis::metal
         std::uint64_t pushConstantSuballocateCount = 0;
         std::uint64_t renderTimestampVertexStageCount = 0;
         std::uint64_t renderTimestampFragmentStageCount = 0;
+        std::uint64_t indirectClampEncodeCount = 0;
     };
 
     enum class MetalTestErrorDomain : std::uint8_t
@@ -337,6 +344,7 @@ namespace rachis::metal
 
     void resetRecordingTelemetry() noexcept;
     [[nodiscard]] MetalRecordingTelemetry recordingTelemetry() noexcept;
+    [[nodiscard]] std::vector<std::uint32_t> lastIndirectClampRecordWords();
     [[nodiscard]] std::size_t autoreleasedObjectCount(const std::function<void()>& body);
     void resetTeardownQueueDrainCount() noexcept;
     [[nodiscard]] std::uint64_t teardownQueueDrainCount() noexcept;
@@ -348,11 +356,15 @@ namespace rachis::metal
     void holdNextCommitFeedback(std::shared_ptr<MetalCommitFeedbackGate> gate);
     void holdNextCommandPoolReset(std::shared_ptr<MetalCommitFeedbackGate> gate);
     void holdNextDrawableAcquire(std::shared_ptr<MetalCommitFeedbackGate> gate);
+    void holdNextSubmitAfterResidencyFold(std::shared_ptr<MetalCommitFeedbackGate> gate);
+    void holdNextSubmitOnGpu() noexcept;
+    void releaseSubmitHeldOnGpu() noexcept;
     [[nodiscard]] std::weak_ptr<void> boundBufferOwnerObserver(BufferHandle buffer);
     [[nodiscard]] Result<std::size_t> boundAllocationTelemetryCount();
     [[nodiscard]] Status injectMetalDeviceLoss(DeviceFaultStatus status = DeviceFaultStatus::removed);
     [[nodiscard]] Status notifySurfaceHostClose(SurfaceHandle surface);
     [[nodiscard]] void* boundNativeMetalDeviceHandle() noexcept;
+    [[nodiscard]] std::uint32_t boundAppleGpuFamily() noexcept;
     [[nodiscard]] std::uint64_t boundSamplerGpuResourceId(SamplerHandle sampler) noexcept;
 
     struct MetalTextureNativeState final
@@ -363,6 +375,31 @@ namespace rachis::metal
     [[nodiscard]] std::optional<MetalTextureNativeState> boundTextureNativeState(TextureHandle texture) noexcept;
     [[nodiscard]] Status loadCookedMetallib(std::span<const std::byte> bytecode, std::string_view entryPoint = {});
     [[nodiscard]] Result<std::array<std::uint32_t, 8>> readLayoutFixtureSentinels(std::span<const std::byte> bytecode);
+
+    struct MetalBarrierStageMask final
+    {
+        bool vertex = false;
+        bool object = false;
+        bool mesh = false;
+        bool fragment = false;
+        bool dispatch = false;
+
+        friend constexpr bool operator==(const MetalBarrierStageMask&, const MetalBarrierStageMask&) noexcept = default;
+    };
+
+    [[nodiscard]] MetalBarrierStageMask barrierStagesForTesting(PipelineStage stages) noexcept;
+
+    struct MetalBindingSetStorage final
+    {
+        const void* version = nullptr;
+        const void* elements = nullptr;
+        std::weak_ptr<void> argumentBuffer;
+        bool contentsLocked = false;
+        std::size_t replacedCount = 0;
+        std::size_t replacedCapacity = 0;
+    };
+
+    [[nodiscard]] MetalBindingSetStorage boundBindingSetStorage(BindingSetHandle set);
 #endif
 
 } // namespace rachis::metal

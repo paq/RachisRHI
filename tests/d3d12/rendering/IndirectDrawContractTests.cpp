@@ -702,17 +702,20 @@ TEST_CASE(
     REQUIRE(afterWarmup.has_value());
 
     constexpr std::size_t iterations = 32;
+    bool allSucceeded = true;
     rachis::test::ThreadHeapAllocationCounter counter;
     const auto loopAllocations = counter.count([&] {
         for (std::size_t index = 0; index < iterations; ++index)
         {
             const auto active = (index % 2U) == 0U ? *pipelineA : *pipelineB;
-            static_cast<void>(device.bindGraphicsPipeline(*command, active));
-            static_cast<void>(device.bindVertexBuffers(*command, 0, vertexBindings));
-            static_cast<void>(device.bindIndexBuffer(*command, *indexBuffer, rachis::IndexFormat::uint16, 0));
-            static_cast<void>(device.drawIndexed(*command, 3));
+            allSucceeded = allSucceeded && device.bindGraphicsPipeline(*command, active).has_value();
+            allSucceeded = allSucceeded && device.bindVertexBuffers(*command, 0, vertexBindings).has_value();
+            allSucceeded = allSucceeded &&
+                           device.bindIndexBuffer(*command, *indexBuffer, rachis::IndexFormat::uint16, 0).has_value();
+            allSucceeded = allSucceeded && device.drawIndexed(*command, 3).has_value();
         }
     });
+    REQUIRE(allSucceeded);
 
     const auto afterLoop = rachis::d3d12::test::commandDependencySnapshot(*command);
     REQUIRE(afterLoop.has_value());
@@ -723,11 +726,14 @@ TEST_CASE(
     CHECK(rachis::d3d12::test::streamOutputClearCount().load(std::memory_order_relaxed) - soClearsBefore == 0U);
 
     REQUIRE(device.endRendering(*command).has_value());
-    REQUIRE(device.resetCommandBuffer(*command).has_value());
+    auto submittedMeasured = device.submit(std::move(*command));
+    REQUIRE(submittedMeasured.has_value());
+    REQUIRE(device.wait(*submittedMeasured).has_value());
 
-    const auto heapBindsAfterReset = rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed);
+    auto secondCommand = device.acquireCommandBuffer(*pool);
+    REQUIRE(secondCommand.has_value());
     REQUIRE(device
-                .textureBarrier(*command,
+                .textureBarrier(*secondCommand,
                                 {
                                     .texture = *target,
                                     .stagesBefore = rachis::PipelineStage::none,
@@ -738,12 +744,30 @@ TEST_CASE(
                                     .layoutAfter = rachis::TextureLayout::renderTarget,
                                 })
                 .has_value());
-    REQUIRE(device.beginRendering(*command, rachis::RenderingDesc{.colorAttachments = attachments}).has_value());
-    REQUIRE(device.bindGraphicsPipeline(*command, *pipelineA).has_value());
-    CHECK(rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed) - heapBindsAfterReset == 1U);
-    REQUIRE(device.endRendering(*command).has_value());
+    REQUIRE(device.beginRendering(*secondCommand, rachis::RenderingDesc{.colorAttachments = attachments}).has_value());
+    REQUIRE(device.bindGraphicsPipeline(*secondCommand, *pipelineA).has_value());
+    REQUIRE(device.endRendering(*secondCommand).has_value());
+    REQUIRE(device.resetCommandBuffer(*secondCommand).has_value());
 
-    auto submitted = device.submit(std::move(*command));
+    const auto heapBindsAfterReset = rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed);
+    REQUIRE(device
+                .textureBarrier(*secondCommand,
+                                {
+                                    .texture = *target,
+                                    .stagesBefore = rachis::PipelineStage::none,
+                                    .stagesAfter = rachis::PipelineStage::renderTarget,
+                                    .accessBefore = rachis::Access::none,
+                                    .accessAfter = rachis::Access::renderTarget,
+                                    .layoutBefore = rachis::TextureLayout::undefined,
+                                    .layoutAfter = rachis::TextureLayout::renderTarget,
+                                })
+                .has_value());
+    REQUIRE(device.beginRendering(*secondCommand, rachis::RenderingDesc{.colorAttachments = attachments}).has_value());
+    REQUIRE(device.bindGraphicsPipeline(*secondCommand, *pipelineA).has_value());
+    CHECK(rachis::d3d12::test::descriptorHeapBindCount().load(std::memory_order_relaxed) - heapBindsAfterReset == 1U);
+    REQUIRE(device.endRendering(*secondCommand).has_value());
+
+    auto submitted = device.submit(std::move(*secondCommand));
     REQUIRE(submitted.has_value());
     REQUIRE(device.wait(*submitted).has_value());
 

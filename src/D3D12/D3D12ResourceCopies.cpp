@@ -2,6 +2,7 @@
 
 #include "D3D12/D3D12Binding.h"
 #include "D3D12/D3D12Pipeline.h"
+#include "Internal/TextureFormatRules.h"
 #include "Rachis/Rendering.h"
 
 namespace rachis::d3d12
@@ -58,6 +59,11 @@ namespace rachis::d3d12
             return false;
         }
 
+    } // namespace
+
+    namespace resource_detail
+    {
+
         [[nodiscard]] bool sparseBufferRangeIsMapped(const BufferRecord& record,
                                                      std::uint64_t offset,
                                                      std::uint64_t size) noexcept
@@ -78,11 +84,6 @@ namespace rachis::d3d12
                                            static_cast<std::uint32_t>(firstTile),
                                            static_cast<std::uint32_t>(tileLimit - firstTile));
         }
-
-    } // namespace
-
-    namespace resource_detail
-    {
 
         [[nodiscard]] bool sparseTextureRegionIsMapped(const TextureRecord& record,
                                                        std::uint32_t subresource,
@@ -1423,7 +1424,7 @@ namespace rachis::d3d12
                 });
             }
             const bool resolvableDepthStencil = (source.desc.format == Format::d32Float && depthResolve) ||
-                                                source.desc.format == Format::d24UnormS8Uint;
+                                                detail::formatHasStencil(source.desc.format);
             if (depthStencilFormat && !resolvableDepthStencil)
             {
                 return std::unexpected(Error{
@@ -1557,7 +1558,7 @@ namespace rachis::d3d12
                                            prepared.source->resource.Get(),
                                            prepared.sourceSubresource.index,
                                            nullptr,
-                                           DXGI_FORMAT_D24_UNORM_S8_UINT,
+                                           prepared.sourceInfo.view,
                                            nativeMode);
             return {};
         }
@@ -1884,6 +1885,69 @@ namespace rachis::d3d12
             draw.pipelineContinuation.restore(commandList);
         }
 
+        using CopiedSubresources = SmallVector<std::uint32_t, 2>;
+
+        [[nodiscard]] CopiedSubresources copiedSubresources(std::span<const LinearTextureLayout> layouts)
+        {
+            CopiedSubresources subresources;
+            subresources.reserve(layouts.size());
+            for (const auto& layout : layouts)
+            {
+                subresources.push_back(layout.subresource.index);
+            }
+            return subresources;
+        }
+
+        struct CopiedTextureSubresources final
+        {
+            CopiedSubresources sources;
+            CopiedSubresources destinations;
+            CopiedSubresources shared;
+        };
+
+        void removeSubresources(CopiedSubresources& subresources, std::span<const std::uint32_t> removed) noexcept
+        {
+            const auto kept = std::ranges::remove_if(subresources, [&](std::uint32_t subresource) {
+                return std::ranges::binary_search(removed, subresource);
+            });
+            subresources.truncate(static_cast<std::size_t>(kept.begin() - subresources.begin()));
+        }
+
+        void sortUniqueSubresources(CopiedSubresources& subresources) noexcept
+        {
+            std::ranges::sort(subresources);
+            const auto duplicates = std::ranges::unique(subresources);
+            subresources.truncate(static_cast<std::size_t>(duplicates.begin() - subresources.begin()));
+        }
+
+        [[nodiscard]] CopiedTextureSubresources copiedSubresources(const PreparedTextureCopyBatch& batch)
+        {
+            CopiedTextureSubresources copied;
+            copied.sources.reserve(batch.regions.size());
+            copied.destinations.reserve(batch.regions.size());
+            for (const auto& region : batch.regions)
+            {
+                copied.sources.push_back(region.sourceSubresource.index);
+                copied.destinations.push_back(region.destinationSubresource.index);
+            }
+            if (batch.source != batch.destination)
+            {
+                return copied;
+            }
+            sortUniqueSubresources(copied.sources);
+            sortUniqueSubresources(copied.destinations);
+            for (const auto subresource : copied.sources)
+            {
+                if (std::ranges::binary_search(copied.destinations, subresource))
+                {
+                    copied.shared.push_back(subresource);
+                }
+            }
+            removeSubresources(copied.sources, copied.shared.span());
+            removeSubresources(copied.destinations, copied.shared.span());
+            return copied;
+        }
+
     } // namespace
 
     Status ResourceManager::copyBufferRegions(QueueManager& queues,
@@ -2016,6 +2080,23 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(prepared.error()));
         }
+        auto layoutRecording = queues.legacyTextureStates(commandBuffer);
+        if (!layoutRecording)
+        {
+            return std::unexpected(std::move(layoutRecording.error()));
+        }
+        LegacyTextureStateInsertionGuard insertions(*layoutRecording);
+        const auto copied = copiedSubresources((*prepared)->layouts.span());
+        auto layouts = prepareTextureLayoutRequirement(**layoutRecording,
+                                                       *(*prepared)->texture,
+                                                       copied.span(),
+                                                       TextureLayout::copyDestination,
+                                                       TextureLayout::common,
+                                                       "copyBufferToTexture");
+        if (!layouts)
+        {
+            return std::unexpected(std::move(layouts.error()));
+        }
 
         auto commandList = retainCopyBatchForRecording(queues, commandBuffer, *prepared);
         if (!commandList)
@@ -2023,6 +2104,8 @@ namespace rachis::d3d12
             return std::unexpected(std::move(commandList.error()));
         }
         recordBufferToTextureCopies(**commandList, **prepared);
+        commitTextureLayoutRequirement(*layouts);
+        insertions.commit();
         test::noteResourceCommandRecorded();
         return {};
     }
@@ -2074,6 +2157,23 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(prepared.error()));
         }
+        auto layoutRecording = queues.legacyTextureStates(commandBuffer);
+        if (!layoutRecording)
+        {
+            return std::unexpected(std::move(layoutRecording.error()));
+        }
+        LegacyTextureStateInsertionGuard insertions(*layoutRecording);
+        const auto copied = copiedSubresources((*prepared)->layouts.span());
+        auto layouts = prepareTextureLayoutRequirement(**layoutRecording,
+                                                       *(*prepared)->texture,
+                                                       copied.span(),
+                                                       TextureLayout::copySource,
+                                                       TextureLayout::common,
+                                                       "copyTextureToBuffer");
+        if (!layouts)
+        {
+            return std::unexpected(std::move(layouts.error()));
+        }
 
         auto commandList = retainCopyBatchForRecording(queues, commandBuffer, *prepared);
         if (!commandList)
@@ -2081,6 +2181,8 @@ namespace rachis::d3d12
             return std::unexpected(std::move(commandList.error()));
         }
         recordTextureToBufferCopies(**commandList, **prepared);
+        commitTextureLayoutRequirement(*layouts);
+        insertions.commit();
         test::noteResourceCommandRecorded();
         return {};
     }
@@ -2132,6 +2234,43 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(prepared.error()));
         }
+        auto layoutRecording = queues.legacyTextureStates(commandBuffer);
+        if (!layoutRecording)
+        {
+            return std::unexpected(std::move(layoutRecording.error()));
+        }
+        LegacyTextureStateInsertionGuard insertions(*layoutRecording);
+        const auto copied = copiedSubresources(**prepared);
+        auto sourceLayouts = prepareTextureLayoutRequirement(**layoutRecording,
+                                                             *(*prepared)->source,
+                                                             copied.sources.span(),
+                                                             TextureLayout::copySource,
+                                                             TextureLayout::common,
+                                                             "copyTexture");
+        if (!sourceLayouts)
+        {
+            return std::unexpected(std::move(sourceLayouts.error()));
+        }
+        auto destinationLayouts = prepareTextureLayoutRequirement(**layoutRecording,
+                                                                  *(*prepared)->destination,
+                                                                  copied.destinations.span(),
+                                                                  TextureLayout::copyDestination,
+                                                                  TextureLayout::common,
+                                                                  "copyTexture");
+        if (!destinationLayouts)
+        {
+            return std::unexpected(std::move(destinationLayouts.error()));
+        }
+        auto sharedLayouts = prepareTextureLayoutRequirement(**layoutRecording,
+                                                             *(*prepared)->source,
+                                                             copied.shared.span(),
+                                                             TextureLayout::common,
+                                                             TextureLayout::undefined,
+                                                             "copyTexture");
+        if (!sharedLayouts)
+        {
+            return std::unexpected(std::move(sharedLayouts.error()));
+        }
 
         auto commandList = retainCopyBatchForRecording(queues, commandBuffer, *prepared);
         if (!commandList)
@@ -2139,6 +2278,10 @@ namespace rachis::d3d12
             return std::unexpected(std::move(commandList.error()));
         }
         recordTextureCopies(**commandList, **prepared);
+        commitTextureLayoutRequirement(*sourceLayouts);
+        commitTextureLayoutRequirement(*destinationLayouts);
+        commitTextureLayoutRequirement(*sharedLayouts);
+        insertions.commit();
         test::noteResourceCommandRecorded();
         return {};
     }
@@ -2182,7 +2325,7 @@ namespace rachis::d3d12
         {
             return recordColorResolve(queues, commandBuffer, **commandList, *prepared);
         }
-        if (prepared->source->desc.format == Format::d24UnormS8Uint)
+        if (detail::formatHasStencil(prepared->source->desc.format))
         {
             return recordPackedDepthStencilResolve(queues, commandBuffer, *prepared);
         }

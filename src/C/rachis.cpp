@@ -9,6 +9,7 @@
 #include "Common/PresentTimingSink.h"
 #include "Common/TimedMutex.h"
 #include "Internal/DeviceAccess.h"
+#include "Internal/FillAndClearValidation.h"
 #include "Rachis/Device.h"
 
 #include <algorithm>
@@ -66,6 +67,8 @@ namespace
         std::uint64_t dependents = 0;
 
         std::uint64_t byteSize = 0;
+
+        rachis::Format format = rachis::Format::unknown;
     };
 
     struct CommandLease final
@@ -120,10 +123,17 @@ namespace
         void* userData = nullptr;
     };
 
+    struct TimelineWaitHookState final
+    {
+        rachis::cabi::detail::TimelineWaitHook hook = nullptr;
+        void* userData = nullptr;
+    };
+
     std::mutex testHookMutex;
     CommandRecordingHookState commandRecordingHookState;
     SwapchainPresentHookState swapchainPresentHookState;
     NativeCallHookState nativeCallHookState;
+    TimelineWaitHookState timelineWaitHookState;
 
     void invokeCommandRecordingHook(rachis_handle command) noexcept
     {
@@ -135,6 +145,19 @@ namespace
         if (snapshot.hook != nullptr)
         {
             snapshot.hook(command, snapshot.userData);
+        }
+    }
+
+    void invokeTimelineWaitHook(rachis_handle timeline) noexcept
+    {
+        TimelineWaitHookState snapshot;
+        {
+            const std::scoped_lock lock(testHookMutex);
+            snapshot = timelineWaitHookState;
+        }
+        if (snapshot.hook != nullptr)
+        {
+            snapshot.hook(timeline, snapshot.userData);
         }
     }
 
@@ -176,6 +199,89 @@ namespace
     static_assert(bitsOf(RACHIS_ADAPTER_TYPE_INTEGRATED) == bitsOf(rachis::AdapterType::integrated));
     static_assert(bitsOf(RACHIS_ADAPTER_TYPE_DISCRETE) == bitsOf(rachis::AdapterType::discrete));
     static_assert(bitsOf(RACHIS_ADAPTER_TYPE_SOFTWARE) == bitsOf(rachis::AdapterType::software));
+    static_assert(bitsOf(RACHIS_BUFFER_COPY_SOURCE) == bitsOf(rachis::BufferUsage::copySource));
+    static_assert(bitsOf(RACHIS_BUFFER_COPY_DESTINATION) == bitsOf(rachis::BufferUsage::copyDestination));
+    static_assert(bitsOf(RACHIS_BUFFER_VERTEX) == bitsOf(rachis::BufferUsage::vertex));
+    static_assert(bitsOf(RACHIS_BUFFER_INDEX) == bitsOf(rachis::BufferUsage::index));
+    static_assert(bitsOf(RACHIS_BUFFER_CONSTANT) == bitsOf(rachis::BufferUsage::constant));
+    static_assert(bitsOf(RACHIS_BUFFER_STORAGE) == bitsOf(rachis::BufferUsage::storage));
+    static_assert(bitsOf(RACHIS_BUFFER_INDIRECT) == bitsOf(rachis::BufferUsage::indirect));
+    static_assert(bitsOf(RACHIS_BUFFER_PREDICATE) == bitsOf(rachis::BufferUsage::predicate));
+    static_assert(bitsOf(RACHIS_FORMAT_UNKNOWN) == bitsOf(rachis::Format::unknown));
+    static_assert(bitsOf(RACHIS_FORMAT_R8_UNORM) == bitsOf(rachis::Format::r8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RG8_UNORM) == bitsOf(rachis::Format::rg8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA8_UNORM) == bitsOf(rachis::Format::rgba8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA8_UNORM_SRGB) == bitsOf(rachis::Format::rgba8UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_BGRA8_UNORM) == bitsOf(rachis::Format::bgra8Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BGRA8_UNORM_SRGB) == bitsOf(rachis::Format::bgra8UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_R16_FLOAT) == bitsOf(rachis::Format::r16Float));
+    static_assert(bitsOf(RACHIS_FORMAT_RG16_FLOAT) == bitsOf(rachis::Format::rg16Float));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA16_FLOAT) == bitsOf(rachis::Format::rgba16Float));
+    static_assert(bitsOf(RACHIS_FORMAT_R32_FLOAT) == bitsOf(rachis::Format::r32Float));
+    static_assert(bitsOf(RACHIS_FORMAT_RG32_FLOAT) == bitsOf(rachis::Format::rg32Float));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA32_FLOAT) == bitsOf(rachis::Format::rgba32Float));
+    static_assert(bitsOf(RACHIS_FORMAT_D32_FLOAT) == bitsOf(rachis::Format::d32Float));
+    static_assert(bitsOf(RACHIS_FORMAT_D24_UNORM_S8_UINT) == bitsOf(rachis::Format::d24UnormS8Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_BC1_RGBA_UNORM) == bitsOf(rachis::Format::bc1RgbaUnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC1_RGBA_UNORM_SRGB) == bitsOf(rachis::Format::bc1RgbaUnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_BC3_RGBA_UNORM) == bitsOf(rachis::Format::bc3RgbaUnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC3_RGBA_UNORM_SRGB) == bitsOf(rachis::Format::bc3RgbaUnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_BC5_RG_UNORM) == bitsOf(rachis::Format::bc5RgUnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC7_RGBA_UNORM) == bitsOf(rachis::Format::bc7RgbaUnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC7_RGBA_UNORM_SRGB) == bitsOf(rachis::Format::bc7RgbaUnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_R32_UINT) == bitsOf(rachis::Format::r32Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_R8_UINT) == bitsOf(rachis::Format::r8Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_RG8_UINT) == bitsOf(rachis::Format::rg8Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA8_UINT) == bitsOf(rachis::Format::rgba8Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_R8_SINT) == bitsOf(rachis::Format::r8Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RG8_SINT) == bitsOf(rachis::Format::rg8Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA8_SINT) == bitsOf(rachis::Format::rgba8Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_R16_UINT) == bitsOf(rachis::Format::r16Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_RG16_UINT) == bitsOf(rachis::Format::rg16Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA16_UINT) == bitsOf(rachis::Format::rgba16Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_R16_SINT) == bitsOf(rachis::Format::r16Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RG16_SINT) == bitsOf(rachis::Format::rg16Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA16_SINT) == bitsOf(rachis::Format::rgba16Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RG32_UINT) == bitsOf(rachis::Format::rg32Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA32_UINT) == bitsOf(rachis::Format::rgba32Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_R32_SINT) == bitsOf(rachis::Format::r32Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RG32_SINT) == bitsOf(rachis::Format::rg32Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA32_SINT) == bitsOf(rachis::Format::rgba32Sint));
+    static_assert(bitsOf(RACHIS_FORMAT_R64_UINT) == bitsOf(rachis::Format::r64Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_BC2_RGBA_UNORM) == bitsOf(rachis::Format::bc2RgbaUnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC2_RGBA_UNORM_SRGB) == bitsOf(rachis::Format::bc2RgbaUnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_BC4_R_UNORM) == bitsOf(rachis::Format::bc4RUnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC4_R_SNORM) == bitsOf(rachis::Format::bc4RSnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC5_RG_SNORM) == bitsOf(rachis::Format::bc5RgSnorm));
+    static_assert(bitsOf(RACHIS_FORMAT_BC6H_RGB_UFLOAT) == bitsOf(rachis::Format::bc6hRgbUfloat));
+    static_assert(bitsOf(RACHIS_FORMAT_BC6H_RGB_SFLOAT) == bitsOf(rachis::Format::bc6hRgbSfloat));
+    static_assert(bitsOf(RACHIS_FORMAT_D32_FLOAT_S8_UINT) == bitsOf(rachis::Format::d32FloatS8Uint));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_1D) == bitsOf(rachis::FormatFeature::texture1D));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_2D) == bitsOf(rachis::FormatFeature::texture2D));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_3D) == bitsOf(rachis::FormatFeature::texture3D));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_CUBE) == bitsOf(rachis::FormatFeature::cube));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_SAMPLED) == bitsOf(rachis::FormatFeature::sampled));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_FILTERABLE) == bitsOf(rachis::FormatFeature::filterable));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_STORAGE_READ) == bitsOf(rachis::FormatFeature::storageRead));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_STORAGE_WRITE) == bitsOf(rachis::FormatFeature::storageWrite));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_COLOR_ATTACHMENT) == bitsOf(rachis::FormatFeature::colorAttachment));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT) ==
+                  bitsOf(rachis::FormatFeature::depthStencilAttachment));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_BLENDABLE) == bitsOf(rachis::FormatFeature::blendable));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_COPY_SOURCE) == bitsOf(rachis::FormatFeature::copySource));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_COPY_DESTINATION) == bitsOf(rachis::FormatFeature::copyDestination));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_MULTISAMPLE_RESOLVE) ==
+                  bitsOf(rachis::FormatFeature::multisampleResolve));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_VIEW_FORMAT_REINTERPRETATION) ==
+                  bitsOf(rachis::FormatFeature::viewFormatReinterpretation));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_LOGIC_OPERATION) == bitsOf(rachis::FormatFeature::logicOperation));
+    static_assert(bitsOf(RACHIS_SAMPLE_COUNT_1_BIT) == bitsOf(rachis::SampleCountMask::x1));
+    static_assert(bitsOf(RACHIS_SAMPLE_COUNT_2_BIT) == bitsOf(rachis::SampleCountMask::x2));
+    static_assert(bitsOf(RACHIS_SAMPLE_COUNT_4_BIT) == bitsOf(rachis::SampleCountMask::x4));
+    static_assert(bitsOf(RACHIS_SAMPLE_COUNT_8_BIT) == bitsOf(rachis::SampleCountMask::x8));
+    static_assert(bitsOf(RACHIS_RESOLVE_MODE_AVERAGE_BIT) == bitsOf(rachis::ResolveModeMask::average));
+    static_assert(bitsOf(RACHIS_RESOLVE_MODE_MINIMUM_BIT) == bitsOf(rachis::ResolveModeMask::minimum));
+    static_assert(bitsOf(RACHIS_RESOLVE_MODE_MAXIMUM_BIT) == bitsOf(rachis::ResolveModeMask::maximum));
     static_assert(bitsOf(RACHIS_STAGE_ALL) == bitsOf(rachis::PipelineStage::all));
     static_assert(bitsOf(RACHIS_STAGE_DRAW) == bitsOf(rachis::PipelineStage::draw));
     static_assert(bitsOf(RACHIS_STAGE_VERTEX_INPUT) == bitsOf(rachis::PipelineStage::vertexInput));
@@ -187,6 +293,9 @@ namespace
     static_assert(bitsOf(RACHIS_STAGE_RENDER_TARGET) == bitsOf(rachis::PipelineStage::renderTarget));
     static_assert(bitsOf(RACHIS_STAGE_DEPTH_STENCIL) == bitsOf(rachis::PipelineStage::depthStencil));
     static_assert(bitsOf(RACHIS_STAGE_INDIRECT) == bitsOf(rachis::PipelineStage::indirect));
+    static_assert(bitsOf(RACHIS_STAGE_TASK_SHADER) == bitsOf(rachis::PipelineStage::taskShader));
+    static_assert(bitsOf(RACHIS_STAGE_MESH_SHADER) == bitsOf(rachis::PipelineStage::meshShader));
+    static_assert(bitsOf(RACHIS_STAGE_CONDITIONAL_EXECUTION) == bitsOf(rachis::PipelineStage::conditionalExecution));
     static_assert(bitsOf(RACHIS_ACCESS_COMMON) == bitsOf(rachis::Access::common));
     static_assert(bitsOf(RACHIS_ACCESS_VERTEX_BUFFER) == bitsOf(rachis::Access::vertexBuffer));
     static_assert(bitsOf(RACHIS_ACCESS_CONSTANT_BUFFER) == bitsOf(rachis::Access::constantBuffer));
@@ -201,6 +310,7 @@ namespace
     static_assert(bitsOf(RACHIS_ACCESS_DEPTH_STENCIL_WRITE) == bitsOf(rachis::Access::depthStencilWrite));
     static_assert(bitsOf(RACHIS_ACCESS_RESOLVE_SOURCE) == bitsOf(rachis::Access::resolveSource));
     static_assert(bitsOf(RACHIS_ACCESS_RESOLVE_DESTINATION) == bitsOf(rachis::Access::resolveDestination));
+    static_assert(bitsOf(RACHIS_ACCESS_PREDICATE) == bitsOf(rachis::Access::predicate));
     static_assert(bitsOf(RACHIS_LAYOUT_UNDEFINED) == bitsOf(rachis::TextureLayout::undefined));
     static_assert(bitsOf(RACHIS_LAYOUT_COMMON) == bitsOf(rachis::TextureLayout::common));
     static_assert(bitsOf(RACHIS_LAYOUT_PRESENT) == bitsOf(rachis::TextureLayout::present));
@@ -223,14 +333,41 @@ namespace
     static_assert(bitsOf(RACHIS_BINDING_SAMPLED_TEXTURE) == bitsOf(rachis::BindingType::sampledTexture));
     static_assert(bitsOf(RACHIS_BINDING_STORAGE_TEXTURE) == bitsOf(rachis::BindingType::storageTexture));
     static_assert(bitsOf(RACHIS_BINDING_SAMPLER) == bitsOf(rachis::BindingType::sampler));
+    static_assert(bitsOf(RACHIS_BINDING_FLAG_PARTIALLY_BOUND) == bitsOf(rachis::BindingFlag::partiallyBound));
+    static_assert(bitsOf(RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT) ==
+                  bitsOf(rachis::BindingFlag::variableDescriptorCount));
+    static_assert(bitsOf(RACHIS_BINDING_FLAG_UPDATE_AFTER_BIND) == bitsOf(rachis::BindingFlag::updateAfterBind));
+    static_assert(RACHIS_UNBOUNDED_BINDING_COUNT == rachis::unboundedBindingCount);
     static_assert(bitsOf(RACHIS_SHADER_VERTEX) == bitsOf(rachis::ShaderStage::vertex));
     static_assert(bitsOf(RACHIS_SHADER_PIXEL) == bitsOf(rachis::ShaderStage::pixel));
     static_assert(bitsOf(RACHIS_SHADER_COMPUTE) == bitsOf(rachis::ShaderStage::compute));
+    static_assert(bitsOf(RACHIS_SHADER_TASK) == bitsOf(rachis::ShaderStage::task));
+    static_assert(bitsOf(RACHIS_SHADER_MESH) == bitsOf(rachis::ShaderStage::mesh));
     static_assert(bitsOf(RACHIS_SHADER_ALL) ==
-                  bitsOf(rachis::ShaderStage::vertex | rachis::ShaderStage::pixel | rachis::ShaderStage::compute));
+                  bitsOf(rachis::ShaderStage::vertex | rachis::ShaderStage::pixel | rachis::ShaderStage::compute |
+                         rachis::ShaderStage::task | rachis::ShaderStage::mesh));
+    static_assert(bitsOf(RACHIS_STORAGE_TEXTURE_CLEAR_FLOAT32) == bitsOf(rachis::StorageTextureClearType::float32));
+    static_assert(bitsOf(RACHIS_STORAGE_TEXTURE_CLEAR_UINT32) == bitsOf(rachis::StorageTextureClearType::uint32));
+    static_assert(bitsOf(RACHIS_STORAGE_TEXTURE_CLEAR_SINT32) == bitsOf(rachis::StorageTextureClearType::sint32));
+    static_assert(sizeof(rachis_dispatch_indirect_arguments) == sizeof(rachis::DispatchIndirectArguments));
+    static_assert(sizeof(rachis_draw_indirect_arguments) == sizeof(rachis::DrawIndirectArguments));
+    static_assert(sizeof(rachis_draw_indexed_indirect_arguments) == sizeof(rachis::DrawIndexedIndirectArguments));
     static_assert(bitsOf(RACHIS_BLEND_ONE_MINUS_SOURCE1_ALPHA) == bitsOf(rachis::BlendFactor::oneMinusSource1Alpha));
     static_assert(bitsOf(RACHIS_COMPARE_LESS) == bitsOf(rachis::CompareOperation::less));
     static_assert(bitsOf(RACHIS_COMPARE_ALWAYS) == bitsOf(rachis::CompareOperation::always));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_KEEP) == bitsOf(rachis::StencilOperation::keep));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_ZERO) == bitsOf(rachis::StencilOperation::zero));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_REPLACE) == bitsOf(rachis::StencilOperation::replace));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_INCREMENT_CLAMP) == bitsOf(rachis::StencilOperation::incrementClamp));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_DECREMENT_CLAMP) == bitsOf(rachis::StencilOperation::decrementClamp));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_INVERT) == bitsOf(rachis::StencilOperation::invert));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_INCREMENT_WRAP) == bitsOf(rachis::StencilOperation::incrementWrap));
+    static_assert(bitsOf(RACHIS_STENCIL_OP_DECREMENT_WRAP) == bitsOf(rachis::StencilOperation::decrementWrap));
+    static_assert(bitsOf(RACHIS_STENCIL_FACE_FRONT) == bitsOf(rachis::StencilFace::front));
+    static_assert(bitsOf(RACHIS_STENCIL_FACE_BACK) == bitsOf(rachis::StencilFace::back));
+    static_assert(bitsOf(RACHIS_STENCIL_FACE_FRONT_AND_BACK) == bitsOf(rachis::StencilFace::frontAndBack));
+    static_assert(bitsOf(RACHIS_PREDICATE_EQUAL_ZERO) == bitsOf(rachis::PredicateOperation::equalZero));
+    static_assert(bitsOf(RACHIS_PREDICATE_NOT_EQUAL_ZERO) == bitsOf(rachis::PredicateOperation::notEqualZero));
     static_assert(bitsOf(RACHIS_BLEND_OP_MAXIMUM) == bitsOf(rachis::BlendOperation::maximum));
     static_assert(bitsOf(RACHIS_CULL_BACK) == bitsOf(rachis::CullMode::back));
     static_assert(bitsOf(RACHIS_TOPOLOGY_TRIANGLE_STRIP) == bitsOf(rachis::PrimitiveTopology::triangleStrip));
@@ -301,16 +438,20 @@ namespace
     constexpr std::uint32_t knownStages =
         RACHIS_STAGE_ALL | RACHIS_STAGE_DRAW | RACHIS_STAGE_VERTEX_INPUT | RACHIS_STAGE_VERTEX_SHADER |
         RACHIS_STAGE_PIXEL_SHADER | RACHIS_STAGE_COMPUTE_SHADER | RACHIS_STAGE_COPY | RACHIS_STAGE_RESOLVE |
-        RACHIS_STAGE_RENDER_TARGET | RACHIS_STAGE_DEPTH_STENCIL | RACHIS_STAGE_INDIRECT;
+        RACHIS_STAGE_RENDER_TARGET | RACHIS_STAGE_DEPTH_STENCIL | RACHIS_STAGE_INDIRECT | RACHIS_STAGE_TASK_SHADER |
+        RACHIS_STAGE_MESH_SHADER | RACHIS_STAGE_CONDITIONAL_EXECUTION;
     constexpr std::uint32_t knownAccess =
         RACHIS_ACCESS_COMMON | RACHIS_ACCESS_VERTEX_BUFFER | RACHIS_ACCESS_CONSTANT_BUFFER |
         RACHIS_ACCESS_INDEX_BUFFER | RACHIS_ACCESS_SHADER_RESOURCE | RACHIS_ACCESS_UNORDERED_ACCESS |
         RACHIS_ACCESS_COPY_SOURCE | RACHIS_ACCESS_COPY_DESTINATION | RACHIS_ACCESS_INDIRECT_ARGUMENT |
         RACHIS_ACCESS_RENDER_TARGET | RACHIS_ACCESS_DEPTH_STENCIL_READ | RACHIS_ACCESS_DEPTH_STENCIL_WRITE |
-        RACHIS_ACCESS_RESOLVE_SOURCE | RACHIS_ACCESS_RESOLVE_DESTINATION;
+        RACHIS_ACCESS_RESOLVE_SOURCE | RACHIS_ACCESS_RESOLVE_DESTINATION | RACHIS_ACCESS_PREDICATE;
     constexpr std::uint32_t knownTextureUsage = RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION |
                                                 RACHIS_TEXTURE_SAMPLED | RACHIS_TEXTURE_STORAGE |
                                                 RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_DEPTH_STENCIL;
+    constexpr std::uint32_t knownBindingFlags = RACHIS_BINDING_FLAG_PARTIALLY_BOUND |
+                                                RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT |
+                                                RACHIS_BINDING_FLAG_UPDATE_AFTER_BIND;
 
     [[nodiscard]] rachis::detail::MonotonicIdentitySource& activeTokenSource() noexcept
     {
@@ -396,44 +537,14 @@ namespace
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
     {
-        switch (format)
+        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_D32_FLOAT_S8_UINT)
         {
-        case RACHIS_FORMAT_R8_UNORM:
-            return rachis::Format::r8Unorm;
-        case RACHIS_FORMAT_RG8_UNORM:
-            return rachis::Format::rg8Unorm;
-        case RACHIS_FORMAT_RGBA8_UNORM:
-            return rachis::Format::rgba8Unorm;
-        case RACHIS_FORMAT_RGBA8_UNORM_SRGB:
-            return rachis::Format::rgba8UnormSrgb;
-        case RACHIS_FORMAT_BGRA8_UNORM:
-            return rachis::Format::bgra8Unorm;
-        case RACHIS_FORMAT_BGRA8_UNORM_SRGB:
-            return rachis::Format::bgra8UnormSrgb;
-        case RACHIS_FORMAT_R16_FLOAT:
-            return rachis::Format::r16Float;
-        case RACHIS_FORMAT_RG16_FLOAT:
-            return rachis::Format::rg16Float;
-        case RACHIS_FORMAT_RGBA16_FLOAT:
-            return rachis::Format::rgba16Float;
-        case RACHIS_FORMAT_R32_FLOAT:
-            return rachis::Format::r32Float;
-        case RACHIS_FORMAT_RG32_FLOAT:
-            return rachis::Format::rg32Float;
-        case RACHIS_FORMAT_RGBA32_FLOAT:
-            return rachis::Format::rgba32Float;
-        case RACHIS_FORMAT_D32_FLOAT:
-            return rachis::Format::d32Float;
-        case RACHIS_FORMAT_D24_UNORM_S8_UINT:
-            return rachis::Format::d24UnormS8Uint;
-        case RACHIS_FORMAT_R32_UINT:
-            return rachis::Format::r32Uint;
-        default:
             return std::nullopt;
         }
+        return static_cast<rachis::Format>(format);
     }
 
-    inline constexpr std::uint32_t maxCViewFormats = 15;
+    inline constexpr std::uint32_t maxCViewFormats = 16;
 
     [[nodiscard]] std::optional<std::vector<rachis::Format>> nativeViewFormats(const std::uint32_t* formats,
                                                                                std::uint32_t count,
@@ -459,41 +570,8 @@ namespace
 
     [[nodiscard]] std::uint32_t formatOf(rachis::Format format) noexcept
     {
-        switch (format)
-        {
-        case rachis::Format::r8Unorm:
-            return RACHIS_FORMAT_R8_UNORM;
-        case rachis::Format::rg8Unorm:
-            return RACHIS_FORMAT_RG8_UNORM;
-        case rachis::Format::rgba8Unorm:
-            return RACHIS_FORMAT_RGBA8_UNORM;
-        case rachis::Format::rgba8UnormSrgb:
-            return RACHIS_FORMAT_RGBA8_UNORM_SRGB;
-        case rachis::Format::bgra8Unorm:
-            return RACHIS_FORMAT_BGRA8_UNORM;
-        case rachis::Format::bgra8UnormSrgb:
-            return RACHIS_FORMAT_BGRA8_UNORM_SRGB;
-        case rachis::Format::r16Float:
-            return RACHIS_FORMAT_R16_FLOAT;
-        case rachis::Format::rg16Float:
-            return RACHIS_FORMAT_RG16_FLOAT;
-        case rachis::Format::rgba16Float:
-            return RACHIS_FORMAT_RGBA16_FLOAT;
-        case rachis::Format::r32Float:
-            return RACHIS_FORMAT_R32_FLOAT;
-        case rachis::Format::rg32Float:
-            return RACHIS_FORMAT_RG32_FLOAT;
-        case rachis::Format::rgba32Float:
-            return RACHIS_FORMAT_RGBA32_FLOAT;
-        case rachis::Format::d32Float:
-            return RACHIS_FORMAT_D32_FLOAT;
-        case rachis::Format::d24UnormS8Uint:
-            return RACHIS_FORMAT_D24_UNORM_S8_UINT;
-        case rachis::Format::r32Uint:
-            return RACHIS_FORMAT_R32_UINT;
-        default:
-            return RACHIS_FORMAT_UNKNOWN;
-        }
+        const auto raw = static_cast<std::uint32_t>(format);
+        return raw <= RACHIS_FORMAT_D32_FLOAT_S8_UINT ? raw : RACHIS_FORMAT_UNKNOWN;
     }
 
     [[nodiscard]] bool validStages(std::uint32_t stages) noexcept
@@ -1086,6 +1164,173 @@ namespace
                       flush ? device->native.flushMappedMemoryRanges(nativeBuffer, nativeRanges)
                             : device->native.invalidateMappedMemoryRanges(nativeBuffer, nativeRanges));
     }
+
+    [[nodiscard]] rachis_status collectBindingWrites(const rachis_device& device,
+                                                     std::span<const rachis_buffer_binding> buffers,
+                                                     std::span<const rachis_texture_binding> textures,
+                                                     std::span<const rachis_sampler_binding> samplers,
+                                                     bool zeroHandleEmptiesElement,
+                                                     std::vector<rachis::BindingWrite>& writes,
+                                                     rachis_error* error)
+    {
+        writes.reserve(buffers.size() + textures.size() + samplers.size());
+        for (const auto& value : buffers)
+        {
+            if (zeroHandleEmptiesElement && value.buffer == 0)
+            {
+                writes.push_back({.binding = value.binding, .arrayElement = value.array_element});
+                continue;
+            }
+            const auto* buffer = findToken(device.tokens, value.buffer, TokenKind::buffer);
+            if (buffer == nullptr)
+            {
+                return invalidHandle(error);
+            }
+            writes.push_back({.binding = value.binding,
+                              .arrayElement = value.array_element,
+                              .resource = rachis::BufferBinding{.buffer = rachis::BufferHandle{buffer->native},
+                                                                .offset = value.offset,
+                                                                .size = value.size,
+                                                                .structureByteStride = value.structure_byte_stride}});
+        }
+        for (const auto& value : textures)
+        {
+            if (zeroHandleEmptiesElement && value.view == 0)
+            {
+                writes.push_back({.binding = value.binding, .arrayElement = value.array_element});
+                continue;
+            }
+            const auto* view = findView(device.tokens, value.view);
+            if (view == nullptr)
+            {
+                return invalidHandle(error);
+            }
+            writes.push_back({.binding = value.binding,
+                              .arrayElement = value.array_element,
+                              .resource = rachis::TextureViewHandle{view->native}});
+        }
+        for (const auto& value : samplers)
+        {
+            if (zeroHandleEmptiesElement && value.sampler == 0)
+            {
+                writes.push_back({.binding = value.binding, .arrayElement = value.array_element});
+                continue;
+            }
+            const auto* sampler = findToken(device.tokens, value.sampler, TokenKind::sampler);
+            if (sampler == nullptr)
+            {
+                return invalidHandle(error);
+            }
+            writes.push_back({.binding = value.binding,
+                              .arrayElement = value.array_element,
+                              .resource = rachis::SamplerHandle{sampler->native}});
+        }
+        return RACHIS_STATUS_OK;
+    }
+
+    template<typename Record>
+    [[nodiscard]] rachis_status recordCommand(rachis_device& device,
+                                              rachis_handle command,
+                                              rachis_error* error,
+                                              Record&& record)
+    {
+        std::shared_lock const lock(device.mutex);
+        if (const auto lost = rejectLostDevice(device, error))
+        {
+            return *lost;
+        }
+        CommandUseGuard commandUse;
+        rachis::CommandBuffer* commandBuffer = nullptr;
+        if (const auto status = acquireCommandForRecording(device, command, commandUse, commandBuffer, error);
+            status != RACHIS_STATUS_OK)
+        {
+            return status;
+        }
+        return std::forward<Record>(record)(*commandBuffer);
+    }
+
+    struct IndirectBuffers final
+    {
+        rachis::BufferHandle arguments;
+        rachis::BufferHandle count;
+    };
+
+    [[nodiscard]] std::optional<IndirectBuffers> findIndirectBuffers(const rachis_device& device,
+                                                                     rachis_handle argumentBuffer,
+                                                                     rachis_handle countBuffer) noexcept
+    {
+        const auto* arguments = findToken(device.tokens, argumentBuffer, TokenKind::buffer);
+        if (arguments == nullptr)
+        {
+            return std::nullopt;
+        }
+        IndirectBuffers buffers{.arguments = rachis::BufferHandle{arguments->native}};
+        if (countBuffer != 0)
+        {
+            const auto* count = findToken(device.tokens, countBuffer, TokenKind::buffer);
+            if (count == nullptr)
+            {
+                return std::nullopt;
+            }
+            buffers.count = rachis::BufferHandle{count->native};
+        }
+        return buffers;
+    }
+
+    template<typename Desc>
+    [[nodiscard]] std::optional<rachis_status> rejectIndirectDesc(const rachis_device* device,
+                                                                  const Desc* desc,
+                                                                  rachis_error* error) noexcept
+    {
+        if (device == nullptr)
+        {
+            return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+        }
+        if (desc == nullptr)
+        {
+            return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "descriptor is null");
+        }
+        if (!validDesc(desc))
+        {
+            return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported indirect command descriptor");
+        }
+        return std::nullopt;
+    }
+
+    [[nodiscard]] rachis_status drawIndirect(rachis_device* device,
+                                             rachis_handle command,
+                                             const rachis_indirect_draw_desc* desc,
+                                             rachis_error* error,
+                                             bool indexed)
+    {
+        if (const auto rejected = rejectIndirectDesc(device, desc, error))
+        {
+            return *rejected;
+        }
+        if (desc->draw_index_prefix > 1)
+        {
+            return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid indirect draw descriptor");
+        }
+        return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+            const auto buffers = findIndirectBuffers(*device, desc->argument_buffer, desc->count_buffer);
+            if (!buffers)
+            {
+                return invalidHandle(error);
+            }
+            const rachis::IndirectDrawDesc native{
+                .argumentBuffer = buffers->arguments,
+                .argumentOffset = desc->argument_offset,
+                .maxDrawCount = desc->max_draw_count,
+                .stride = desc->stride,
+                .countBuffer = buffers->count,
+                .countOffset = desc->count_offset,
+                .drawIndexPrefix = desc->draw_index_prefix != 0,
+            };
+            return result(error,
+                          indexed ? device->native.drawIndexedIndirect(commandBuffer, native)
+                                  : device->native.drawIndirect(commandBuffer, native));
+        });
+    }
 } // namespace
 
 extern "C"
@@ -1305,6 +1550,84 @@ extern "C"
             output->min_storage_buffer_offset_alignment = capabilities->limits.minStorageBufferOffsetAlignment;
             output->swapchain_view_formats = capabilities->swapchainViewFormats ? 1U : 0U;
             output->reserved1 = 0;
+            const auto flag = [](bool value) noexcept { return value ? 1U : 0U; };
+            output->indirect_dispatch = flag(capabilities->indirectDispatch);
+            output->multi_dispatch_indirect = flag(capabilities->multiDispatchIndirect);
+            output->dispatch_indirect_count = flag(capabilities->dispatchIndirectCount);
+            output->indirect_draws = flag(capabilities->indirectDraws);
+            output->indirect_draw_base_instance = flag(capabilities->indirectDrawBaseInstance);
+            output->multi_draw_indirect = flag(capabilities->multiDrawIndirect);
+            output->draw_indirect_count = flag(capabilities->drawIndirectCount);
+            output->shader_draw_index = flag(capabilities->shaderDrawIndex);
+            output->conditional_execution = flag(capabilities->conditionalExecution);
+            output->mesh_shaders = flag(capabilities->meshShaders);
+            output->task_shaders = flag(capabilities->taskShaders);
+            output->partially_bound_binding_arrays = flag(capabilities->partiallyBoundBindingArrays);
+            output->variable_descriptor_count_binding_arrays = flag(capabilities->variableDescriptorCountBindingArrays);
+            output->update_after_bind_binding_arrays = flag(capabilities->updateAfterBindBindingArrays);
+            output->shader_int64 = flag(capabilities->shaderInt64);
+            output->shader_int64_atomic_group_shared = flag(capabilities->shaderInt64AtomicGroupShared);
+            output->shader_int64_atomic_typed_resource = flag(capabilities->shaderInt64AtomicTypedResource);
+            output->shader_int64_atomic_storage_buffer = flag(capabilities->shaderInt64AtomicStorageBuffer);
+            output->subgroup_operations = flag(capabilities->subgroupOperations);
+            output->subgroup_min_size = capabilities->subgroup.minSize;
+            output->subgroup_max_size = capabilities->subgroup.maxSize;
+            output->subgroup_required_size_stages =
+                bitsOf(capabilities->subgroup.requiredSizeStages) & RACHIS_SHADER_ALL;
+            output->max_variable_resource_descriptors = capabilities->limits.maxVariableResourceDescriptors;
+            output->max_variable_buffer_descriptors = capabilities->limits.maxVariableBufferDescriptors;
+            output->max_variable_sampler_descriptors = capabilities->limits.maxVariableSamplerDescriptors;
+            const auto& mesh = capabilities->meshShader;
+            output->max_task_workgroup_invocations = mesh.maxTaskWorkgroupInvocations;
+            output->max_task_payload_bytes = mesh.maxTaskPayloadBytes;
+            output->max_mesh_workgroup_invocations = mesh.maxMeshWorkgroupInvocations;
+            output->max_mesh_output_vertices = mesh.maxMeshOutputVertices;
+            output->max_mesh_output_primitives = mesh.maxMeshOutputPrimitives;
+            output->max_mesh_output_memory_bytes = mesh.maxMeshOutputMemoryBytes;
+            for (std::size_t axis = 0; axis < mesh.maxWorkgroupCount.size(); ++axis)
+            {
+                output->max_mesh_workgroup_count[axis] = mesh.maxWorkgroupCount[axis];
+            }
+            output->max_mesh_total_workgroups = mesh.maxTotalWorkgroups;
+            output->max_draw_indirect_count = capabilities->limits.maxDrawIndirectCount;
+            output->independent_front_and_back_stencil_reference =
+                flag(capabilities->independentFrontAndBackStencilReference);
+            output->reserved2 = 0;
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    rachis_status rachis_device_query_format_properties(rachis_device* device,
+                                                        std::uint32_t format,
+                                                        rachis_format_properties* output,
+                                                        rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr || output == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or format properties output is null");
+            }
+            if (output->struct_size != sizeof(*output))
+            {
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid format properties output layout");
+            }
+            output->features = 0;
+            output->sample_counts = 0;
+            output->color_resolve_modes = 0;
+            output->depth_resolve_modes = 0;
+            output->stencil_resolve_modes = 0;
+            const auto native = nativeFormat(format);
+            if (!native)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid texture format");
+            }
+            std::shared_lock const lock(device->mutex);
+            const auto properties = device->native.queryFormatProperties(*native);
+            output->features = bitsOf(properties.features);
+            output->sample_counts = bitsOf(properties.sampleCounts);
+            output->color_resolve_modes = bitsOf(properties.colorResolveModes);
+            output->depth_resolve_modes = bitsOf(properties.depthResolveModes);
+            output->stencil_resolve_modes = bitsOf(properties.stencilResolveModes);
             return RACHIS_STATUS_OK;
         });
     }
@@ -1356,7 +1679,7 @@ extern "C"
             }
             constexpr auto knownUsage = RACHIS_BUFFER_COPY_SOURCE | RACHIS_BUFFER_COPY_DESTINATION |
                                         RACHIS_BUFFER_VERTEX | RACHIS_BUFFER_INDEX | RACHIS_BUFFER_CONSTANT |
-                                        RACHIS_BUFFER_STORAGE | RACHIS_BUFFER_INDIRECT;
+                                        RACHIS_BUFFER_STORAGE | RACHIS_BUFFER_INDIRECT | RACHIS_BUFFER_PREDICATE;
             if (desc->memory_type > RACHIS_MEMORY_READBACK || (desc->usage & ~knownUsage) != 0)
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid buffer enum value");
@@ -1594,7 +1917,7 @@ extern "C"
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::texture, output, error, [&] {
+            const auto status = createToken(*device, TokenKind::texture, output, error, [&] {
                 rachis::TextureDesc native{};
                 native.dimension = static_cast<rachis::TextureDimension>(desc->dimension);
                 native.width = desc->width;
@@ -1608,6 +1931,11 @@ extern "C"
                 native.label = optionalString(desc->label);
                 return device->native.createTexture(native);
             });
+            if (status == RACHIS_STATUS_OK)
+            {
+                device->tokens.find(*output)->format = *format;
+            }
+            return status;
         });
     }
 
@@ -1748,8 +2076,11 @@ extern "C"
             });
             if (status == RACHIS_STATUS_OK)
             {
-                device->tokens.find(*output)->parent = owner;
-                ++device->tokens.find(owner)->dependents;
+                auto* const created = device->tokens.find(*output);
+                auto* const texture = device->tokens.find(owner);
+                created->parent = owner;
+                created->format = *format != rachis::Format::unknown ? *format : texture->format;
+                ++texture->dependents;
             }
             return status;
         });
@@ -2002,6 +2333,76 @@ extern "C"
     {
         return boundary(error,
                         [&]() -> rachis_status { return copyBufferTexture(device, command, desc, error, false); });
+    }
+
+    rachis_status rachis_command_fill_buffer(rachis_device* device,
+                                             rachis_handle command,
+                                             rachis_handle buffer,
+                                             std::uint64_t offset,
+                                             std::uint64_t size,
+                                             std::uint32_t value,
+                                             rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+                if (token == nullptr)
+                {
+                    return invalidHandle(error);
+                }
+                return result(
+                    error,
+                    device->native.fillBuffer(commandBuffer, rachis::BufferHandle{token->native}, offset, size, value));
+            });
+        });
+    }
+
+    rachis_status rachis_command_clear_storage_texture(rachis_device* device,
+                                                       rachis_handle command,
+                                                       rachis_handle view,
+                                                       const rachis_storage_texture_clear_value* value,
+                                                       rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr || value == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or clear value is null");
+            }
+            if (value->type > RACHIS_STORAGE_TEXTURE_CLEAR_SINT32)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid storage texture clear type");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                const auto* token = findView(device->tokens, view);
+                if (token == nullptr)
+                {
+                    return invalidHandle(error);
+                }
+                const auto channels = rachis::detail::storageTextureClearFormat(token->format);
+                const std::size_t present = channels.has_value() ? channels->channelCount : 0U;
+                rachis::StorageTextureClearValue clear{.type =
+                                                           static_cast<rachis::StorageTextureClearType>(value->type)};
+                switch (value->type)
+                {
+                case RACHIS_STORAGE_TEXTURE_CLEAR_FLOAT32:
+                    std::copy_n(value->float32, present, clear.float32.begin());
+                    break;
+                case RACHIS_STORAGE_TEXTURE_CLEAR_UINT32:
+                    std::copy_n(value->uint32, present, clear.uint32.begin());
+                    break;
+                default:
+                    std::copy_n(value->sint32, present, clear.sint32.begin());
+                    break;
+                }
+                return result(
+                    error,
+                    device->native.clearStorageTexture(commandBuffer, rachis::TextureViewHandle{token->native}, clear));
+            });
+        });
     }
 
     rachis_status rachis_command_barriers(rachis_device* device,
@@ -2322,6 +2723,9 @@ extern "C"
                 }
                 point = *entry;
             }
+#ifdef RACHIS_TESTING
+            invokeTimelineWaitHook(timeline);
+#endif
             return result(error, device->native.wait(point));
         });
     }
@@ -2371,7 +2775,7 @@ extern "C"
             {
                 const auto& value = desc->entries[i];
                 if (value.type > RACHIS_BINDING_SAMPLER || value.count == 0 || value.visibility == 0 ||
-                    (value.visibility & ~RACHIS_SHADER_ALL) != 0)
+                    (value.visibility & ~RACHIS_SHADER_ALL) != 0 || (value.flags & ~knownBindingFlags) != 0)
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid binding layout entry");
                 }
@@ -2380,6 +2784,7 @@ extern "C"
                     .type = static_cast<rachis::BindingType>(value.type),
                     .visibility = static_cast<rachis::ShaderStage>(value.visibility),
                     .count = value.count,
+                    .flags = static_cast<rachis::BindingFlag>(value.flags),
                 });
             }
             std::scoped_lock const lock(device->mutex);
@@ -2507,58 +2912,74 @@ extern "C"
             const auto nativeLayout = rachis::BindingLayoutHandle{layout->native};
             const auto nativePool = rachis::BindingPoolHandle{pool->native};
             std::vector<rachis::BindingWrite> writes;
-            writes.reserve(static_cast<std::size_t>(desc->write_count) + desc->texture_write_count +
-                           desc->sampler_write_count);
-            for (std::uint32_t i = 0; i < desc->write_count; ++i)
+            if (const auto status = collectBindingWrites(*device,
+                                                         std::span{desc->writes, desc->write_count},
+                                                         std::span{desc->texture_writes, desc->texture_write_count},
+                                                         std::span{desc->sampler_writes, desc->sampler_write_count},
+                                                         false,
+                                                         writes,
+                                                         error);
+                status != RACHIS_STATUS_OK)
             {
-                const auto& value = desc->writes[i];
-                const auto* buffer = findToken(device->tokens, value.buffer, TokenKind::buffer);
-                if (buffer == nullptr)
-                {
-                    return invalidHandle(error);
-                }
-                writes.push_back(
-                    {.binding = value.binding,
-                     .arrayElement = value.array_element,
-                     .resource = rachis::BufferBinding{.buffer = rachis::BufferHandle{buffer->native},
-                                                       .offset = value.offset,
-                                                       .size = value.size,
-                                                       .structureByteStride = value.structure_byte_stride}});
-            }
-            for (std::uint32_t i = 0; i < desc->texture_write_count; ++i)
-            {
-                const auto& value = desc->texture_writes[i];
-                const auto* view = findToken(device->tokens, value.view, TokenKind::textureView);
-                if (view == nullptr)
-                {
-                    view = findToken(device->tokens, value.view, TokenKind::borrowedView);
-                }
-                if (view == nullptr)
-                {
-                    return invalidHandle(error);
-                }
-                writes.push_back({.binding = value.binding,
-                                  .arrayElement = value.array_element,
-                                  .resource = rachis::TextureViewHandle{view->native}});
-            }
-            for (std::uint32_t i = 0; i < desc->sampler_write_count; ++i)
-            {
-                const auto& value = desc->sampler_writes[i];
-                const auto* sampler = findToken(device->tokens, value.sampler, TokenKind::sampler);
-                if (sampler == nullptr)
-                {
-                    return invalidHandle(error);
-                }
-                writes.push_back({.binding = value.binding,
-                                  .arrayElement = value.array_element,
-                                  .resource = rachis::SamplerHandle{sampler->native}});
+                return status;
             }
             return createToken(*device, TokenKind::bindingSet, output, error, [&] {
                 return device->native.createBindingSet({.layout = nativeLayout,
                                                         .writes = writes,
+                                                        .variableDescriptorCount = desc->variable_descriptor_count,
                                                         .label = optionalString(desc->label),
                                                         .pool = nativePool});
             });
+        });
+    }
+
+    rachis_status rachis_binding_set_update(rachis_device* device,
+                                            rachis_handle set,
+                                            const rachis_binding_set_update_desc* desc,
+                                            rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            }
+            if (desc == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "descriptor is null");
+            }
+            if (!validDesc(desc))
+            {
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported binding set update descriptor");
+            }
+            if (!validArray(desc->writes, desc->write_count) ||
+                !validArray(desc->texture_writes, desc->texture_write_count) ||
+                !validArray(desc->sampler_writes, desc->sampler_write_count))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "binding writes are null");
+            }
+            std::scoped_lock const lock(device->mutex);
+            if (const auto lost = rejectLostDevice(*device, error))
+            {
+                return *lost;
+            }
+            const auto* token = findToken(device->tokens, set, TokenKind::bindingSet);
+            if (token == nullptr)
+            {
+                return invalidHandle(error);
+            }
+            std::vector<rachis::BindingWrite> writes;
+            if (const auto status = collectBindingWrites(*device,
+                                                         std::span{desc->writes, desc->write_count},
+                                                         std::span{desc->texture_writes, desc->texture_write_count},
+                                                         std::span{desc->sampler_writes, desc->sampler_write_count},
+                                                         true,
+                                                         writes,
+                                                         error);
+                status != RACHIS_STATUS_OK)
+            {
+                return status;
+            }
+            return result(error, device->native.updateBindingSet(rachis::BindingSetHandle{token->native}, writes));
         });
     }
 
@@ -2652,17 +3073,16 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported shader descriptor");
             }
-            if ((desc->stage != RACHIS_SHADER_VERTEX && desc->stage != RACHIS_SHADER_PIXEL &&
-                 desc->stage != RACHIS_SHADER_COMPUTE) ||
+            const bool workgroupStage = desc->stage == RACHIS_SHADER_COMPUTE || desc->stage == RACHIS_SHADER_TASK ||
+                                        desc->stage == RACHIS_SHADER_MESH;
+            if ((desc->stage != RACHIS_SHADER_VERTEX && desc->stage != RACHIS_SHADER_PIXEL && !workgroupStage) ||
                 !validHostByteSpan(desc->bytecode, desc->bytecode_size) ||
                 !validArray(desc->bindings, desc->binding_count) ||
                 !validArray(desc->push_constants, desc->push_constant_count) ||
                 !validArray(desc->vertex_input_locations, desc->vertex_input_location_count) ||
-                desc->vertex_input_location_count > RACHIS_MAX_VERTEX_ATTRIBUTES ||
-                (desc->stage == RACHIS_SHADER_COMPUTE &&
-                 (desc->workgroup_x == 0 || desc->workgroup_y == 0 || desc->workgroup_z == 0)) ||
-                (desc->stage != RACHIS_SHADER_COMPUTE &&
-                 (desc->workgroup_x != 0 || desc->workgroup_y != 0 || desc->workgroup_z != 0)))
+                desc->vertex_input_location_count > RACHIS_MAX_VERTEX_ATTRIBUTES || desc->draw_index > 1 ||
+                (workgroupStage && (desc->workgroup_x == 0 || desc->workgroup_y == 0 || desc->workgroup_z == 0)) ||
+                (!workgroupStage && (desc->workgroup_x != 0 || desc->workgroup_y != 0 || desc->workgroup_z != 0)))
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader descriptor");
             }
@@ -2708,11 +3128,12 @@ extern "C"
                     native.shaderInterface.vertexInputLocations =
                         std::span<const std::uint32_t>{desc->vertex_input_locations, desc->vertex_input_location_count};
                 }
-                if (desc->stage == RACHIS_SHADER_COMPUTE)
+                if (workgroupStage)
                 {
                     native.shaderInterface.workgroupSize =
                         rachis::ShaderWorkgroupSize{desc->workgroup_x, desc->workgroup_y, desc->workgroup_z};
                 }
+                native.shaderInterface.drawIndex = desc->draw_index != 0;
                 return device->native.createShaderModule(native);
             });
         });
@@ -2753,7 +3174,7 @@ extern "C"
             }
             if (!validArray(desc->binding_layouts, desc->binding_layout_count) ||
                 !validArray(desc->push_constant_ranges, desc->push_constant_range_count) ||
-                desc->binding_layout_count > rachis::maxBindingSets)
+                desc->binding_layout_count > rachis::maxBindingSets || desc->draw_index > 1)
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid pipeline binding layouts");
             }
@@ -2796,6 +3217,7 @@ extern "C"
                 rachis::PipelineLayoutDesc native{};
                 native.bindingLayouts = layouts;
                 native.pushConstantRanges = pushRanges;
+                native.drawIndex = desc->draw_index != 0;
                 native.label = optionalString(desc->label);
                 return device->native.createPipelineLayout(native);
             });
@@ -2853,6 +3275,7 @@ extern "C"
                 native.layout = nativeLayout;
                 native.computeShader = nativeShader;
                 native.label = optionalString(desc->label);
+                native.requiredSubgroupSize = desc->required_subgroup_size;
                 return device->native.createComputePipeline(native);
             });
         });
@@ -2919,13 +3342,32 @@ extern "C"
                 const auto& depth = *desc->depth_stencil;
                 const auto format = depth.format == RACHIS_FORMAT_UNKNOWN ? std::optional{rachis::Format::unknown}
                                                                           : nativeFormat(depth.format);
+                const auto validStencilFace = [](const rachis_stencil_face_state& face) noexcept {
+                    return face.compare <= RACHIS_COMPARE_ALWAYS && face.fail_op <= RACHIS_STENCIL_OP_DECREMENT_WRAP &&
+                           face.depth_fail_op <= RACHIS_STENCIL_OP_DECREMENT_WRAP &&
+                           face.pass_op <= RACHIS_STENCIL_OP_DECREMENT_WRAP;
+                };
+                const auto stencilFaceOf = [](const rachis_stencil_face_state& face) noexcept {
+                    return rachis::StencilFaceState{
+                        .compare = static_cast<rachis::CompareOperation>(face.compare),
+                        .failOperation = static_cast<rachis::StencilOperation>(face.fail_op),
+                        .depthFailOperation = static_cast<rachis::StencilOperation>(face.depth_fail_op),
+                        .passOperation = static_cast<rachis::StencilOperation>(face.pass_op),
+                    };
+                };
+                const bool hasStencilPlane =
+                    depth.format == RACHIS_FORMAT_D24_UNORM_S8_UINT || depth.format == RACHIS_FORMAT_D32_FLOAT_S8_UINT;
                 if (!format ||
                     (depth.format != RACHIS_FORMAT_UNKNOWN && depth.format != RACHIS_FORMAT_D32_FLOAT &&
-                     depth.format != RACHIS_FORMAT_D24_UNORM_S8_UINT) ||
+                     !hasStencilPlane) ||
                     (depth.format == RACHIS_FORMAT_UNKNOWN &&
-                     (depth.depth_test_enabled != 0 || depth.depth_write_enabled != 0)) ||
+                     (depth.depth_test_enabled != 0 || depth.depth_write_enabled != 0 ||
+                      depth.stencil_test_enabled != 0)) ||
                     depth.depth_test_enabled > 1 || depth.depth_write_enabled > 1 ||
-                    depth.depth_compare > RACHIS_COMPARE_ALWAYS)
+                    depth.depth_compare > RACHIS_COMPARE_ALWAYS || depth.stencil_test_enabled > 1 ||
+                    (depth.stencil_test_enabled != 0 && !hasStencilPlane) || !validStencilFace(depth.front_face) ||
+                    !validStencilFace(depth.back_face) || depth.stencil_read_mask > 0xFFU ||
+                    depth.stencil_write_mask > 0xFFU)
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid graphics depth state");
                 }
@@ -2933,6 +3375,14 @@ extern "C"
                 depthStencil.depthTestEnabled = depth.depth_test_enabled != 0;
                 depthStencil.depthWriteEnabled = depth.depth_write_enabled != 0;
                 depthStencil.depthCompare = static_cast<rachis::CompareOperation>(depth.depth_compare);
+                depthStencil.stencilTestEnabled = depth.stencil_test_enabled != 0;
+                if (depthStencil.stencilTestEnabled)
+                {
+                    depthStencil.frontFace = stencilFaceOf(depth.front_face);
+                    depthStencil.backFace = stencilFaceOf(depth.back_face);
+                    depthStencil.stencilReadMask = static_cast<std::uint8_t>(depth.stencil_read_mask);
+                    depthStencil.stencilWriteMask = static_cast<std::uint8_t>(depth.stencil_write_mask);
+                }
             }
             if (!validArray(desc->vertex_buffers, desc->vertex_buffer_count) ||
                 desc->vertex_buffer_count > RACHIS_MAX_VERTEX_BUFFERS ||
@@ -2981,20 +3431,38 @@ extern "C"
                 return *lost;
             }
             const auto* layout = findToken(device->tokens, desc->layout, TokenKind::pipelineLayout);
-            const auto* vertex = findToken(device->tokens, desc->vertex_shader, TokenKind::shaderModule);
             const auto* pixel = findToken(device->tokens, desc->pixel_shader, TokenKind::shaderModule);
-            if (layout == nullptr || vertex == nullptr || pixel == nullptr)
+            const auto findStage = [&](rachis_handle handle, rachis::ShaderModuleHandle& native) {
+                if (handle == 0)
+                {
+                    return true;
+                }
+                const auto* shader = findToken(device->tokens, handle, TokenKind::shaderModule);
+                if (shader == nullptr)
+                {
+                    return false;
+                }
+                native = rachis::ShaderModuleHandle{shader->native};
+                return true;
+            };
+            rachis::ShaderModuleHandle nativeVertex;
+            rachis::ShaderModuleHandle nativeTask;
+            rachis::ShaderModuleHandle nativeMesh;
+            if (layout == nullptr || pixel == nullptr || (desc->vertex_shader == 0 && desc->mesh_shader == 0) ||
+                !findStage(desc->vertex_shader, nativeVertex) || !findStage(desc->task_shader, nativeTask) ||
+                !findStage(desc->mesh_shader, nativeMesh))
             {
                 return invalidHandle(error);
             }
             const auto nativeLayout = rachis::PipelineLayoutHandle{layout->native};
-            const auto nativeVertex = rachis::ShaderModuleHandle{vertex->native};
             const auto nativePixel = rachis::ShaderModuleHandle{pixel->native};
             return createToken(*device, TokenKind::pipeline, output, error, [&] {
                 return device->native.createGraphicsPipeline({
                     .layout = nativeLayout,
                     .vertexShader = nativeVertex,
                     .pixelShader = nativePixel,
+                    .taskShader = nativeTask,
+                    .meshShader = nativeMesh,
                     .vertexBuffers = vertexBuffers,
                     .topology = static_cast<rachis::PrimitiveTopology>(desc->topology),
                     .stripIndexFormat = stripIndexFormat,
@@ -3219,6 +3687,26 @@ extern "C"
         });
     }
 
+    rachis_status rachis_command_set_stencil_reference(
+        rachis_device* device, rachis_handle command, std::uint32_t face, std::uint32_t reference, rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            }
+            if (face > RACHIS_STENCIL_FACE_FRONT_AND_BACK || reference > 0xFFU)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid stencil reference arguments");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                return result(error,
+                              device->native.setStencilReference(
+                                  commandBuffer, static_cast<rachis::StencilFace>(face), reference));
+            });
+        });
+    }
+
     rachis_status rachis_command_draw(rachis_device* device,
                                       rachis_handle command,
                                       std::uint32_t vertexCount,
@@ -3359,6 +3847,75 @@ extern "C"
         });
     }
 
+    rachis_status rachis_command_draw_indirect(rachis_device* device,
+                                               rachis_handle command,
+                                               const rachis_indirect_draw_desc* desc,
+                                               rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status { return drawIndirect(device, command, desc, error, false); });
+    }
+
+    rachis_status rachis_command_draw_indexed_indirect(rachis_device* device,
+                                                       rachis_handle command,
+                                                       const rachis_indirect_draw_desc* desc,
+                                                       rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status { return drawIndirect(device, command, desc, error, true); });
+    }
+
+    rachis_status rachis_command_dispatch_mesh(rachis_device* device,
+                                               rachis_handle command,
+                                               std::uint32_t x,
+                                               std::uint32_t y,
+                                               std::uint32_t z,
+                                               rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                return result(error, device->native.dispatchMesh(commandBuffer, x, y, z));
+            });
+        });
+    }
+
+    rachis_status rachis_command_dispatch_mesh_indirect(rachis_device* device,
+                                                        rachis_handle command,
+                                                        const rachis_indirect_mesh_dispatch_desc* desc,
+                                                        rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (const auto rejected = rejectIndirectDesc(device, desc, error))
+            {
+                return *rejected;
+            }
+            if (desc->draw_index_prefix > 1)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid indirect mesh dispatch descriptor");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                const auto buffers = findIndirectBuffers(*device, desc->argument_buffer, desc->count_buffer);
+                if (!buffers)
+                {
+                    return invalidHandle(error);
+                }
+                return result(error,
+                              device->native.dispatchMeshIndirect(commandBuffer,
+                                                                  {
+                                                                      .argumentBuffer = buffers->arguments,
+                                                                      .argumentOffset = desc->argument_offset,
+                                                                      .maxDispatchCount = desc->max_dispatch_count,
+                                                                      .stride = desc->stride,
+                                                                      .countBuffer = buffers->count,
+                                                                      .countOffset = desc->count_offset,
+                                                                      .drawIndexPrefix = desc->draw_index_prefix != 0,
+                                                                  }));
+            });
+        });
+    }
+
     rachis_status rachis_command_bind_compute_set(
         rachis_device* device, rachis_handle command, std::uint32_t setIndex, rachis_handle set, rachis_error* error)
     {
@@ -3445,6 +4002,87 @@ extern "C"
                 return status;
             }
             return result(error, device->native.dispatch(*commandBuffer, x, y, z));
+        });
+    }
+
+    rachis_status rachis_command_dispatch_indirect(rachis_device* device,
+                                                   rachis_handle command,
+                                                   const rachis_indirect_dispatch_desc* desc,
+                                                   rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (const auto rejected = rejectIndirectDesc(device, desc, error))
+            {
+                return *rejected;
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                const auto buffers = findIndirectBuffers(*device, desc->argument_buffer, desc->count_buffer);
+                if (!buffers)
+                {
+                    return invalidHandle(error);
+                }
+                return result(error,
+                              device->native.dispatchIndirect(commandBuffer,
+                                                              rachis::IndirectDispatchDesc{
+                                                                  .argumentBuffer = buffers->arguments,
+                                                                  .argumentOffset = desc->argument_offset,
+                                                                  .maxDispatchCount = desc->max_dispatch_count,
+                                                                  .stride = desc->stride,
+                                                                  .countBuffer = buffers->count,
+                                                                  .countOffset = desc->count_offset,
+                                                              }));
+            });
+        });
+    }
+
+    rachis_status rachis_command_begin_conditional_execution(rachis_device* device,
+                                                             rachis_handle command,
+                                                             const rachis_conditional_execution_desc* desc,
+                                                             rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr || desc == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or descriptor is null");
+            }
+            if (!validDesc(desc))
+            {
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported conditional execution descriptor layout");
+            }
+            if (desc->operation > RACHIS_PREDICATE_NOT_EQUAL_ZERO || desc->reserved0 != 0)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid conditional execution descriptor");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                const auto* token = findToken(device->tokens, desc->buffer, TokenKind::buffer);
+                if (token == nullptr)
+                {
+                    return invalidHandle(error);
+                }
+                return result(error,
+                              device->native.beginConditionalExecution(
+                                  commandBuffer,
+                                  rachis::ConditionalExecutionDesc{
+                                      .buffer = rachis::BufferHandle{token->native},
+                                      .offset = desc->offset,
+                                      .operation = static_cast<rachis::PredicateOperation>(desc->operation),
+                                  }));
+            });
+        });
+    }
+
+    rachis_status rachis_command_end_conditional_execution(rachis_device* device,
+                                                           rachis_handle command,
+                                                           rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
+                return result(error, device->native.endConditionalExecution(commandBuffer));
+            });
         });
     }
 
@@ -4471,6 +5109,12 @@ namespace rachis::cabi::detail
     {
         const std::scoped_lock lock(testHookMutex);
         swapchainPresentHookState = SwapchainPresentHookState{.hook = hook, .userData = userData};
+    }
+
+    void setTimelineWaitHookForTesting(TimelineWaitHook hook, void* userData) noexcept
+    {
+        const std::scoped_lock lock(testHookMutex);
+        timelineWaitHookState = TimelineWaitHookState{.hook = hook, .userData = userData};
     }
 
     void setNativeCallHookForTesting(NativeCallHook hook, void* userData) noexcept

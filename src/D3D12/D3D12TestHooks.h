@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
@@ -19,6 +20,7 @@ namespace rachis::d3d12::test
         std::size_t residencyLeases = 0;
         std::size_t swapchainReferences = 0;
         std::size_t sparseMappingDependencies = 0;
+        std::size_t textureLayoutUses = 0;
 
         [[nodiscard]] friend constexpr bool operator==(const CommandDependencySnapshot&,
                                                        const CommandDependencySnapshot&) noexcept = default;
@@ -50,6 +52,68 @@ namespace rachis::d3d12::test
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& nativeFullDeviceCreationCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_bool& forceDxcoreUnavailable() noexcept
+    {
+        static std::atomic_bool s_value = false;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& lastAdapterEnumerationDxcoreHits() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& lastAdapterEnumerationFallbackProbes() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_bool& nextSparseBatchAllocationFailure() noexcept
+    {
+        static std::atomic_bool s_value = false;
+        return s_value;
+    }
+
+    using InPlaceSubmissionObserver = void (*)() noexcept;
+
+    [[nodiscard]] inline std::atomic<InPlaceSubmissionObserver>& inPlaceSubmissionObserver() noexcept
+    {
+        static std::atomic<InPlaceSubmissionObserver> s_value = nullptr;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& inPlacePublicationContentionCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& inPlaceResidencyGatherCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_bool& nextSubmissionCloseFailure() noexcept
+    {
+        static std::atomic_bool s_value = false;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& lockedPublicationDestructionCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& bindingSetVersionCopyCount() noexcept
     {
         static std::atomic_uint64_t s_value = 0;
         return s_value;
@@ -113,7 +177,9 @@ namespace rachis::d3d12::test
 
     inline void notePostbuildQueryResetBarrier() noexcept
     {
+#ifdef RACHIS_TESTING
         postbuildQueryResetBarrierCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& descriptorHeapBindCount() noexcept
@@ -124,7 +190,9 @@ namespace rachis::d3d12::test
 
     inline void noteDescriptorHeapBind() noexcept
     {
+#ifdef RACHIS_TESTING
         descriptorHeapBindCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& streamOutputClearCount() noexcept
@@ -135,7 +203,9 @@ namespace rachis::d3d12::test
 
     inline void noteStreamOutputClear() noexcept
     {
+#ifdef RACHIS_TESTING
         streamOutputClearCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& sparseUpdateTileMappingsCallCount() noexcept
@@ -146,7 +216,9 @@ namespace rachis::d3d12::test
 
     inline void noteSparseUpdateTileMappingsCall() noexcept
     {
+#ifdef RACHIS_TESTING
         sparseUpdateTileMappingsCallCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& sparseMappingsLockCount() noexcept
@@ -157,7 +229,9 @@ namespace rachis::d3d12::test
 
     inline void noteSparseMappingsLock() noexcept
     {
+#ifdef RACHIS_TESTING
         sparseMappingsLockCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_uint64_t& idleBindingSetInPlaceUpdateCount() noexcept
@@ -168,7 +242,9 @@ namespace rachis::d3d12::test
 
     inline void noteIdleBindingSetInPlaceUpdate() noexcept
     {
+#ifdef RACHIS_TESTING
         idleBindingSetInPlaceUpdateCount().fetch_add(1, std::memory_order_relaxed);
+#endif
     }
 
     [[nodiscard]] inline std::atomic_bool& nextSwapchainWaitDeviceLoss() noexcept
@@ -184,6 +260,12 @@ namespace rachis::d3d12::test
     }
 
     [[nodiscard]] inline std::atomic_bool& nextSparseMappingSignalFailure() noexcept
+    {
+        static std::atomic_bool s_value = false;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_bool& nextLegacyOrderedStateCopyFailure() noexcept
     {
         static std::atomic_bool s_value = false;
         return s_value;
@@ -246,15 +328,63 @@ namespace rachis::d3d12::test
         accelerationStructureRecordCount().fetch_add(1, std::memory_order_relaxed);
     }
 
+    [[nodiscard]] inline std::atomic_uint64_t& bufferFillChunkElementLimit() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::atomic_uint64_t& bufferFillChunkBarrierCount() noexcept
+    {
+        static std::atomic_uint64_t s_value = 0;
+        return s_value;
+    }
+
+    inline void noteBufferFillChunkBarrier() noexcept
+    {
+        bufferFillChunkBarrierCount().fetch_add(1, std::memory_order_relaxed);
+    }
+
+    struct StorageTextureClearSnapshot final
+    {
+        bool floatPath = false;
+        std::array<std::uint32_t, 4> bits{};
+    };
+
+    [[nodiscard]] inline StorageTextureClearSnapshot& lastStorageTextureClear() noexcept
+    {
+        static thread_local StorageTextureClearSnapshot s_value;
+        return s_value;
+    }
+
+    struct InPlaceReplacedStorage final
+    {
+        std::size_t count = 0;
+        std::size_t capacity = 0;
+    };
+
+    [[nodiscard]] inline InPlaceReplacedStorage& lastInPlaceReplacedStorage() noexcept
+    {
+        static thread_local InPlaceReplacedStorage s_value;
+        return s_value;
+    }
+
     struct GlobalBarrierSnapshot final
     {
         std::uint32_t syncBefore = 0;
         std::uint32_t syncAfter = 0;
         std::uint32_t accessBefore = 0;
         std::uint32_t accessAfter = 0;
+        bool legacyUnorderedAccess = false;
     };
 
     [[nodiscard]] inline std::optional<GlobalBarrierSnapshot>& lastAccelerationStructureGlobalBarrier() noexcept
+    {
+        static thread_local std::optional<GlobalBarrierSnapshot> s_value;
+        return s_value;
+    }
+
+    [[nodiscard]] inline std::optional<GlobalBarrierSnapshot>& lastAccelerationStructureInPlaceUpdateBarrier() noexcept
     {
         static thread_local std::optional<GlobalBarrierSnapshot> s_value;
         return s_value;

@@ -1,6 +1,7 @@
 #include "Metal/MetalInternal.h"
 
 #include "Common/BindingPoolAccounting.h"
+#include "Common/VectorReserve.h"
 
 namespace rachis::metal
 {
@@ -58,6 +59,8 @@ namespace rachis::metal
         if (record.version != nullptr)
         {
             retention->versionLease = record.version->versionLease;
+            retention->argumentNative = record.version->argumentNative;
+            retention->table = record.version->table;
         }
         if (record.poolSet != nullptr && record.poolSet->state != nullptr)
         {
@@ -84,6 +87,66 @@ namespace rachis::metal
                 metalSelectionError(ErrorCode::outOfMemory, "Failed to retain a Metal binding set for a command."));
         }
         return {};
+    }
+
+    MetalArgumentEra::~MetalArgumentEra()
+    {
+        if (next == nullptr || chainMutex == nullptr)
+        {
+            return;
+        }
+        const auto mutex = chainMutex;
+        std::shared_ptr<MetalArgumentEra> shared;
+        {
+            const std::scoped_lock lock(*mutex);
+            auto later = std::move(next);
+            while (later != nullptr && later.use_count() == 1)
+            {
+                auto following = std::move(later->next);
+                later.reset();
+                later = std::move(following);
+            }
+            shared = std::move(later);
+        }
+    }
+
+    Status retainMetalBindingSetElements(MetalCommandBuffer& command, const MetalBindingSetVersion& version)
+    {
+        if (version.argumentContents == nullptr ||
+            (command.owner() != nullptr && hasAny(command.owner()->flags, CommandPoolFlag::unretainedResources)))
+        {
+            return {};
+        }
+        auto& contents = *version.argumentContents;
+        std::shared_ptr<MetalArgumentEra> previous;
+        std::shared_ptr<MetalArgumentEra> era;
+        {
+            const std::scoped_lock lock(*contents.mutex);
+            previous = contents.era.lock();
+            if (previous != nullptr && previous->replaced.empty())
+            {
+                era = previous;
+            }
+            else
+            {
+                try
+                {
+                    era = std::make_shared<MetalArgumentEra>(contents.mutex);
+                }
+                catch (const std::bad_alloc&)
+                {
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::outOfMemory,
+                                            "Failed to track the Metal binding-array elements a command can read."));
+                }
+                if (previous != nullptr)
+                {
+                    previous->next = era;
+                }
+                contents.era = era;
+            }
+        }
+        return retainMetalApplicationResource(command, std::move(era));
     }
 
     namespace
@@ -168,34 +231,57 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] std::vector<MetalBindingSlot> metalMakeSlots(const std::vector<BindingLayoutEntry>& entries,
-                                                                   std::uint32_t variableDescriptorCount)
+        struct MetalSlotTables final
         {
-            std::vector<MetalBindingSlot> slots;
-            for (const auto& entry : entries)
-            {
-                const auto count = metalLogicalDescriptorCount(entry, variableDescriptorCount);
-                for (std::uint32_t index = 0; index < count; ++index)
-                {
-                    slots.push_back(MetalBindingSlot{
-                        .type = entry.type,
-                        .binding = entry.binding,
-                        .arrayElement = index,
-                        .metalIndex = entry.binding + index,
-                    });
-                }
-            }
-            return slots;
+            std::vector<MetalBindingSlot> fixed;
+            std::vector<MetalBindingSlot> elements;
+        };
+
+        struct MetalSlotAddress final
+        {
+            bool element = false;
+            std::size_t index = 0;
+
+            friend constexpr auto operator<=>(const MetalSlotAddress&, const MetalSlotAddress&) noexcept = default;
+        };
+
+        [[nodiscard]] MetalBindingSlot metalEmptySlot(const BindingLayoutEntry& entry, std::uint32_t arrayElement)
+        {
+            return MetalBindingSlot{
+                .type = entry.type,
+                .binding = entry.binding,
+                .arrayElement = arrayElement,
+                .metalIndex = entry.binding + arrayElement,
+            };
         }
 
-        [[nodiscard]] std::optional<std::size_t> metalSlotIndex(const std::vector<BindingLayoutEntry>& entries,
-                                                                std::uint32_t variableDescriptorCount,
-                                                                std::uint32_t binding,
-                                                                std::uint32_t arrayElement)
+        [[nodiscard]] MetalSlotTables metalMakeSlots(const std::vector<BindingLayoutEntry>& entries,
+                                                     std::uint32_t variableDescriptorCount)
         {
-            std::size_t index = 0;
+            MetalSlotTables tables;
             for (const auto& entry : entries)
             {
+                auto& slots =
+                    hasAny(entry.flags, BindingFlag::variableDescriptorCount) ? tables.elements : tables.fixed;
+                const auto count = metalLogicalDescriptorCount(entry, variableDescriptorCount);
+                slots.reserve(slots.size() + count);
+                for (std::uint32_t index = 0; index < count; ++index)
+                {
+                    slots.push_back(metalEmptySlot(entry, index));
+                }
+            }
+            return tables;
+        }
+
+        [[nodiscard]] std::optional<MetalSlotAddress> metalSlotAddress(const std::vector<BindingLayoutEntry>& entries,
+                                                                       std::uint32_t variableDescriptorCount,
+                                                                       std::uint32_t binding,
+                                                                       std::uint32_t arrayElement)
+        {
+            std::size_t fixedIndex = 0;
+            for (const auto& entry : entries)
+            {
+                const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
                 const auto count = metalLogicalDescriptorCount(entry, variableDescriptorCount);
                 if (entry.binding == binding)
                 {
@@ -203,11 +289,20 @@ namespace rachis::metal
                     {
                         return std::nullopt;
                     }
-                    return index + arrayElement;
+                    return variable ? MetalSlotAddress{.element = true, .index = arrayElement}
+                                    : MetalSlotAddress{.element = false, .index = fixedIndex + arrayElement};
                 }
-                index += count;
+                if (!variable)
+                {
+                    fixedIndex += count;
+                }
             }
             return std::nullopt;
+        }
+
+        [[nodiscard]] MetalBindingSlot& metalSlotAt(MetalSlotTables& tables, const MetalSlotAddress& address) noexcept
+        {
+            return address.element ? tables.elements[address.index] : tables.fixed[address.index];
         }
 
         [[nodiscard]] Status metalClearSlot(const std::vector<BindingLayoutEntry>& entries,
@@ -360,17 +455,27 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Status metalRequireCompleteSlots(const std::vector<BindingLayoutEntry>& entries,
-                                                       const std::vector<MetalBindingSlot>& slots,
+                                                       const MetalSlotTables& tables,
                                                        std::uint32_t variableDescriptorCount)
         {
-            std::size_t currentSlot = 0;
+            std::size_t fixedSlot = 0;
             for (const auto& entry : entries)
             {
+                const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
                 const auto count = metalLogicalDescriptorCount(entry, variableDescriptorCount);
-                for (std::uint32_t element = 0; element < count; ++element, ++currentSlot)
+                const auto& slots = variable ? tables.elements : tables.fixed;
+                const std::size_t first = variable ? 0 : fixedSlot;
+                if (!variable)
                 {
-                    if (!hasAny(entry.flags, BindingFlag::partiallyBound) &&
-                        std::holds_alternative<std::monostate>(slots[currentSlot].resource))
+                    fixedSlot += count;
+                }
+                if (hasAny(entry.flags, BindingFlag::partiallyBound))
+                {
+                    continue;
+                }
+                for (std::uint32_t element = 0; element < count; ++element)
+                {
+                    if (std::holds_alternative<std::monostate>(slots[first + element].resource))
                     {
                         return std::unexpected(
                             metalSelectionError(ErrorCode::invalidArgument,
@@ -382,52 +487,184 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Result<std::vector<MetalSlotAddress>> metalResolveWriteAddresses(
+            const std::vector<BindingLayoutEntry>& entries,
+            std::span<const BindingWrite> writes,
+            std::uint32_t variableDescriptorCount)
+        {
+            std::vector<MetalSlotAddress> addresses;
+            std::vector<MetalSlotAddress> sorted;
+            try
+            {
+                addresses.reserve(writes.size());
+                for (const auto& write : writes)
+                {
+                    const auto address =
+                        metalSlotAddress(entries, variableDescriptorCount, write.binding, write.arrayElement);
+                    if (!address.has_value())
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument,
+                            "A binding write references an unknown binding or out-of-range array element."));
+                    }
+                    addresses.push_back(*address);
+                }
+                sorted = addresses;
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::outOfMemory, "Metal could not stage the binding writes."));
+            }
+            std::ranges::sort(sorted);
+            if (std::ranges::adjacent_find(sorted) != sorted.end())
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "A binding update cannot write the same descriptor element more than once."));
+            }
+            return addresses;
+        }
+
         [[nodiscard]] Status metalApplyWrites(MetalDeviceNative& native,
                                               const std::vector<BindingLayoutEntry>& entries,
                                               std::span<const BindingWrite> writes,
-                                              std::vector<MetalBindingSlot>& slots,
+                                              MetalSlotTables& tables,
                                               std::uint32_t variableDescriptorCount,
                                               bool requireComplete)
         {
-            std::vector<bool> written(slots.size(), false);
-            for (const auto& write : writes)
+            auto addresses = metalResolveWriteAddresses(entries, writes, variableDescriptorCount);
+            if (!addresses)
             {
-                const auto index = metalSlotIndex(entries, variableDescriptorCount, write.binding, write.arrayElement);
-                if (!index.has_value())
-                {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::invalidArgument,
-                        "A binding write references an unknown binding or out-of-range array element."));
-                }
-                if (written[*index])
-                {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::invalidArgument,
-                        "A binding update cannot write the same descriptor element more than once."));
-                }
-                auto applied = metalWriteSlot(native, entries, write, slots[*index]);
+                return std::unexpected(std::move(addresses.error()));
+            }
+            for (std::size_t index = 0; index < writes.size(); ++index)
+            {
+                auto applied = metalWriteSlot(native, entries, writes[index], metalSlotAt(tables, (*addresses)[index]));
                 if (!applied)
                 {
                     return applied;
                 }
-                written[*index] = true;
             }
 
             if (requireComplete)
             {
-                return metalRequireCompleteSlots(entries, slots, variableDescriptorCount);
+                return metalRequireCompleteSlots(entries, tables, variableDescriptorCount);
             }
+            return {};
+        }
+
+        [[nodiscard]] id<MTLAllocation> metalArgumentElementAllocation(const MetalBindingSlot& slot) noexcept
+        {
+            if (std::holds_alternative<std::monostate>(slot.resource))
+            {
+                return nil;
+            }
+            if (metalIsBufferType(slot.type))
+            {
+                return slot.buffer;
+            }
+            if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture)
+            {
+                return slot.texture;
+            }
+            return nil;
+        }
+
+        [[nodiscard]] std::uint64_t metalArgumentWord(const MetalBindingSlot& slot) noexcept
+        {
+            std::uint64_t word = 0;
+            if (std::holds_alternative<std::monostate>(slot.resource))
+            {
+                return word;
+            }
+            if (metalIsBufferType(slot.type) && slot.buffer != nil)
+            {
+                word = slot.gpuAddress + slot.offset;
+            }
+            else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture) &&
+                     slot.texture != nil)
+            {
+                const MTLResourceID identifier = slot.texture.gpuResourceID;
+                std::memcpy(&word, &identifier, sizeof(word));
+            }
+            else if (slot.type == BindingType::sampler && slot.sampler != nil)
+            {
+                const MTLResourceID identifier = slot.sampler.gpuResourceID;
+                std::memcpy(&word, &identifier, sizeof(word));
+            }
+            return word;
+        }
+
+        [[nodiscard]] Status metalPublishArgumentBuffer(id<MTLDevice> device,
+                                                        MetalBindingSetVersion& version,
+                                                        std::vector<MetalBindingSlot>&& elements)
+        {
+            version.argumentNative = nullptr;
+            version.argumentContents = nullptr;
+            if (version.layout == nullptr || !version.layout->variableBinding.has_value())
+            {
+                return {};
+            }
+            const auto count = std::max<std::uint32_t>(version.variableDescriptorCount, 1U);
+            id<MTLBuffer> const buffer =
+                [device newBufferWithLength:static_cast<NSUInteger>(count) * sizeof(std::uint64_t)
+                                    options:MTLResourceStorageModeShared];
+            if (buffer == nil)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::outOfMemory, "Metal could not allocate a binding-array buffer."));
+            }
+            buffer.label = @"RHI.Metal.BindingArray";
+            auto* const words = static_cast<std::uint64_t*>(buffer.contents);
+            std::fill_n(words, count, std::uint64_t{0});
+            MTLResidencySetDescriptor* const residencyDesc = [MTLResidencySetDescriptor new];
+            residencyDesc.initialCapacity = count + 1U;
+            residencyDesc.label = @"RHI.Metal.BindingArrayResidency";
+            NSError* error = nil;
+            id<MTLResidencySet> const residency = [device newResidencySetWithDescriptor:residencyDesc error:&error];
+            if (residency == nil)
+            {
+                return std::unexpected(
+                    metalNsError(ErrorCode::outOfMemory, error, "newResidencySetWithDescriptor(binding array)"));
+            }
+            [residency addAllocation:buffer];
+            auto native = std::make_shared<MetalArgumentBufferNative>();
+            native->buffer = buffer;
+            native->residency = residency;
+            auto contents = std::make_shared<MetalArgumentBufferContents>();
+            contents->elements = std::move(elements);
+            for (const auto& slot : contents->elements)
+            {
+                if (slot.arrayElement >= count || std::holds_alternative<std::monostate>(slot.resource))
+                {
+                    continue;
+                }
+                words[slot.arrayElement] = metalArgumentWord(slot);
+                id<MTLAllocation> const allocation = metalArgumentElementAllocation(slot);
+                if (allocation != nil && contents->residentElements[(__bridge const void*)allocation]++ == 0)
+                {
+                    [residency addAllocation:allocation];
+                }
+            }
+            [residency commit];
+            version.argumentNative = std::move(native);
+            version.argumentContents = std::move(contents);
             return {};
         }
 
         [[nodiscard]] Status metalPublishArgumentTable(id<MTLDevice> device,
                                                        MetalBindingSetVersion& version,
-                                                       std::uint32_t minimumBufferCount = 0)
+                                                       std::vector<MetalBindingSlot>&& elements)
         {
-            std::uint32_t maxBuffer = minimumBufferCount;
+            if (auto published = metalPublishArgumentBuffer(device, version, std::move(elements)); !published)
+            {
+                return published;
+            }
+            std::uint32_t maxBuffer = 0;
             std::uint32_t maxTexture = 0;
             std::uint32_t maxSampler = 0;
-            bool anyBuffer = minimumBufferCount != 0;
+            bool anyBuffer = false;
             bool anyTexture = false;
             bool anySampler = false;
             for (const auto& slot : version.slots)
@@ -500,7 +737,8 @@ namespace rachis::metal
         {
             const auto flags = static_cast<std::uint8_t>(entry.flags);
             const auto allowedFlags = static_cast<std::uint8_t>(BindingFlag::partiallyBound) |
-                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount);
+                                      static_cast<std::uint8_t>(BindingFlag::variableDescriptorCount) |
+                                      static_cast<std::uint8_t>(BindingFlag::updateAfterBind);
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
             if (entry.count == 0 ||
@@ -512,7 +750,7 @@ namespace rachis::metal
                     "Binding layout entries require a non-empty register range, valid visibility, and valid flags."));
             }
             const auto limit = metalArgumentLimit(entry.type);
-            if (entry.binding >= limit || (!variable && entry.count > limit - entry.binding))
+            if ((!variable && entry.binding >= limit) || (!variable && entry.count > limit - entry.binding))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "The binding layout exceeds Metal's argument-table capacity."));
@@ -527,6 +765,12 @@ namespace rachis::metal
             {
                 return std::unexpected(detail::unsupportedBackendOperation(
                     "Metal", "acceleration-structure and sampler-feedback bindings"));
+            }
+            if (hasAny(entry.flags, BindingFlag::updateAfterBind) && !variable)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported,
+                    "Metal supports BindingFlag::updateAfterBind only on variable-count binding arrays."));
             }
             if (metalIsDynamicBuffer(entry.type) && entry.flags != BindingFlag::none)
             {
@@ -623,7 +867,54 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Result<std::shared_ptr<MetalBindingLayoutRecord>> metalBuildLayout(const BindingLayoutDesc& desc)
+        [[nodiscard]] Status metalValidateLayoutStageSlots(const MetalBindingLayoutRecord& record,
+                                                           const DeviceCapabilities& capabilities)
+        {
+            constexpr std::array<ShaderStage, 5> stages{
+                ShaderStage::compute,
+                ShaderStage::vertex,
+                ShaderStage::pixel,
+                ShaderStage::task,
+                ShaderStage::mesh,
+            };
+            constexpr std::array<std::uint64_t, 3> limits{
+                metalMaxBufferArguments,
+                metalMaxTextureArguments,
+                metalMaxSamplerArguments,
+            };
+            for (const ShaderStage stage : stages)
+            {
+                if ((stage == ShaderStage::task && !capabilities.taskShaders) ||
+                    (stage == ShaderStage::mesh && !capabilities.meshShaders))
+                {
+                    continue;
+                }
+                std::array<std::uint64_t, 3> slots{};
+                for (const auto& entry : record.entries)
+                {
+                    if (!hasAny(entry.visibility, stage))
+                    {
+                        continue;
+                    }
+                    const bool unbounded = entry.count == unboundedBindingCount;
+                    slots[unbounded ? 0U : metalRangeClassIndex(entry.type)] += unbounded ? 1U : entry.count;
+                }
+                for (std::size_t kind = 0; kind < slots.size(); ++kind)
+                {
+                    if (slots[kind] > limits[kind])
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument,
+                            "The binding layout exceeds Metal's per-stage argument-table capacity; a variable-count "
+                            "array takes one buffer slot."));
+                    }
+                }
+            }
+            return {};
+        }
+
+        [[nodiscard]] Result<std::shared_ptr<MetalBindingLayoutRecord>> metalBuildLayout(
+            const BindingLayoutDesc& desc, const DeviceCapabilities& capabilities)
         {
             auto record = std::make_shared<MetalBindingLayoutRecord>();
             record->label = std::string(desc.label);
@@ -645,6 +936,10 @@ namespace rachis::metal
             if (auto ranges = metalValidateLayoutRanges(*record); !ranges)
             {
                 return std::unexpected(std::move(ranges.error()));
+            }
+            if (auto slots = metalValidateLayoutStageSlots(*record, capabilities); !slots)
+            {
+                return std::unexpected(std::move(slots.error()));
             }
             return record;
         }
@@ -879,7 +1174,7 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        auto record = metalBuildLayout(desc);
+        auto record = metalBuildLayout(desc, capabilities_);
         if (!record)
         {
             return std::unexpected(std::move(record.error()));
@@ -1026,7 +1321,8 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Status metalValidateBindingSetRanges(const MetalBindingLayoutRecord& layout,
-                                                           std::uint32_t variableDescriptorCount)
+                                                           std::uint32_t variableDescriptorCount,
+                                                           std::uint32_t samplerLimit)
         {
             if (!layout.variableBinding.has_value() && variableDescriptorCount != 0)
             {
@@ -1037,6 +1333,15 @@ namespace rachis::metal
             for (const auto& entry : layout.entries)
             {
                 const auto count = metalLogicalDescriptorCount(entry, variableDescriptorCount);
+                if (hasAny(entry.flags, BindingFlag::variableDescriptorCount))
+                {
+                    if (count > metalArgumentBufferLimit(entry.type, samplerLimit))
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument, "The binding array exceeds Metal's argument-buffer capacity."));
+                    }
+                    continue;
+                }
                 const auto limit = metalArgumentLimit(entry.type);
                 if (entry.binding >= limit || count > limit - entry.binding)
                 {
@@ -1130,7 +1435,9 @@ namespace rachis::metal
             pool = std::move(sources->pool);
         }
 
-        if (auto ranges = metalValidateBindingSetRanges(*layout, desc.variableDescriptorCount); !ranges)
+        if (auto ranges = metalValidateBindingSetRanges(
+                *layout, desc.variableDescriptorCount, capabilities_.limits.maxVariableSamplerDescriptors);
+            !ranges)
         {
             return std::unexpected(std::move(ranges.error()));
         }
@@ -1157,7 +1464,7 @@ namespace rachis::metal
             return std::unexpected(std::move(leases.error()));
         }
         auto version = metalMakeBindingSetVersion(
-            layout, pool, std::move(leases->version), std::move(slots), desc.variableDescriptorCount);
+            layout, pool, std::move(leases->version), std::move(slots.fixed), desc.variableDescriptorCount);
         const auto prepared = metalCountLayoutDescriptors(layout->entries, desc.variableDescriptorCount);
 
         std::scoped_lock const lock(mutex_);
@@ -1166,7 +1473,7 @@ namespace rachis::metal
             return std::unexpected(
                 metalSelectionError(ErrorCode::invalidState, "Metal createBindingSet requires an active device."));
         }
-        auto published = metalPublishArgumentTable(native_->device, *version);
+        auto published = metalPublishArgumentTable(native_->device, *version, std::move(slots.elements));
         if (!published)
         {
             return std::unexpected(std::move(published.error()));
@@ -1225,6 +1532,235 @@ namespace rachis::metal
 
     } // namespace
 
+    namespace
+    {
+
+        [[nodiscard]] bool metalWritesUpdateInPlace(const MetalBindingLayoutRecord& layout,
+                                                    std::span<const BindingWrite> writes) noexcept
+        {
+            if (!layout.variableBinding.has_value())
+            {
+                return false;
+            }
+            const auto* entry = metalFindEntry(layout.entries, *layout.variableBinding);
+            if (entry == nullptr || !hasAny(entry->flags, BindingFlag::updateAfterBind))
+            {
+                return false;
+            }
+            return std::ranges::all_of(
+                writes, [&](const BindingWrite& write) { return write.binding == *layout.variableBinding; });
+        }
+
+        struct MetalStagedElementWrite final
+        {
+            std::size_t element = 0;
+            MetalBindingSlot slot{};
+        };
+
+        struct MetalResidencyChange final
+        {
+            const void* key = nullptr;
+            std::uint32_t before = 0;
+        };
+
+        struct MetalInPlaceWrites final
+        {
+            std::vector<MetalStagedElementWrite> staged;
+            std::vector<const void*> keys;
+            std::vector<MetalResidencyChange> changes;
+            std::vector<const void*> inserted;
+            std::shared_ptr<MetalArgumentEra> era;
+        };
+
+        [[nodiscard]] Status metalStageElementWrites(MetalDeviceNative& native,
+                                                     const MetalBindingLayoutRecord& layout,
+                                                     const MetalBindingSetVersion& version,
+                                                     std::span<const BindingWrite> writes,
+                                                     MetalInPlaceWrites& prepared)
+        {
+            const auto* entry = metalFindEntry(layout.entries, *layout.variableBinding);
+            if (entry == nullptr)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidState, "The binding layout has no variable-count entry."));
+            }
+            try
+            {
+                prepared.staged.reserve(writes.size());
+                prepared.keys.reserve(writes.size() * 2U);
+                prepared.changes.reserve(writes.size() * 2U);
+                prepared.inserted.reserve(writes.size() * 2U);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::outOfMemory, "Metal could not stage the binding-array writes."));
+            }
+            for (const auto& write : writes)
+            {
+                if (write.arrayElement >= version.variableDescriptorCount)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "A binding write references an unknown binding or out-of-range array element."));
+                }
+                prepared.staged.push_back(MetalStagedElementWrite{
+                    .element = write.arrayElement,
+                    .slot = metalEmptySlot(*entry, write.arrayElement),
+                });
+                if (auto applied = metalWriteSlot(native, layout.entries, write, prepared.staged.back().slot); !applied)
+                {
+                    return applied;
+                }
+            }
+            std::ranges::sort(prepared.staged, {}, &MetalStagedElementWrite::element);
+            if (std::ranges::adjacent_find(prepared.staged, {}, &MetalStagedElementWrite::element) !=
+                prepared.staged.end())
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "A binding update cannot write the same descriptor element more than once."));
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status metalReserveElementResidency(MetalArgumentBufferContents& contents,
+                                                          MetalInPlaceWrites& prepared)
+        {
+            for (const auto& write : prepared.staged)
+            {
+                const std::array<id<MTLAllocation>, 2> allocations{
+                    metalArgumentElementAllocation(write.slot),
+                    metalArgumentElementAllocation(contents.elements[write.element]),
+                };
+                for (id<MTLAllocation> const allocation : allocations)
+                {
+                    if (allocation != nil)
+                    {
+                        prepared.keys.push_back((__bridge const void*)allocation);
+                    }
+                }
+            }
+            std::ranges::sort(prepared.keys);
+            const auto duplicates = std::ranges::unique(prepared.keys);
+            prepared.keys.erase(duplicates.begin(), duplicates.end());
+            prepared.era = contents.era.lock();
+            try
+            {
+                if (prepared.era != nullptr)
+                {
+                    detail::reserveAdditional(prepared.era->replaced, prepared.staged.size());
+                }
+                for (const auto* const key : prepared.keys)
+                {
+                    const auto [found, inserted] = contents.residentElements.try_emplace(key, 0U);
+                    if (inserted)
+                    {
+                        prepared.inserted.push_back(key);
+                    }
+                    prepared.changes.push_back(MetalResidencyChange{.key = key, .before = found->second});
+                }
+            }
+            catch (const std::bad_alloc&)
+            {
+                for (const auto* const key : prepared.inserted)
+                {
+                    contents.residentElements.erase(key);
+                }
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::outOfMemory, "Metal could not record the binding-array elements an update writes."));
+            }
+            return {};
+        }
+
+        void metalPublishElementWrites(const MetalArgumentBufferNative& argument,
+                                       MetalArgumentBufferContents& contents,
+                                       MetalInPlaceWrites& prepared) noexcept
+        {
+            auto* const words = static_cast<std::uint64_t*>(argument.buffer.contents);
+            for (auto& write : prepared.staged)
+            {
+                auto& element = contents.elements[write.element];
+                if (id<MTLAllocation> const next = metalArgumentElementAllocation(write.slot); next != nil)
+                {
+                    ++contents.residentElements.find((__bridge const void*)next)->second;
+                }
+                if (id<MTLAllocation> const previous = metalArgumentElementAllocation(element); previous != nil)
+                {
+                    --contents.residentElements.find((__bridge const void*)previous)->second;
+                }
+                std::swap(element, write.slot);
+                words[write.element] = metalArgumentWord(element);
+                if (prepared.era != nullptr && write.slot.keepAlive != nullptr)
+                {
+                    prepared.era->replaced.push_back(std::move(write.slot.keepAlive));
+                }
+            }
+            bool residencyChanged = false;
+            for (const auto& change : prepared.changes)
+            {
+                const auto found = contents.residentElements.find(change.key);
+                const auto after = found->second;
+                id<MTLAllocation> const allocation = (__bridge id<MTLAllocation>)const_cast<void*>(change.key);
+                if (change.before == 0 && after != 0)
+                {
+                    [argument.residency addAllocation:allocation];
+                    residencyChanged = true;
+                }
+                else if (change.before != 0 && after == 0)
+                {
+                    [argument.residency removeAllocation:allocation];
+                    residencyChanged = true;
+                }
+                if (after == 0)
+                {
+                    contents.residentElements.erase(found);
+                }
+            }
+            if (residencyChanged)
+            {
+                [argument.residency commit];
+            }
+            ++contents.generation;
+        }
+
+        [[nodiscard]] Status metalWriteElementsInPlace(MetalDeviceNative& native,
+                                                       const MetalBindingLayoutRecord& layout,
+                                                       const MetalBindingSetVersion& version,
+                                                       std::span<const BindingWrite> writes)
+        {
+            if (version.pool == nullptr)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidState, "The binding set has no binding pool."));
+            }
+            {
+                const std::scoped_lock poolLock(version.pool->mutex);
+                if (!version.pool->logicalAlive)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidState, "The binding pool was destroyed before the binding set update."));
+                }
+            }
+            MetalInPlaceWrites prepared;
+            if (auto staged = metalStageElementWrites(native, layout, version, writes, prepared); !staged)
+            {
+                return staged;
+            }
+            auto& contents = *version.argumentContents;
+            const std::scoped_lock contentsLock(*contents.mutex);
+            if (auto reserved = metalReserveElementResidency(contents, prepared); !reserved)
+            {
+                return reserved;
+            }
+            metalPublishElementWrites(*version.argumentNative, contents, prepared);
+            const auto written = metalCountWrittenDescriptors(layout.entries, writes);
+            metalPublishStatistics(native, written.resource, written.sampler, written.resource, written.sampler);
+            return {};
+        }
+
+    } // namespace
+
     Status MetalDevice::updateBindingSet(BindingSetHandle set, std::span<const BindingWrite> writes)
     {
         if (auto blocked = requireActive(); !blocked)
@@ -1240,7 +1776,7 @@ namespace rachis::metal
         std::shared_ptr<MetalBindingSetVersion> previousVersion;
         {
             std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
+            if (native_ == nullptr || native_->device == nil)
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidState, "Metal updateBindingSet requires an active device."));
@@ -1257,9 +1793,22 @@ namespace rachis::metal
             }
             current = *found;
             previousVersion = current->version;
+            if (metalWritesUpdateInPlace(*current->layout, writes) && previousVersion->argumentNative != nullptr &&
+                previousVersion->argumentContents != nullptr)
+            {
+                return metalWriteElementsInPlace(*native_, *current->layout, *previousVersion, writes);
+            }
         }
 
-        auto slots = previousVersion->slots;
+        MetalSlotTables slots;
+        std::uint64_t contentsGeneration = 0;
+        slots.fixed = previousVersion->slots;
+        if (const auto& contents = previousVersion->argumentContents; contents != nullptr)
+        {
+            const std::scoped_lock contentsLock(*contents->mutex);
+            slots.elements = contents->elements;
+            contentsGeneration = contents->generation;
+        }
         {
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr)
@@ -1285,7 +1834,7 @@ namespace rachis::metal
         auto version = metalMakeBindingSetVersion(current->layout,
                                                   previousVersion->pool,
                                                   std::move(*versionLease),
-                                                  std::move(slots),
+                                                  std::move(slots.fixed),
                                                   previousVersion->variableDescriptorCount);
         const auto prepared = metalCountWrittenDescriptors(current->layout->entries, writes);
 
@@ -1299,7 +1848,16 @@ namespace rachis::metal
         {
             return unchanged;
         }
-        auto published = metalPublishArgumentTable(native_->device, *version);
+        if (const auto& contents = previousVersion->argumentContents; contents != nullptr)
+        {
+            const std::scoped_lock contentsLock(*contents->mutex);
+            if (contents->generation != contentsGeneration)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidState, "A concurrent binding set update changed the binding array."));
+            }
+        }
+        auto published = metalPublishArgumentTable(native_->device, *version, std::move(slots.elements));
         if (!published)
         {
             return published;
@@ -1317,6 +1875,42 @@ namespace rachis::metal
         current->version = std::move(version);
         return {};
     }
+
+#ifdef RACHIS_TESTING
+    MetalBindingSetStorage MetalDevice::bindingSetStorageForTesting(BindingSetHandle set) const
+    {
+        std::scoped_lock const lock(mutex_);
+        if (native_ == nullptr)
+        {
+            return {};
+        }
+        auto* found = native_->bindingSets.find(set);
+        if (found == nullptr || *found == nullptr || (*found)->version == nullptr)
+        {
+            return {};
+        }
+        const auto& version = (*found)->version;
+        MetalBindingSetStorage storage{.version = version.get()};
+        if (const auto& contents = version->argumentContents; contents != nullptr)
+        {
+            std::shared_ptr<MetalArgumentEra> era;
+            std::unique_lock contentsLock(*contents->mutex, std::try_to_lock);
+            storage.contentsLocked = !contentsLock.owns_lock();
+            if (contentsLock.owns_lock())
+            {
+                storage.elements = contents->elements.data();
+                era = contents->era.lock();
+                if (era != nullptr)
+                {
+                    storage.replacedCount = era->replaced.size();
+                    storage.replacedCapacity = era->replaced.capacity();
+                }
+            }
+        }
+        storage.argumentBuffer = version->argumentNative;
+        return storage;
+    }
+#endif
 
     Status MetalDevice::destroyBindingSet(BindingSetHandle set)
     {

@@ -246,6 +246,187 @@ namespace rachis::d3d12::dxil
 
     } // namespace signature_detail
 
+    [[nodiscard]] inline bool isContainer(std::span<const std::byte> bytes) noexcept
+    {
+        return bytes.size() >= sizeof(std::uint32_t) &&
+               signature_detail::readU32(bytes, 0) == signature_detail::fourCC('D', 'X', 'B', 'C');
+    }
+
+    namespace signature_detail
+    {
+
+        [[nodiscard]] inline Result<std::optional<std::span<const std::byte>>> runtimeInfo(
+            std::span<const std::byte> container)
+        {
+            auto found = findPart(container, fourCC('P', 'S', 'V', '0'));
+            if (!found)
+            {
+                return std::unexpected(std::move(found.error()));
+            }
+            if (!found->has_value())
+            {
+                return std::optional<std::span<const std::byte>>{};
+            }
+            Cursor cursor(**found);
+            const auto infoSize = cursor.u32();
+            const auto info = infoSize.has_value() ? cursor.take(*infoSize) : std::nullopt;
+            if (!info.has_value())
+            {
+                return std::unexpected(malformed("has a truncated PSV0 runtime info"));
+            }
+            return std::optional{*info};
+        }
+
+    } // namespace signature_detail
+
+    struct WaveLaneCountRange final
+    {
+        std::uint32_t minimum = 0;
+        std::uint32_t maximum = 0;
+    };
+
+    [[nodiscard]] inline Result<std::optional<WaveLaneCountRange>> readExpectedWaveLaneCounts(
+        std::span<const std::byte> container)
+    {
+        using namespace signature_detail;
+        constexpr std::size_t runtimeInfo0Size = 24;
+        constexpr std::size_t minimumWaveLaneCountOffset = 16;
+        constexpr std::size_t maximumWaveLaneCountOffset = 20;
+        auto info = runtimeInfo(container);
+        if (!info)
+        {
+            return std::unexpected(std::move(info.error()));
+        }
+        if (!info->has_value() || (*info)->size() < runtimeInfo0Size)
+        {
+            return std::optional<WaveLaneCountRange>{};
+        }
+        const WaveLaneCountRange range{
+            .minimum = readU32(**info, minimumWaveLaneCountOffset),
+            .maximum = readU32(**info, maximumWaveLaneCountOffset),
+        };
+        if (range.minimum == 0)
+        {
+            return std::optional<WaveLaneCountRange>{};
+        }
+        return std::optional{range};
+    }
+
+    struct ThreadGroupSize final
+    {
+        std::uint32_t x = 0;
+        std::uint32_t y = 0;
+        std::uint32_t z = 0;
+
+        [[nodiscard]] friend constexpr bool operator==(const ThreadGroupSize&,
+                                                       const ThreadGroupSize&) noexcept = default;
+    };
+
+    [[nodiscard]] inline Result<std::optional<ThreadGroupSize>> readThreadGroupSize(
+        std::span<const std::byte> container)
+    {
+        using namespace signature_detail;
+        constexpr std::size_t runtimeInfo2Size = 48;
+        constexpr std::size_t numThreadsOffset = 36;
+        auto info = runtimeInfo(container);
+        if (!info)
+        {
+            return std::unexpected(std::move(info.error()));
+        }
+        if (!info->has_value() || (*info)->size() < runtimeInfo2Size)
+        {
+            return std::optional<ThreadGroupSize>{};
+        }
+        const ThreadGroupSize size{
+            .x = readU32(**info, numThreadsOffset),
+            .y = readU32(**info, numThreadsOffset + 4),
+            .z = readU32(**info, numThreadsOffset + 8),
+        };
+        if (size.x == 0 || size.y == 0 || size.z == 0)
+        {
+            return std::optional<ThreadGroupSize>{};
+        }
+        return std::optional{size};
+    }
+
+    [[nodiscard]] inline Status validateComputeWaveSize(std::span<const std::byte> container,
+                                                        std::uint32_t requiredSize,
+                                                        const std::optional<ThreadGroupSize>& interfaceWorkgroup,
+                                                        WaveLaneCountRange device)
+    {
+        if (requiredSize == 0 && !isContainer(container))
+        {
+            return {};
+        }
+        auto declared = readExpectedWaveLaneCounts(container);
+        if (!declared)
+        {
+            return std::unexpected(std::move(declared.error()));
+        }
+        if (requiredSize == 0)
+        {
+            if (declared->has_value() &&
+                ((*declared)->maximum < device.minimum || (*declared)->minimum > device.maximum))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "The compute shader's [WaveSize] range does not overlap this device's subgroup size range.",
+                });
+            }
+            return {};
+        }
+        if (!declared->has_value() || (*declared)->minimum != requiredSize || (*declared)->maximum != requiredSize)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "On Direct3D 12, a compute pipeline that requires a subgroup size needs a shader that declares "
+                "[WaveSize] with that size.",
+            });
+        }
+        if (requiredSize < device.minimum || requiredSize > device.maximum)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "The compute shader's [WaveSize] is outside this device's subgroup size range.",
+            });
+        }
+        auto threads = readThreadGroupSize(container);
+        if (!threads)
+        {
+            return std::unexpected(std::move(threads.error()));
+        }
+        if (!threads->has_value())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "On Direct3D 12, a compute pipeline that requires a subgroup size needs DXIL whose PSV0 runtime "
+                "info records the [numthreads] size.",
+            });
+        }
+        if (interfaceWorkgroup.has_value() && *interfaceWorkgroup != **threads)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The shader interface's workgroup size does not match the [numthreads] size in the DXIL.",
+            });
+        }
+        if ((*threads)->x % requiredSize != 0)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A compute pipeline that requires a subgroup size needs a [numthreads] width that is a multiple of "
+                "that size.",
+            });
+        }
+        return {};
+    }
+
     [[nodiscard]] inline Result<std::optional<std::vector<SignatureVariable>>> readStageSignature(
         std::span<const std::byte> container, SignaturePart part)
     {
@@ -367,6 +548,331 @@ namespace rachis::d3d12::dxil
             }
         }
         return std::optional{std::move(variables)};
+    }
+
+    [[nodiscard]] inline Result<std::optional<bool>> bindsConstantBuffer(std::span<const std::byte> container,
+                                                                         std::uint32_t shaderRegister,
+                                                                         std::uint32_t registerSpace)
+    {
+        using namespace signature_detail;
+        constexpr std::uint32_t constantBufferType = 2;
+        constexpr std::size_t bindInfo0Size = 16;
+        auto found = findPart(container, fourCC('P', 'S', 'V', '0'));
+        if (!found)
+        {
+            return std::unexpected(std::move(found.error()));
+        }
+        if (!found->has_value())
+        {
+            return std::optional<bool>{};
+        }
+        Cursor cursor(**found);
+        const auto infoSize = cursor.u32();
+        if (!infoSize.has_value() || !cursor.take(*infoSize).has_value())
+        {
+            return std::unexpected(malformed("has a truncated PSV0 runtime info"));
+        }
+        const auto resources = cursor.u32();
+        if (!resources.has_value())
+        {
+            return std::unexpected(malformed("has a truncated PSV0 resource table"));
+        }
+        if (*resources == 0)
+        {
+            return std::optional{false};
+        }
+        const auto bindSize = cursor.u32();
+        if (!bindSize.has_value() || *bindSize < bindInfo0Size)
+        {
+            return std::unexpected(malformed("has an unknown PSV0 resource record size"));
+        }
+        const auto table = cursor.take(std::uint64_t{*bindSize} * *resources);
+        if (!table.has_value())
+        {
+            return std::unexpected(malformed("has a truncated PSV0 resource table"));
+        }
+        for (std::uint32_t index = 0; index < *resources; ++index)
+        {
+            const auto record = table->subspan(std::size_t{index} * *bindSize, *bindSize);
+            const auto type = readU32(record, 0);
+            const auto space = readU32(record, 4);
+            const auto lowerBound = readU32(record, 8);
+            const auto upperBound = readU32(record, 12);
+            if (type == constantBufferType && space == registerSpace && lowerBound <= shaderRegister &&
+                shaderRegister <= upperBound)
+            {
+                return std::optional{true};
+            }
+        }
+        return std::optional{false};
+    }
+
+    namespace signature_detail
+    {
+
+        inline constexpr std::uint32_t runtimeDataVersion = 0x10;
+        inline constexpr std::uint32_t runtimeDataStringPart = 1;
+        inline constexpr std::uint32_t runtimeDataIndexPart = 2;
+        inline constexpr std::uint32_t runtimeDataResourcePart = 3;
+        inline constexpr std::uint32_t runtimeDataFunctionPart = 4;
+        inline constexpr std::uint32_t runtimeDataNullReference = 0xFFFFFFFFU;
+        inline constexpr std::uint32_t libraryFunctionKind = 6;
+        inline constexpr std::uint32_t constantBufferResourceClass = 2;
+        inline constexpr std::size_t runtimeDataResourceSize = 24;
+        inline constexpr std::size_t runtimeDataFunctionSize = 20;
+
+        struct RuntimeDataTable final
+        {
+            std::span<const std::byte> records;
+            std::uint32_t count = 0;
+            std::uint32_t stride = 0;
+
+            [[nodiscard]] std::span<const std::byte> record(std::uint32_t index) const noexcept
+            {
+                return records.subspan(std::size_t{index} * stride, stride);
+            }
+        };
+
+        struct RuntimeData final
+        {
+            std::span<const std::byte> strings;
+            std::span<const std::byte> indices;
+            RuntimeDataTable resources;
+            RuntimeDataTable functions;
+        };
+
+        [[nodiscard]] inline Result<RuntimeDataTable> runtimeDataTable(std::span<const std::byte> part,
+                                                                       std::size_t minimumStride)
+        {
+            Cursor cursor(part);
+            const auto count = cursor.u32();
+            const auto stride = cursor.u32();
+            const auto records =
+                count.has_value() && stride.has_value() ? cursor.take(std::uint64_t{*count} * *stride) : std::nullopt;
+            if (!records.has_value() || (*count != 0 && *stride < minimumStride))
+            {
+                return std::unexpected(malformed("has a truncated or unknown RDAT record table"));
+            }
+            return RuntimeDataTable{.records = *records, .count = *count, .stride = *stride};
+        }
+
+        [[nodiscard]] inline Result<std::optional<RuntimeData>> runtimeData(std::span<const std::byte> container)
+        {
+            auto found = findPart(container, fourCC('R', 'D', 'A', 'T'));
+            if (!found)
+            {
+                return std::unexpected(std::move(found.error()));
+            }
+            if (!found->has_value())
+            {
+                return std::optional<RuntimeData>{};
+            }
+            const auto part = **found;
+            Cursor cursor(part);
+            const auto version = cursor.u32();
+            const auto count = cursor.u32();
+            if (!version.has_value() || !count.has_value() || *version != runtimeDataVersion)
+            {
+                return std::unexpected(malformed("has an unknown RDAT version"));
+            }
+            const auto offsets = cursor.take(std::uint64_t{*count} * sizeof(std::uint32_t));
+            if (!offsets.has_value())
+            {
+                return std::unexpected(malformed("has a truncated RDAT part table"));
+            }
+            RuntimeData data;
+            for (std::uint32_t index = 0; index < *count; ++index)
+            {
+                const auto offset = readU32(*offsets, std::size_t{index} * sizeof(std::uint32_t));
+                if (offset > part.size() || part.size() - offset < 8)
+                {
+                    return std::unexpected(malformed("has an RDAT part outside its RDAT data"));
+                }
+                const auto size = readU32(part, offset + 4);
+                if (size > part.size() - offset - 8)
+                {
+                    return std::unexpected(malformed("has an RDAT part that runs past its RDAT data"));
+                }
+                const auto body = part.subspan(offset + 8, size);
+                switch (readU32(part, offset))
+                {
+                case runtimeDataStringPart:
+                    data.strings = body;
+                    break;
+                case runtimeDataIndexPart:
+                    data.indices = body;
+                    break;
+                case runtimeDataResourcePart:
+                case runtimeDataFunctionPart: {
+                    const bool resources = readU32(part, offset) == runtimeDataResourcePart;
+                    auto table = runtimeDataTable(body, resources ? runtimeDataResourceSize : runtimeDataFunctionSize);
+                    if (!table)
+                    {
+                        return std::unexpected(std::move(table.error()));
+                    }
+                    (resources ? data.resources : data.functions) = *table;
+                    break;
+                }
+                default:
+                    break;
+                }
+            }
+            return std::optional{data};
+        }
+
+        [[nodiscard]] inline bool runtimeDataResourceBinds(std::span<const std::byte> record,
+                                                           std::uint32_t shaderRegister,
+                                                           std::uint32_t registerSpace) noexcept
+        {
+            return readU32(record, 0) == constantBufferResourceClass && readU32(record, 12) == registerSpace &&
+                   readU32(record, 16) <= shaderRegister && shaderRegister <= readU32(record, 20);
+        }
+
+        [[nodiscard]] inline Result<bool> runtimeDataResourceListBinds(const RuntimeData& data,
+                                                                       std::uint32_t reference,
+                                                                       std::uint32_t shaderRegister,
+                                                                       std::uint32_t registerSpace)
+        {
+            if (reference == runtimeDataNullReference)
+            {
+                return false;
+            }
+            const auto words = data.indices.size() / sizeof(std::uint32_t);
+            const auto count = reference < words ? readU32(data.indices, std::size_t{reference} * 4) : 0U;
+            if (reference >= words || count > words - reference - 1)
+            {
+                return std::unexpected(malformed("has an RDAT resource list outside its index table"));
+            }
+            for (std::uint32_t element = 0; element < count; ++element)
+            {
+                const auto resource = readU32(data.indices, (std::size_t{reference} + 1 + element) * 4);
+                if (resource >= data.resources.count)
+                {
+                    return std::unexpected(malformed("has an RDAT resource list naming a missing resource"));
+                }
+                if (runtimeDataResourceBinds(data.resources.record(resource), shaderRegister, registerSpace))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+    } // namespace signature_detail
+
+    [[nodiscard]] inline Result<std::optional<bool>> libraryBindsConstantBuffer(std::span<const std::byte> container,
+                                                                                std::string_view entryPoint,
+                                                                                std::uint32_t shaderRegister,
+                                                                                std::uint32_t registerSpace)
+    {
+        using namespace signature_detail;
+        auto data = runtimeData(container);
+        if (!data)
+        {
+            return std::unexpected(std::move(data.error()));
+        }
+        if (!data->has_value())
+        {
+            return std::optional<bool>{};
+        }
+        const auto& runtime = **data;
+        bool entryFound = false;
+        for (std::uint32_t function = 0; function < runtime.functions.count; ++function)
+        {
+            const auto record = runtime.functions.record(function);
+            const bool entry = !entryPoint.empty() && (cStringAt(runtime.strings, readU32(record, 0)) == entryPoint ||
+                                                       cStringAt(runtime.strings, readU32(record, 4)) == entryPoint);
+            if (!entry && readU32(record, 16) != libraryFunctionKind)
+            {
+                continue;
+            }
+            entryFound = entryFound || entry;
+            auto binds = runtimeDataResourceListBinds(runtime, readU32(record, 8), shaderRegister, registerSpace);
+            if (!binds)
+            {
+                return std::unexpected(std::move(binds.error()));
+            }
+            if (*binds)
+            {
+                return std::optional{true};
+            }
+        }
+        if (entryFound)
+        {
+            return std::optional{false};
+        }
+        for (std::uint32_t resource = 0; resource < runtime.resources.count; ++resource)
+        {
+            if (runtimeDataResourceBinds(runtime.resources.record(resource), shaderRegister, registerSpace))
+            {
+                return std::optional{true};
+            }
+        }
+        return std::optional{false};
+    }
+
+    [[nodiscard]] inline Status validateDrawIndexDeclaration(std::span<const std::byte> container,
+                                                             std::uint32_t shaderRegister,
+                                                             std::uint32_t registerSpace,
+                                                             bool declared,
+                                                             std::string_view entryPoint = {})
+    {
+        if (!declared && !isContainer(container))
+        {
+            return {};
+        }
+        auto binds = bindsConstantBuffer(container, shaderRegister, registerSpace);
+        if (!binds)
+        {
+            return std::unexpected(std::move(binds.error()));
+        }
+        if (!binds->has_value())
+        {
+            binds = libraryBindsConstantBuffer(container, entryPoint, shaderRegister, registerSpace);
+            if (!binds)
+            {
+                return std::unexpected(std::move(binds.error()));
+            }
+        }
+        if (!binds->has_value())
+        {
+            if (!declared)
+            {
+                auto program = signature_detail::findPart(container, signature_detail::fourCC('D', 'X', 'I', 'L'));
+                if (!program)
+                {
+                    return std::unexpected(std::move(program.error()));
+                }
+                if (program->has_value())
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "The DXIL container has neither a PSV0 nor an RDAT part, so its draw-index read cannot be "
+                        "checked.",
+                    });
+                }
+                return {};
+            }
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The shader interface declares the draw index, but the bytecode has no PSV0 or RDAT resource table "
+                "that shows its constant buffer at register b0, space5.",
+            });
+        }
+        if (**binds == declared)
+        {
+            return {};
+        }
+        return std::unexpected(Error{
+            ErrorCode::invalidArgument,
+            0,
+            declared ? "The shader interface declares the draw index, but the DXIL binds no constant buffer at "
+                       "register b0, space5."
+                     : "The DXIL binds the draw-index constant buffer at register b0, space5, but the shader "
+                       "interface does not declare the draw index.",
+        });
     }
 
 } // namespace rachis::d3d12::dxil

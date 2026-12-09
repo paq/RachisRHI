@@ -1,33 +1,44 @@
 ------------------------ MODULE ConditionalExecution ------------------------
 (***************************************************************************)
 (* Conditional execution (predication) scope validation, 8-byte uint64     *)
-(* alignment and bounds checking, non-nesting enforcement, buffer          *)
-(* retention across recording and GPU flight, and submit balance gate.     *)
+(* alignment and bounds checking, non-nesting enforcement, rendering-scope *)
+(* boundary containment, unconditional-command rejection inside predicate  *)
+(* scopes, buffer retention across recording and GPU flight, and submit    *)
+(* balance gate.                                                           *)
 (*                                                                         *)
 (* Native correspondence:                                                  *)
 (*   - src/D3D12/D3D12Query.cpp (QueryManager::beginConditionalExecution,  *)
 (*     QueryManager::endConditionalExecution)                              *)
+(*   - src/Vulkan/VulkanQueries.cpp (beginConditionalExecution,            *)
+(*     endConditionalExecution via VK_EXT_conditional_rendering)           *)
 (*   - src/D3D12/D3D12Queue.cpp (QueueManager::retainResource,             *)
 (*     QueueManager::submit through resolveSubmissionCommands and          *)
 (*     validateNoOpenRecordingScopes)                                      *)
 (*   - src/Device.cpp (Device::submit through                              *)
 (*     detail::validateCommandBufferReadyForSubmit in                      *)
-(*     src/Internal/PortableValidation.h)                                  *)
+(*     src/Internal/PortableValidation.h; rejectInsideConditionalExecution *)
+(*     gating fillBuffer, clearStorageTexture, buffer-driven and host-span *)
+(*     acceleration-structure builds/updates, copies, resolves, mipmaps,   *)
+(*     ray dispatches, query resolves, beginRendering, and endRendering)   *)
+(*   - src/C/rachis.cpp (rachis_command_begin_conditional_execution,       *)
+(*     rachis_command_end_conditional_execution)                           *)
 (*                                                                         *)
 (* Contract modeled:                                                       *)
 (*   - Conditional execution requires a graphics or compute command buffer *)
 (*     (copy queues reject), no already-active scope, a valid operation    *)
 (*     (equalZero or notEqualZero), a live buffer with predicate usage,    *)
-(*     and (when EnforceAlignmentAndBounds = TRUE, D3D12Query.cpp)         *)
-(*     an 8-byte aligned offset whose 8-byte uint64 value fits             *)
-(*     inside bufferSize.                                                  *)
+(*     and (when EnforceAlignmentAndBounds = TRUE) an 8-byte aligned       *)
+(*     offset whose 8-byte uint64 value fits inside bufferSize.            *)
+(*   - When RejectUnconditionalInScope = TRUE, unconditional commands      *)
+(*     (fillBuffer, clearStorageTexture, tlasFromBuffer, copyOrResolve)    *)
+(*     are rejected while scopeActive holds.                               *)
+(*   - When EnforceRenderingBoundary = TRUE, a rendering scope cannot      *)
+(*     begin or end while conditional execution is active, so every        *)
+(*     conditional scope begins and ends on the same side of rendering.    *)
 (*   - Begin retains the predicate buffer in recording state and enables   *)
 (*     native predication; End disables predication while preserving the   *)
 (*     command buffer's retained buffer lease until completion/abandon.    *)
-(*   - Submission requires any opened conditional scope to be closed first *)
-(*     and transfers the recording buffer lease to in-flight retention.    *)
-(*   - Rejected Begin, End, ConditionalCommand, and Submit calls are       *)
-(*     failure-atomic across all command and buffer state.                 *)
+(*   - Rejected calls are failure-atomic across all command/buffer state.  *)
 (*                                                                         *)
 (* Trusted boundary / abstracted away:                                     *)
 (*   - GPU-side asynchronous writes to the predicate uint64 value before   *)
@@ -35,9 +46,13 @@
 (***************************************************************************)
 EXTENDS Naturals
 
-CONSTANT EnforceAlignmentAndBounds
+CONSTANTS
+    EnforceAlignmentAndBounds,
+    RejectUnconditionalInScope,
+    EnforceRenderingBoundary
 
-ASSUME EnforceAlignmentAndBounds \in BOOLEAN
+ASSUME {EnforceAlignmentAndBounds, RejectUnconditionalInScope,
+        EnforceRenderingBoundary} \subseteq BOOLEAN
 
 PredicateAlignment == 8
 PredicateValueBytes == 8
@@ -46,36 +61,45 @@ Offsets == {0, 4, 8, 16}
 Queues == {"graphics", "compute", "copy"}
 ValidOps == {"equalZero", "notEqualZero"}
 Operations == {"equalZero", "notEqualZero", "invalidOp"}
+UnconditionalOps ==
+    {"fillBuffer", "clearStorageTexture", "tlasFromBuffer", "copyOrResolve"}
 Phases == {"idle", "recording", "submitted"}
 Outcomes == {"none", "accepted", "rejected"}
 
 VARIABLES
-    cmdPhase,                   \* Phases
-    queueType,                  \* Queues
-    logicalBufferAlive,         \* BOOLEAN
-    physicalBufferAlive,        \* BOOLEAN
-    bufferSize,                 \* BufferSizes
-    hasPredicateUsage,          \* BOOLEAN
-    scopeActive,                \* BOOLEAN: portable activeConditionalExecution
-    nativePredicateEnabled,     \* BOOLEAN: native command-list predication
-    activeOffset,               \* Offsets: bound predicate byte offset
-    recordingRetainsBuffer,     \* BOOLEAN: retained in recording command list
-    inFlightRetainsBuffer,      \* BOOLEAN: retained in submitted batch
-    predicatePasses,            \* BOOLEAN: comparison outcome for active scope
-    conditionalCmdRecorded,     \* BOOLEAN: command recorded inside scope
-    visibleEffect,              \* BOOLEAN: command produced GPU-visible effect
-    lastOutcome                 \* Outcomes
+    cmdPhase,                       \* Phases
+    queueType,                      \* Queues
+    logicalBufferAlive,             \* BOOLEAN
+    physicalBufferAlive,            \* BOOLEAN
+    bufferSize,                     \* BufferSizes
+    hasPredicateUsage,              \* BOOLEAN
+    renderingActive,                \* BOOLEAN: active render pass on graphics
+    scopeActive,                    \* BOOLEAN: portable activeConditionalExecution
+    begunInRendering,               \* BOOLEAN: renderingActive when scope opened
+    nativePredicateEnabled,         \* BOOLEAN: native command-list predication
+    activeOffset,                   \* Offsets: bound predicate byte offset
+    recordingRetainsBuffer,         \* BOOLEAN: retained in recording command list
+    inFlightRetainsBuffer,          \* BOOLEAN: retained in submitted batch
+    predicatePasses,                \* BOOLEAN: comparison outcome for active scope
+    conditionalCmdRecorded,         \* BOOLEAN: command recorded inside scope
+    visibleEffect,                  \* BOOLEAN: command produced GPU-visible effect
+    unconditionalInScopeRecorded,   \* BOOLEAN: unconditional op accepted in scope
+    renderingBoundaryCrossed,       \* BOOLEAN: rendering boundary crossed active scope
+    lastOutcome                     \* Outcomes
 
 coreVars == <<cmdPhase, queueType, logicalBufferAlive, physicalBufferAlive,
-              bufferSize, hasPredicateUsage, scopeActive,
-              nativePredicateEnabled, activeOffset, recordingRetainsBuffer,
-              inFlightRetainsBuffer, predicatePasses, conditionalCmdRecorded,
-              visibleEffect>>
+              bufferSize, hasPredicateUsage, renderingActive, scopeActive,
+              begunInRendering, nativePredicateEnabled, activeOffset,
+              recordingRetainsBuffer, inFlightRetainsBuffer, predicatePasses,
+              conditionalCmdRecorded, visibleEffect,
+              unconditionalInScopeRecorded, renderingBoundaryCrossed>>
 vars == <<cmdPhase, queueType, logicalBufferAlive, physicalBufferAlive,
-          bufferSize, hasPredicateUsage, scopeActive,
-          nativePredicateEnabled, activeOffset, recordingRetainsBuffer,
-          inFlightRetainsBuffer, predicatePasses, conditionalCmdRecorded,
-          visibleEffect, lastOutcome>>
+          bufferSize, hasPredicateUsage, renderingActive, scopeActive,
+          begunInRendering, nativePredicateEnabled, activeOffset,
+          recordingRetainsBuffer, inFlightRetainsBuffer, predicatePasses,
+          conditionalCmdRecorded, visibleEffect,
+          unconditionalInScopeRecorded, renderingBoundaryCrossed,
+          lastOutcome>>
 
 RangeAlignedAndInBounds(offset, size) ==
     /\ (offset % PredicateAlignment) = 0
@@ -93,6 +117,10 @@ BeginValid(offset, op) ==
     /\ hasPredicateUsage
     /\ (EnforceAlignmentAndBounds => RangeAlignedAndInBounds(offset, bufferSize))
 
+UnconditionalQueueValid(kind) ==
+    kind \in {"fillBuffer", "clearStorageTexture", "tlasFromBuffer"} =>
+        queueType \in {"graphics", "compute"}
+
 TypeOK ==
     /\ cmdPhase \in Phases
     /\ queueType \in Queues
@@ -100,7 +128,9 @@ TypeOK ==
     /\ physicalBufferAlive \in BOOLEAN
     /\ bufferSize \in BufferSizes
     /\ hasPredicateUsage \in BOOLEAN
+    /\ renderingActive \in BOOLEAN
     /\ scopeActive \in BOOLEAN
+    /\ begunInRendering \in BOOLEAN
     /\ nativePredicateEnabled \in BOOLEAN
     /\ activeOffset \in Offsets
     /\ recordingRetainsBuffer \in BOOLEAN
@@ -108,6 +138,8 @@ TypeOK ==
     /\ predicatePasses \in BOOLEAN
     /\ conditionalCmdRecorded \in BOOLEAN
     /\ visibleEffect \in BOOLEAN
+    /\ unconditionalInScopeRecorded \in BOOLEAN
+    /\ renderingBoundaryCrossed \in BOOLEAN
     /\ lastOutcome \in Outcomes
 
 Init ==
@@ -117,7 +149,9 @@ Init ==
     /\ physicalBufferAlive = FALSE
     /\ bufferSize = 8
     /\ hasPredicateUsage = FALSE
+    /\ renderingActive = FALSE
     /\ scopeActive = FALSE
+    /\ begunInRendering = FALSE
     /\ nativePredicateEnabled = FALSE
     /\ activeOffset = 0
     /\ recordingRetainsBuffer = FALSE
@@ -125,6 +159,8 @@ Init ==
     /\ predicatePasses = FALSE
     /\ conditionalCmdRecorded = FALSE
     /\ visibleEffect = FALSE
+    /\ unconditionalInScopeRecorded = FALSE
+    /\ renderingBoundaryCrossed = FALSE
     /\ lastOutcome = "none"
 
 CreateBuffer(size, predUsage) ==
@@ -135,9 +171,11 @@ CreateBuffer(size, predUsage) ==
     /\ bufferSize' = size
     /\ hasPredicateUsage' = predUsage
     /\ lastOutcome' = "none"
-    /\ UNCHANGED <<cmdPhase, queueType, scopeActive, nativePredicateEnabled,
-                   activeOffset, recordingRetainsBuffer, inFlightRetainsBuffer,
-                   predicatePasses, conditionalCmdRecorded, visibleEffect>>
+    /\ UNCHANGED <<cmdPhase, queueType, renderingActive, scopeActive,
+                   begunInRendering, nativePredicateEnabled, activeOffset,
+                   recordingRetainsBuffer, inFlightRetainsBuffer,
+                   predicatePasses, conditionalCmdRecorded, visibleEffect,
+                   unconditionalInScopeRecorded, renderingBoundaryCrossed>>
 
 DestroyBuffer ==
     /\ logicalBufferAlive
@@ -145,28 +183,67 @@ DestroyBuffer ==
     /\ physicalBufferAlive' = (recordingRetainsBuffer \/ inFlightRetainsBuffer)
     /\ lastOutcome' = "none"
     /\ UNCHANGED <<cmdPhase, queueType, bufferSize, hasPredicateUsage,
-                   scopeActive, nativePredicateEnabled, activeOffset,
+                   renderingActive, scopeActive, begunInRendering,
+                   nativePredicateEnabled, activeOffset,
                    recordingRetainsBuffer, inFlightRetainsBuffer,
-                   predicatePasses, conditionalCmdRecorded, visibleEffect>>
+                   predicatePasses, conditionalCmdRecorded, visibleEffect,
+                   unconditionalInScopeRecorded, renderingBoundaryCrossed>>
 
 Acquire(q) ==
     /\ cmdPhase = "idle"
     /\ cmdPhase' = "recording"
     /\ queueType' = q
+    /\ renderingActive' = FALSE
     /\ scopeActive' = FALSE
+    /\ begunInRendering' = FALSE
     /\ nativePredicateEnabled' = FALSE
     /\ activeOffset' = 0
     /\ recordingRetainsBuffer' = FALSE
     /\ predicatePasses' = FALSE
     /\ conditionalCmdRecorded' = FALSE
     /\ visibleEffect' = FALSE
+    /\ unconditionalInScopeRecorded' = FALSE
+    /\ renderingBoundaryCrossed' = FALSE
     /\ lastOutcome' = "none"
     /\ UNCHANGED <<logicalBufferAlive, physicalBufferAlive, bufferSize,
                    hasPredicateUsage, inFlightRetainsBuffer>>
 
+AttemptBeginRendering ==
+    IF cmdPhase = "recording" /\ queueType = "graphics" /\ ~renderingActive
+       /\ (EnforceRenderingBoundary => ~scopeActive)
+    THEN /\ renderingActive' = TRUE
+         /\ renderingBoundaryCrossed' = (renderingBoundaryCrossed \/ scopeActive)
+         /\ lastOutcome' = "accepted"
+         /\ UNCHANGED <<cmdPhase, queueType, logicalBufferAlive,
+                        physicalBufferAlive, bufferSize, hasPredicateUsage,
+                        scopeActive, begunInRendering, nativePredicateEnabled,
+                        activeOffset, recordingRetainsBuffer,
+                        inFlightRetainsBuffer, predicatePasses,
+                        conditionalCmdRecorded, visibleEffect,
+                        unconditionalInScopeRecorded>>
+    ELSE /\ lastOutcome' = "rejected"
+         /\ UNCHANGED coreVars
+
+AttemptEndRendering ==
+    IF cmdPhase = "recording" /\ queueType = "graphics" /\ renderingActive
+       /\ (EnforceRenderingBoundary => ~scopeActive)
+    THEN /\ renderingActive' = FALSE
+         /\ renderingBoundaryCrossed' = (renderingBoundaryCrossed \/ scopeActive)
+         /\ lastOutcome' = "accepted"
+         /\ UNCHANGED <<cmdPhase, queueType, logicalBufferAlive,
+                        physicalBufferAlive, bufferSize, hasPredicateUsage,
+                        scopeActive, begunInRendering, nativePredicateEnabled,
+                        activeOffset, recordingRetainsBuffer,
+                        inFlightRetainsBuffer, predicatePasses,
+                        conditionalCmdRecorded, visibleEffect,
+                        unconditionalInScopeRecorded>>
+    ELSE /\ lastOutcome' = "rejected"
+         /\ UNCHANGED coreVars
+
 AttemptBegin(offset, op, predicateZero) ==
     IF BeginValid(offset, op)
     THEN /\ scopeActive' = TRUE
+         /\ begunInRendering' = renderingActive
          /\ nativePredicateEnabled' = TRUE
          /\ activeOffset' = offset
          /\ recordingRetainsBuffer' = TRUE
@@ -174,22 +251,30 @@ AttemptBegin(offset, op, predicateZero) ==
          /\ lastOutcome' = "accepted"
          /\ UNCHANGED <<cmdPhase, queueType, logicalBufferAlive,
                         physicalBufferAlive, bufferSize, hasPredicateUsage,
-                        inFlightRetainsBuffer, conditionalCmdRecorded,
-                        visibleEffect>>
+                        renderingActive, inFlightRetainsBuffer,
+                        conditionalCmdRecorded, visibleEffect,
+                        unconditionalInScopeRecorded,
+                        renderingBoundaryCrossed>>
     ELSE /\ lastOutcome' = "rejected"
          /\ UNCHANGED coreVars
 
 AttemptEnd ==
-    IF cmdPhase = "recording" /\ queueType \in {"graphics", "compute"} /\ scopeActive
+    IF cmdPhase = "recording" /\ queueType \in {"graphics", "compute"}
+       /\ scopeActive
+       /\ (EnforceRenderingBoundary => renderingActive = begunInRendering)
     THEN /\ scopeActive' = FALSE
+         /\ begunInRendering' = FALSE
          /\ nativePredicateEnabled' = FALSE
          /\ activeOffset' = 0
          /\ predicatePasses' = FALSE
+         /\ renderingBoundaryCrossed' =
+              (renderingBoundaryCrossed \/ (renderingActive # begunInRendering))
          /\ lastOutcome' = "accepted"
          /\ UNCHANGED <<cmdPhase, queueType, logicalBufferAlive,
                         physicalBufferAlive, bufferSize, hasPredicateUsage,
-                        recordingRetainsBuffer, inFlightRetainsBuffer,
-                        conditionalCmdRecorded, visibleEffect>>
+                        renderingActive, recordingRetainsBuffer,
+                        inFlightRetainsBuffer, conditionalCmdRecorded,
+                        visibleEffect, unconditionalInScopeRecorded>>
     ELSE /\ lastOutcome' = "rejected"
          /\ UNCHANGED coreVars
 
@@ -200,22 +285,43 @@ AttemptConditionalCommand ==
          /\ lastOutcome' = "accepted"
          /\ UNCHANGED <<cmdPhase, queueType, logicalBufferAlive,
                         physicalBufferAlive, bufferSize, hasPredicateUsage,
-                        scopeActive, nativePredicateEnabled, activeOffset,
+                        renderingActive, scopeActive, begunInRendering,
+                        nativePredicateEnabled, activeOffset,
                         recordingRetainsBuffer, inFlightRetainsBuffer,
-                        predicatePasses>>
+                        predicatePasses, unconditionalInScopeRecorded,
+                        renderingBoundaryCrossed>>
+    ELSE /\ lastOutcome' = "rejected"
+         /\ UNCHANGED coreVars
+
+AttemptUnconditionalCommand(kind) ==
+    IF cmdPhase = "recording" /\ ~renderingActive
+       /\ UnconditionalQueueValid(kind)
+       /\ (RejectUnconditionalInScope => ~scopeActive)
+    THEN /\ unconditionalInScopeRecorded' =
+              (unconditionalInScopeRecorded \/ scopeActive)
+         /\ lastOutcome' = "accepted"
+         /\ UNCHANGED <<cmdPhase, queueType, logicalBufferAlive,
+                        physicalBufferAlive, bufferSize, hasPredicateUsage,
+                        renderingActive, scopeActive, begunInRendering,
+                        nativePredicateEnabled, activeOffset,
+                        recordingRetainsBuffer, inFlightRetainsBuffer,
+                        predicatePasses, conditionalCmdRecorded, visibleEffect,
+                        renderingBoundaryCrossed>>
     ELSE /\ lastOutcome' = "rejected"
          /\ UNCHANGED coreVars
 
 AttemptSubmit ==
-    IF cmdPhase = "recording" /\ ~scopeActive
+    IF cmdPhase = "recording" /\ ~scopeActive /\ ~renderingActive
     THEN /\ cmdPhase' = "submitted"
          /\ recordingRetainsBuffer' = FALSE
          /\ inFlightRetainsBuffer' = recordingRetainsBuffer
          /\ lastOutcome' = "accepted"
          /\ UNCHANGED <<queueType, logicalBufferAlive, physicalBufferAlive,
-                        bufferSize, hasPredicateUsage, scopeActive,
-                        nativePredicateEnabled, activeOffset, predicatePasses,
-                        conditionalCmdRecorded, visibleEffect>>
+                        bufferSize, hasPredicateUsage, renderingActive,
+                        scopeActive, begunInRendering, nativePredicateEnabled,
+                        activeOffset, predicatePasses, conditionalCmdRecorded,
+                        visibleEffect, unconditionalInScopeRecorded,
+                        renderingBoundaryCrossed>>
     ELSE /\ lastOutcome' = "rejected"
          /\ UNCHANGED coreVars
 
@@ -227,22 +333,29 @@ Complete ==
     /\ physicalBufferAlive' = logicalBufferAlive
     /\ conditionalCmdRecorded' = FALSE
     /\ visibleEffect' = FALSE
+    /\ unconditionalInScopeRecorded' = FALSE
+    /\ renderingBoundaryCrossed' = FALSE
     /\ lastOutcome' = "none"
     /\ UNCHANGED <<logicalBufferAlive, bufferSize, hasPredicateUsage,
-                   scopeActive, nativePredicateEnabled, activeOffset,
+                   renderingActive, scopeActive, begunInRendering,
+                   nativePredicateEnabled, activeOffset,
                    recordingRetainsBuffer, predicatePasses>>
 
 Abandon ==
     /\ cmdPhase = "recording"
     /\ cmdPhase' = "idle"
     /\ queueType' = "graphics"
+    /\ renderingActive' = FALSE
     /\ scopeActive' = FALSE
+    /\ begunInRendering' = FALSE
     /\ nativePredicateEnabled' = FALSE
     /\ activeOffset' = 0
     /\ recordingRetainsBuffer' = FALSE
     /\ predicatePasses' = FALSE
     /\ conditionalCmdRecorded' = FALSE
     /\ visibleEffect' = FALSE
+    /\ unconditionalInScopeRecorded' = FALSE
+    /\ renderingBoundaryCrossed' = FALSE
     /\ physicalBufferAlive' = (logicalBufferAlive \/ inFlightRetainsBuffer)
     /\ lastOutcome' = "none"
     /\ UNCHANGED <<logicalBufferAlive, bufferSize, hasPredicateUsage,
@@ -252,10 +365,13 @@ Next ==
     \/ \E sz \in BufferSizes, pu \in BOOLEAN : CreateBuffer(sz, pu)
     \/ DestroyBuffer
     \/ \E q \in Queues : Acquire(q)
+    \/ AttemptBeginRendering
+    \/ AttemptEndRendering
     \/ \E off \in Offsets, op \in Operations, pz \in BOOLEAN :
          AttemptBegin(off, op, pz)
     \/ AttemptEnd
     \/ AttemptConditionalCommand
+    \/ \E kind \in UnconditionalOps : AttemptUnconditionalCommand(kind)
     \/ AttemptSubmit
     \/ Complete
     \/ Abandon
@@ -278,12 +394,23 @@ ActiveScopeValidAndRetained ==
 ActivePredicateRangeAlignedAndInBounds ==
     scopeActive => RangeAlignedAndInBounds(activeOffset, bufferSize)
 
+\* Unconditional commands (fillBuffer, clearStorageTexture, buffer-driven TLAS
+\* builds/updates, copies/resolves) are never accepted inside an active scope.
+NoUnconditionalCommandInScope ==
+    ~unconditionalInScopeRecorded
+
+\* Rendering scopes never open or close across an active conditional scope.
+RenderingBoundaryRespected ==
+    /\ ~renderingBoundaryCrossed
+    /\ (scopeActive => (renderingActive <=> begunInRendering))
+
 PhysicalBufferLifetimeExact ==
     physicalBufferAlive <=>
         (logicalBufferAlive \/ recordingRetainsBuffer \/ inFlightRetainsBuffer)
 
 SubmittedStateBalanced ==
     cmdPhase = "submitted" =>
+        /\ ~renderingActive
         /\ ~scopeActive
         /\ ~nativePredicateEnabled
         /\ ~recordingRetainsBuffer
@@ -295,6 +422,8 @@ Safety ==
     /\ NativeScopeMatchesPortableScope
     /\ ActiveScopeValidAndRetained
     /\ ActivePredicateRangeAlignedAndInBounds
+    /\ NoUnconditionalCommandInScope
+    /\ RenderingBoundaryRespected
     /\ PhysicalBufferLifetimeExact
     /\ SubmittedStateBalanced
     /\ VisibleEffectsRequireRecordedCommand

@@ -6,6 +6,7 @@
 #include "Internal/VulkanCommands.h"
 #include "Internal/VulkanGraphics.h"
 #include "Internal/VulkanImageUtilities.h"
+#include "Internal/VulkanIndirectDispatch.h"
 #include "Internal/VulkanPipelines.h"
 #include "Internal/VulkanQueries.h"
 #include "Internal/VulkanQueues.h"
@@ -103,6 +104,19 @@ namespace rachis::vulkan
         [[nodiscard]] Status updateTopLevelAccelerationStructureInPlace(
             detail::BackendCommandBuffer& commandBuffer,
             const TopLevelAccelerationStructureInPlaceUpdateDesc& desc) override;
+        [[nodiscard]] Result<AccelerationStructureInstanceLayout> queryAccelerationStructureInstanceLayout()
+            const override;
+        [[nodiscard]] Result<std::uint64_t> queryAccelerationStructureReference(
+            AccelerationStructureHandle bottomLevel) const override;
+        [[nodiscard]] Status buildTopLevelAccelerationStructureFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferBuildDesc& desc) override;
+        [[nodiscard]] Status updateTopLevelAccelerationStructureFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferUpdateDesc& desc) override;
+        [[nodiscard]] Status updateTopLevelAccelerationStructureInPlaceFromBuffer(
+            detail::BackendCommandBuffer& commandBuffer,
+            const TopLevelAccelerationStructureBufferInPlaceUpdateDesc& desc) override;
         [[nodiscard]] Status compactAccelerationStructure(detail::BackendCommandBuffer& commandBuffer,
                                                           const AccelerationStructureCompactionDesc& desc) override;
         [[nodiscard]] Result<BufferHandle> createSharedBuffer(const BufferDesc& desc) override;
@@ -164,6 +178,11 @@ namespace rachis::vulkan
                                                BufferHandle source,
                                                BufferHandle destination,
                                                std::span<const BufferCopyRegion> regions) override;
+        [[nodiscard]] Status fillBuffer(detail::BackendCommandBuffer& commandBuffer,
+                                        BufferHandle buffer,
+                                        std::uint64_t offset,
+                                        std::uint64_t size,
+                                        std::uint32_t value) override;
         [[nodiscard]] Result<TextureTransferLayout> queryTextureTransferLayout(
             TextureHandle texture, const BufferTextureCopyRegion& region) const override;
         [[nodiscard]] Status copyBufferToTextureRegions(detail::BackendCommandBuffer& commandBuffer,
@@ -178,6 +197,9 @@ namespace rachis::vulkan
                                                 TextureHandle source,
                                                 TextureHandle destination,
                                                 std::span<const TextureCopyRegion> regions) override;
+        [[nodiscard]] Status clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
+                                                 TextureViewHandle view,
+                                                 const StorageTextureClearValue& value) override;
         [[nodiscard]] Status resolveTexture(detail::BackendCommandBuffer& commandBuffer,
                                             const TextureResolve& resolve) override;
         [[nodiscard]] Status generateMipmaps(detail::BackendCommandBuffer& commandBuffer,
@@ -302,6 +324,9 @@ namespace rachis::vulkan
                                           const IndirectDrawDesc& desc) override;
         [[nodiscard]] Status drawIndexedIndirect(detail::BackendCommandBuffer& commandBuffer,
                                                  const IndirectDrawDesc& desc) override;
+        [[nodiscard]] Status beginConditionalExecution(detail::BackendCommandBuffer& commandBuffer,
+                                                       const ConditionalExecutionDesc& desc) override;
+        [[nodiscard]] Status endConditionalExecution(detail::BackendCommandBuffer& commandBuffer) override;
         [[nodiscard]] Status setShadingRate(detail::BackendCommandBuffer& commandBuffer,
                                             ShadingRate rate,
                                             const ShadingRateCombiners& combiners) override;
@@ -423,6 +448,7 @@ namespace rachis::vulkan
         VulkanAccelerationManager acceleration_{};
         VulkanQueryManager queries_{};
         VulkanImageUtilities images_{};
+        VulkanCountedDispatchPass countedDispatch_{};
         VulkanSwapchainManager swapchains_{};
         std::uint64_t deviceToken_ = 0;
         mutable std::mutex acquiredPoolsMutex_{};

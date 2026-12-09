@@ -155,6 +155,11 @@ namespace rachis::detail
                                                        BufferHandle source,
                                                        BufferHandle destination,
                                                        std::span<const BufferCopyRegion> regions) = 0;
+        [[nodiscard]] virtual Status fillBuffer(
+            BackendCommandBuffer&, BufferHandle, std::uint64_t, std::uint64_t, std::uint32_t)
+        {
+            return std::unexpected(unsupportedOperation("fillBuffer"));
+        }
         [[nodiscard]] virtual Status bufferBarrier(BackendCommandBuffer& commandBuffer,
                                                    const BufferBarrier& barrier) = 0;
         [[nodiscard]] virtual Status samplerFeedbackBarrier(BackendCommandBuffer&, const SamplerFeedbackBarrier&)
@@ -215,6 +220,31 @@ namespace rachis::detail
             BackendCommandBuffer&, const TopLevelAccelerationStructureInPlaceUpdateDesc&)
         {
             return std::unexpected(unsupportedOperation("updateTopLevelAccelerationStructureInPlace"));
+        }
+        [[nodiscard]] virtual Result<AccelerationStructureInstanceLayout> queryAccelerationStructureInstanceLayout()
+            const
+        {
+            return std::unexpected(unsupportedOperation("queryAccelerationStructureInstanceLayout"));
+        }
+        [[nodiscard]] virtual Result<std::uint64_t> queryAccelerationStructureReference(
+            AccelerationStructureHandle) const
+        {
+            return std::unexpected(unsupportedOperation("queryAccelerationStructureReference"));
+        }
+        [[nodiscard]] virtual Status buildTopLevelAccelerationStructureFromBuffer(
+            BackendCommandBuffer&, const TopLevelAccelerationStructureBufferBuildDesc&)
+        {
+            return std::unexpected(unsupportedOperation("buildTopLevelAccelerationStructureFromBuffer"));
+        }
+        [[nodiscard]] virtual Status updateTopLevelAccelerationStructureFromBuffer(
+            BackendCommandBuffer&, const TopLevelAccelerationStructureBufferUpdateDesc&)
+        {
+            return std::unexpected(unsupportedOperation("updateTopLevelAccelerationStructureFromBuffer"));
+        }
+        [[nodiscard]] virtual Status updateTopLevelAccelerationStructureInPlaceFromBuffer(
+            BackendCommandBuffer&, const TopLevelAccelerationStructureBufferInPlaceUpdateDesc&)
+        {
+            return std::unexpected(unsupportedOperation("updateTopLevelAccelerationStructureInPlaceFromBuffer"));
         }
         [[nodiscard]] virtual Status compactAccelerationStructure(BackendCommandBuffer&,
                                                                   const AccelerationStructureCompactionDesc&)
@@ -342,6 +372,12 @@ namespace rachis::detail
                                                         TextureHandle source,
                                                         TextureHandle destination,
                                                         std::span<const TextureCopyRegion> regions) = 0;
+        [[nodiscard]] virtual Status clearStorageTexture(BackendCommandBuffer&,
+                                                         TextureViewHandle,
+                                                         const StorageTextureClearValue&)
+        {
+            return std::unexpected(unsupportedOperation("clearStorageTexture"));
+        }
         [[nodiscard]] virtual Status resolveTexture(BackendCommandBuffer& commandBuffer,
                                                     const TextureResolve& resolve) = 0;
         [[nodiscard]] virtual Status generateMipmaps(BackendCommandBuffer& commandBuffer,

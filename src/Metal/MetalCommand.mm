@@ -1,5 +1,6 @@
 #include "Metal/MetalInternal.h"
 
+#include "Common/VectorReserve.h"
 #include "Internal/PortableValidation.h"
 #ifdef RACHIS_TESTING
 #include "Internal/CommandPoolRetirementTestHook.h"
@@ -16,6 +17,7 @@ namespace rachis::metal
             std::vector<MetalWaitedDrawable> waitedDrawables;
             std::vector<std::shared_ptr<MetalBindingSetVersion>> boundComputeVersions;
             std::vector<std::shared_ptr<MetalBindingSetVersion>> boundGraphicsVersions;
+            std::vector<std::shared_ptr<MetalArgumentBufferContents>> foldedArgumentContents;
             std::shared_ptr<MetalPipelineRecord> boundComputePipeline;
             std::shared_ptr<MetalPipelineRecord> boundGraphicsPipeline;
         };
@@ -27,6 +29,7 @@ namespace rachis::metal
                 .waitedDrawables = std::move(entry.waitedDrawables),
                 .boundComputeVersions = std::move(entry.boundComputeVersions),
                 .boundGraphicsVersions = std::move(entry.boundGraphicsVersions),
+                .foldedArgumentContents = std::move(entry.foldedArgumentContents),
                 .boundComputePipeline = std::move(entry.boundComputePipeline),
                 .boundGraphicsPipeline = std::move(entry.boundGraphicsPipeline),
             };
@@ -34,6 +37,7 @@ namespace rachis::metal
             entry.waitedDrawables.clear();
             entry.boundComputeVersions.clear();
             entry.boundGraphicsVersions.clear();
+            entry.foldedArgumentContents.clear();
             return retentions;
         }
 
@@ -256,6 +260,10 @@ namespace rachis::metal
         entry.residencyDirty = false;
         entry.residency = nil;
         entry.residentAllocations.clear();
+        entry.usedResidencySets.clear();
+        entry.argumentResidencySetCount = 0;
+        entry.foldedArgumentSets.clear();
+        entry.foldedArgumentContents.clear();
         entry.pendingBarrierAfterStages = static_cast<MTLStages>(0);
         entry.pendingBarrierBeforeStages = static_cast<MTLStages>(0);
         entry.waitedDrawables.clear();
@@ -271,6 +279,9 @@ namespace rachis::metal
         entry.graphicsPushConstantsDirty = true;
         entry.activeGraphicsPushSlice = {};
         entry.pushConstantPageIndex = 0;
+        entry.indirectScratchBuffers.clear();
+        entry.drawIndex = 0;
+        entry.drawIndexAddress = 0;
         entry.pushConstantPageOffset = 0;
         entry.boundComputePipeline.reset();
         entry.boundGraphicsPipeline.reset();
@@ -328,6 +339,9 @@ namespace rachis::metal
         entry.residencyBound = false;
         entry.residencyDirty = false;
         entry.residentAllocations.clear();
+        entry.usedResidencySets.clear();
+        entry.argumentResidencySetCount = 0;
+        entry.foldedArgumentSets.clear();
         if (entry.residency == nil)
         {
             endMetalRecording(entry);
@@ -450,6 +464,76 @@ namespace rachis::metal
         }
     }
 
+    void metalRetainBindingSetResidency(MetalCommandEntry& entry, const MetalBindingSetVersion& version) noexcept
+    {
+        const auto& argument = version.argumentNative;
+        if (argument != nullptr && argument->residency != nil && entry.command != nil &&
+            !entry.usedResidencySets.contains((__bridge const void*)argument->residency))
+        {
+            if (entry.argumentResidencySetCount < kMetalMaxCommandArgumentResidencySets)
+            {
+                static_cast<void>(entry.usedResidencySets.insertIfAbsent((__bridge const void*)argument->residency));
+                [entry.command useResidencySet:argument->residency];
+                ++entry.argumentResidencySetCount;
+            }
+            else if (version.argumentContents != nullptr &&
+                     entry.foldedArgumentSets.insertIfAbsent(version.argumentContents.get()))
+            {
+                metalRetainResidency(entry, argument->buffer);
+                if (entry.foldedArgumentContents.size() < entry.foldedArgumentContents.capacity())
+                {
+                    entry.foldedArgumentContents.push_back(version.argumentContents);
+                }
+            }
+        }
+        for (const auto& slot : version.slots)
+        {
+            if (slot.buffer != nil)
+            {
+                metalRetainResidency(entry, slot.buffer);
+            }
+            if (slot.texture != nil)
+            {
+                metalRetainResidency(entry, slot.texture);
+            }
+        }
+    }
+
+    Status metalReserveBindingSetResidency(MetalCommandEntry& entry, std::size_t versionCount)
+    {
+#ifdef RACHIS_TESTING
+        if (consumeInjectedMetalBindingResidencyReserveFailure())
+        {
+            return std::unexpected(
+                metalSelectionError(ErrorCode::outOfMemory, "Injected Metal binding-array residency failure."));
+        }
+#endif
+        try
+        {
+            detail::reserveAdditional(entry.foldedArgumentContents, versionCount);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(
+                metalSelectionError(ErrorCode::outOfMemory, "Failed to reserve Metal binding-array residency."));
+        }
+        return {};
+    }
+
+    void metalFoldArgumentResidency(MetalCommandEntry& entry) noexcept
+    {
+        for (const auto& contents : entry.foldedArgumentContents)
+        {
+            for (const auto& [key, count] : contents->residentElements)
+            {
+                if (count != 0)
+                {
+                    metalRetainResidency(entry, (__bridge id<MTLAllocation>)const_cast<void*>(key));
+                }
+            }
+        }
+    }
+
     void commitMetalResidency(MetalCommandEntry& entry) noexcept
     {
         if (entry.residency != nil && entry.residencyDirty)
@@ -521,6 +605,13 @@ namespace rachis::metal
                                                                  std::span<const std::byte> sourceBytes,
                                                                  std::uint32_t copyBytes)
     {
+#ifdef RACHIS_TESTING
+        if (consumeInjectedMetalPushConstantSliceFailure())
+        {
+            return std::unexpected(
+                metalSelectionError(ErrorCode::outOfMemory, "Injected Metal push-constant slice failure."));
+        }
+#endif
         const auto bytes = (std::min)(copyBytes, maxPushConstantBytes);
         const auto alignedBytes = metalAlignUp(std::max<std::uint32_t>(bytes, 1U), kMetalPushConstantSliceAlignment);
         if (entry.pushConstantPageIndex < entry.pushConstantPages.size() &&
@@ -1522,6 +1613,36 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Status reserveMetalFoldedArgumentLocks(const MetalSubmissionBatch& batch,
+                                                             std::vector<std::mutex*>& mutexes,
+                                                             std::vector<std::unique_lock<std::mutex>>& locks)
+        {
+            try
+            {
+                for (const auto* entry : batch.entries)
+                {
+                    if (entry == nullptr)
+                    {
+                        continue;
+                    }
+                    for (const auto& contents : entry->foldedArgumentContents)
+                    {
+                        mutexes.push_back(contents->mutex.get());
+                    }
+                }
+                std::ranges::sort(mutexes);
+                const auto duplicates = std::ranges::unique(mutexes);
+                mutexes.erase(duplicates.begin(), duplicates.end());
+                locks.reserve(mutexes.size());
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::outOfMemory, "Failed to reserve Metal binding-array residency for a submission."));
+            }
+            return {};
+        }
+
         [[nodiscard]] Status flushMetalBatchDeferredBarriers(const MetalSubmissionBatch& batch)
         {
             for (std::size_t index = 0; index < batch.entries.size(); ++index)
@@ -1623,14 +1744,17 @@ namespace rachis::metal
         }
 
 #ifdef RACHIS_TESTING
-        [[nodiscard]] Status rollBackInjectedMetalSubmitCloseFailure(MetalQueueTimeline& state,
-                                                                     const MetalSubmissionBatch& batch,
-                                                                     std::uint64_t submittedValue)
+        [[nodiscard]] Status rollBackInjectedMetalSubmitCloseFailure(
+            MetalQueueTimeline& state,
+            const MetalSubmissionBatch& batch,
+            std::uint64_t submittedValue,
+            std::vector<std::unique_lock<std::mutex>>& foldedLocks)
         {
             if (!rachis::metal::test::nextSubmitCloseFailure().exchange(false, std::memory_order_relaxed))
             {
                 return {};
             }
+            foldedLocks.clear();
             state.feedback.complete(submittedValue);
             for (std::size_t index = 0; index < batch.entries.size(); ++index)
             {
@@ -1785,6 +1909,12 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(gathered.error()));
         }
+        std::vector<std::mutex*> foldedMutexes;
+        std::vector<std::unique_lock<std::mutex>> foldedLocks;
+        if (auto reserved = reserveMetalFoldedArgumentLocks(batch, foldedMutexes, foldedLocks); !reserved)
+        {
+            return std::unexpected(std::move(reserved.error()));
+        }
         if (auto applied = applyMetalStagedQuerySlots(nativeCommands, querySlots); !applied)
         {
             return std::unexpected(std::move(applied.error()));
@@ -1807,13 +1937,19 @@ namespace rachis::metal
         }
 
         consumeMetalCommandLeases(state, batch, nativeCommands, commandBuffers);
+        for (auto* mutex : foldedMutexes)
+        {
+            foldedLocks.emplace_back(*mutex);
+        }
         for (auto* entry : batch.entries)
         {
+            metalFoldArgumentResidency(*entry);
             commitMetalResidency(*entry);
             endMetalRecording(*entry);
         }
 #ifdef RACHIS_TESTING
-        if (auto closed = rollBackInjectedMetalSubmitCloseFailure(state, batch, submittedValue); !closed)
+        waitAtMetalSubmitAfterResidencyFold();
+        if (auto closed = rollBackInjectedMetalSubmitCloseFailure(state, batch, submittedValue, foldedLocks); !closed)
         {
             return std::unexpected(std::move(closed.error()));
         }
@@ -1824,6 +1960,9 @@ namespace rachis::metal
             MTL4CommitOptions* const commitOptions = [MTL4CommitOptions new];
             addMetalSubmissionFeedbackHandler(commitOptions, native_, state.type, submittedValue);
             encodeMetalQueueWaits(*native_, waits, drawableWaits);
+#ifdef RACHIS_TESTING
+            encodeHeldMetalSubmitGpuWait(native_->device, native_->commandQueue);
+#endif
             [native_->commandQueue commit:batch.nativeBuffers.data()
                                     count:batch.nativeBuffers.size()
                                   options:commitOptions];

@@ -686,6 +686,7 @@ namespace rachis::d3d12
         predication = 1U << 12U,
         buildRaytracingAccelerationStructure = 1U << 14U,
         copyRaytracingAccelerationStructure = 1U << 15U,
+        clearUnorderedAccessView = 1U << 16U,
     };
 
     [[nodiscard]] constexpr EnhancedBarrierSync operator|(EnhancedBarrierSync left, EnhancedBarrierSync right) noexcept
@@ -883,7 +884,8 @@ namespace rachis::d3d12
             return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading |
                    EnhancedBarrierSync::pixelShading | EnhancedBarrierSync::computeShading |
                    EnhancedBarrierSync::raytracing | EnhancedBarrierSync::buildRaytracingAccelerationStructure |
-                   EnhancedBarrierSync::copyRaytracingAccelerationStructure;
+                   EnhancedBarrierSync::copyRaytracingAccelerationStructure |
+                   EnhancedBarrierSync::clearUnorderedAccessView;
         case EnhancedBarrierAccess::shaderResource:
             return EnhancedBarrierSync::all | EnhancedBarrierSync::draw | EnhancedBarrierSync::vertexShading |
                    EnhancedBarrierSync::pixelShading | EnhancedBarrierSync::computeShading |
@@ -1013,13 +1015,20 @@ namespace rachis::d3d12
             }
             else
             {
+                bool matchedVertexInput = false;
                 if (hasAny(access, Access::indexBuffer))
                 {
                     result |= EnhancedBarrierSync::indexInput;
+                    matchedVertexInput = true;
                 }
                 if (hasAny(access, Access::vertexBuffer))
                 {
                     result |= EnhancedBarrierSync::vertexShading;
+                    matchedVertexInput = true;
+                }
+                if (!matchedVertexInput)
+                {
+                    result |= EnhancedBarrierSync::indexInput | EnhancedBarrierSync::vertexShading;
                 }
             }
         }
@@ -1074,9 +1083,25 @@ namespace rachis::d3d12
         {
             result |= EnhancedBarrierSync::copyRaytracingAccelerationStructure;
         }
+        if (hasAny(stages, PipelineStage::computeShader) && hasAny(access, Access::unorderedAccess))
+        {
+            result |= EnhancedBarrierSync::clearUnorderedAccessView;
+        }
         if (access != Access::none && access != Access::common)
         {
-            result = result & compatibleEnhancedSync(translateEnhancedAccess(access));
+            const auto enhancedAccess = translateEnhancedAccess(access);
+            if (!enhancedSyncCompatibleWithAccess(result, enhancedAccess))
+            {
+                constexpr auto drawStages = EnhancedBarrierSync::draw | EnhancedBarrierSync::indexInput |
+                                            EnhancedBarrierSync::vertexShading | EnhancedBarrierSync::pixelShading |
+                                            EnhancedBarrierSync::depthStencil | EnhancedBarrierSync::renderTarget;
+                if ((result & ~drawStages) == EnhancedBarrierSync::none &&
+                    enhancedSyncCompatibleWithAccess(EnhancedBarrierSync::draw, enhancedAccess))
+                {
+                    return EnhancedBarrierSync::draw;
+                }
+                return EnhancedBarrierSync::all;
+            }
         }
         return result;
     }
@@ -1164,6 +1189,43 @@ namespace rachis::d3d12
         std::uint32_t stepCount = 0;
     };
 
+    struct EnhancedBufferAliasStep final
+    {
+        EnhancedBarrierSync syncBefore = EnhancedBarrierSync::none;
+        EnhancedBarrierSync syncAfter = EnhancedBarrierSync::none;
+        EnhancedBarrierAccess accessBefore = EnhancedBarrierAccess::noAccess;
+        EnhancedBarrierAccess accessAfter = EnhancedBarrierAccess::noAccess;
+    };
+
+    struct EnhancedBufferAliasPlan final
+    {
+        EnhancedBufferAliasStep deactivation{};
+        EnhancedBufferAliasStep activation{};
+    };
+
+    [[nodiscard]] constexpr EnhancedBufferAliasPlan planEnhancedBufferAliasActivation(
+        const BufferAliasActivation& activation) noexcept
+    {
+        const auto before = translateEnhancedSync(activation.stagesBefore, activation.accessBefore);
+        const auto after = translateEnhancedSync(activation.stagesAfter, activation.accessAfter);
+        return EnhancedBufferAliasPlan{
+            .deactivation =
+                EnhancedBufferAliasStep{
+                    .syncBefore = before,
+                    .syncAfter = after,
+                    .accessBefore = translateEnhancedAccess(activation.accessBefore),
+                    .accessAfter = EnhancedBarrierAccess::noAccess,
+                },
+            .activation =
+                EnhancedBufferAliasStep{
+                    .syncBefore = before,
+                    .syncAfter = after,
+                    .accessBefore = EnhancedBarrierAccess::noAccess,
+                    .accessAfter = translateEnhancedAccess(activation.accessAfter),
+                },
+        };
+    }
+
     [[nodiscard]] constexpr EnhancedTextureAliasPlan planEnhancedTextureAliasActivation(
         const TextureAliasActivation& activation, TextureUsage afterUsage, QueueType queueType) noexcept
     {
@@ -1171,7 +1233,7 @@ namespace rachis::d3d12
         plan.steps[0] = EnhancedTextureAliasStep{
             .target = EnhancedTextureAliasTarget::before,
             .syncBefore = translateEnhancedSync(activation.stagesBefore, activation.accessBefore),
-            .syncAfter = translateEnhancedSync(activation.stagesAfter, Access::none),
+            .syncAfter = translateEnhancedSync(activation.stagesAfter, activation.accessAfter),
             .accessBefore = translateEnhancedTextureAccess(activation.layoutBefore, activation.accessBefore),
             .accessAfter = EnhancedBarrierAccess::noAccess,
             .layoutBefore = translateEnhancedLayout(activation.layoutBefore, queueType),
@@ -1191,7 +1253,7 @@ namespace rachis::d3d12
                 depth ? EnhancedBarrierLayout::depthStencilWrite : EnhancedBarrierLayout::renderTarget;
             plan.steps[1] = EnhancedTextureAliasStep{
                 .target = EnhancedTextureAliasTarget::after,
-                .syncBefore = translateEnhancedSync(activation.stagesBefore, Access::none),
+                .syncBefore = translateEnhancedSync(activation.stagesBefore, activation.accessBefore),
                 .syncAfter = initializationSync,
                 .accessBefore = EnhancedBarrierAccess::noAccess,
                 .accessAfter = initializationAccess,
@@ -1217,7 +1279,7 @@ namespace rachis::d3d12
 
         plan.steps[1] = EnhancedTextureAliasStep{
             .target = EnhancedTextureAliasTarget::after,
-            .syncBefore = translateEnhancedSync(activation.stagesBefore, Access::none),
+            .syncBefore = translateEnhancedSync(activation.stagesBefore, activation.accessBefore),
             .syncAfter = translateEnhancedSync(activation.stagesAfter, activation.accessAfter),
             .accessBefore = EnhancedBarrierAccess::noAccess,
             .accessAfter = translateEnhancedTextureAccess(activation.layoutAfter, activation.accessAfter),

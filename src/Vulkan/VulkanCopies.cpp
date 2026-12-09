@@ -1,3 +1,6 @@
+#include "Common/VectorReserve.h"
+#include "Internal/FillAndClearValidation.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanBufferBarriers.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanResources.h"
@@ -6,6 +9,7 @@
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -123,7 +127,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr FormatFootprint formatFootprint(Format format, TextureAspect aspect) noexcept
@@ -177,6 +181,7 @@ namespace rachis::vulkan
                 footprint.depth = true;
                 break;
             case Format::d24UnormS8Uint:
+            case Format::d32FloatS8Uint:
                 footprint.depth = true;
                 footprint.stencil = true;
                 footprint.bytesPerBlock = aspect == TextureAspect::stencil ? 1 : 4;
@@ -216,9 +221,9 @@ namespace rachis::vulkan
             switch (aspect)
             {
             case TextureAspect::depth:
-                return format == Format::d32Float || format == Format::d24UnormS8Uint;
+                return detail::formatHasDepth(format);
             case TextureAspect::stencil:
-                return format == Format::d24UnormS8Uint;
+                return detail::formatHasStencil(format);
             case TextureAspect::color:
                 return !isDepthFormat(format);
             }
@@ -628,6 +633,34 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(disjoint.error()));
             }
             return copies;
+        }
+
+        [[nodiscard]] VkImageMemoryBarrier2 storageClearEntryTransition(VkImage image,
+                                                                        const VkImageSubresourceRange& range,
+                                                                        std::uint32_t layer,
+                                                                        VkImageLayout earlierLayout) noexcept
+        {
+            return VkImageMemoryBarrier2{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
+                .pNext = {},
+                .srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT,
+                .srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                .dstStageMask = VK_PIPELINE_STAGE_2_CLEAR_BIT,
+                .dstAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                .oldLayout = earlierLayout,
+                .newLayout = VK_IMAGE_LAYOUT_GENERAL,
+                .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
+                .image = image,
+                .subresourceRange =
+                    {
+                        .aspectMask = range.aspectMask,
+                        .baseMipLevel = range.baseMipLevel,
+                        .levelCount = 1,
+                        .baseArrayLayer = layer,
+                        .layerCount = 1,
+                    },
+            };
         }
 
         void retainKeepAlive(std::vector<std::shared_ptr<void>>* retained,
@@ -1278,6 +1311,238 @@ namespace rachis::vulkan
         retainKeepAlive(retained, destinationRecord->keepAlive);
         recordImageCopies(*table_, command, sourceRecord->image, destinationRecord->image, *batch);
         return {};
+    }
+
+    Status VulkanResourceAllocator::fillBuffer(VkCommandBuffer command,
+                                               BufferHandle buffer,
+                                               std::uint64_t offset,
+                                               std::uint64_t size,
+                                               std::uint32_t value,
+                                               std::vector<std::shared_ptr<void>>* retained)
+    {
+        const std::scoped_lock lock(mutex_);
+        if (table_ == nullptr || table_->vkCmdFillBuffer == nullptr || command == VK_NULL_HANDLE)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "Vulkan buffer fills are unavailable because the device table is incomplete.",
+            });
+        }
+        const auto* record = findBuffer(buffer);
+        if (record == nullptr || !record->alive || record->buffer == VK_NULL_HANDLE)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The fillBuffer buffer handle is invalid or stale.",
+            });
+        }
+        auto range = detail::resolveBufferFillRange(record->desc, offset, size);
+        if (!range)
+        {
+            return std::unexpected(std::move(range.error()));
+        }
+        recordFillBufferLocked(command, *record, offset, *range, value, retained);
+        return {};
+    }
+
+    Status VulkanResourceAllocator::clearStorageTexture(VkCommandBuffer command,
+                                                        TextureViewHandle viewHandle,
+                                                        const StorageTextureClearValue& value,
+                                                        std::vector<std::shared_ptr<void>>* retained)
+    {
+        const std::scoped_lock lock(mutex_);
+        if (table_ == nullptr || table_->vkCmdClearColorImage == nullptr || command == VK_NULL_HANDLE)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "Vulkan storage-texture clears are unavailable because the device table is incomplete.",
+            });
+        }
+        const auto* view = views_.find(viewHandle);
+        if (view == nullptr || !view->alive || view->view == VK_NULL_HANDLE)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The storage-texture clear view handle is invalid or stale.",
+            });
+        }
+        auto* texture = textures_.find(view->texture);
+        if (texture == nullptr || !texture->alive || texture->image == VK_NULL_HANDLE)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "The storage-texture clear view does not reference a live texture.",
+            });
+        }
+        auto format =
+            detail::validateStorageTextureClear(texture->desc, view->desc.usage, view->resolved.format, value);
+        if (!format)
+        {
+            return std::unexpected(std::move(format.error()));
+        }
+
+        const bool volume = texture->desc.dimension == TextureDimension::texture3D;
+        const VkImageSubresourceRange range{
+            .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
+            .baseMipLevel = view->desc.firstMipLevel,
+            .levelCount = 1,
+            .baseArrayLayer = volume ? 0U : view->desc.firstArrayLayer,
+            .layerCount = volume ? 1U : view->resolved.layerCount,
+        };
+        const auto* state = commandLayoutState(command);
+        bool transitionsCopiedLayer = false;
+        for (std::uint32_t layer = range.baseArrayLayer; layer < range.baseArrayLayer + range.layerCount; ++layer)
+        {
+            const TextureSubresource subresource{.mipLevel = range.baseMipLevel, .arrayLayer = layer};
+            if (texture->submittedLayouts == nullptr || state == nullptr)
+            {
+                continue;
+            }
+            const auto cell = static_cast<std::size_t>(layer) * texture->desc.mipLevels + range.baseMipLevel;
+            const LayoutCell key{texture->submittedLayouts.get(), cell};
+            if (!state->writeIndex.contains(key))
+            {
+                transitionsCopiedLayer = transitionsCopiedLayer || nonGeneralTransferLayout(*state, key).has_value();
+                continue;
+            }
+            const auto known = commandPublicLayout(state, key);
+            if ((known.has_value() && *known != TextureLayout::unorderedAccess) ||
+                recordedLayout(command, *texture, subresource) != VK_IMAGE_LAYOUT_GENERAL)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidState,
+                    0,
+                    "clearStorageTexture requires the unorderedAccess layout, but this command buffer leaves a "
+                    "cleared subresource in another layout.",
+                });
+            }
+        }
+        if (transitionsCopiedLayer && table_->vkCmdPipelineBarrier2 == nullptr)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidState,
+                0,
+                "Vulkan storage-texture clears are unavailable because the device table is incomplete.",
+            });
+        }
+        if (retained != nullptr)
+        {
+            detail::reserveAdditional(*retained, 2U);
+        }
+        ensureTrackedLayouts(*texture);
+        const auto mark = markCommandLayoutsLocked(command);
+        try
+        {
+            auto& commandState = commandLayouts_[command];
+            for (std::uint32_t layer = range.baseArrayLayer; layer < range.baseArrayLayer + range.layerCount; ++layer)
+            {
+                const TextureSubresource subresource{.mipLevel = range.baseMipLevel, .arrayLayer = layer};
+                const auto cell = static_cast<std::size_t>(layer) * texture->desc.mipLevels + range.baseMipLevel;
+                const LayoutCell key{texture->submittedLayouts.get(), cell};
+                const bool transition =
+                    !commandState.writeIndex.contains(key) && nonGeneralTransferLayout(commandState, key).has_value();
+                if (cell < texture->submittedLayouts->size() && !commandPublicLayout(&commandState, key).has_value())
+                {
+                    commandState.entries.push_back(LayoutEntryRequirement{
+                        .submittedPublic = texture->submittedPublicLayouts,
+                        .index = cell,
+                        .layout = TextureLayout::unorderedAccess,
+                        .subresource = subresource,
+                    });
+                }
+                if (transition)
+                {
+                    stageLayoutWrite(commandState,
+                                     {
+                                         .submitted = texture->submittedLayouts,
+                                         .index = cell,
+                                         .layout = VK_IMAGE_LAYOUT_GENERAL,
+                                         .submittedPublic = texture->submittedPublicLayouts,
+                                         .publicLayout = TextureLayout::unorderedAccess,
+                                     });
+                }
+                recordTransferRequirementLocked(command,
+                                                *texture,
+                                                subresource,
+                                                VK_IMAGE_LAYOUT_GENERAL,
+                                                validation_detail::SubresourceTransferUse::copyDestination);
+            }
+        }
+        catch (...)
+        {
+            rollBackCommandLayoutsLocked(command, mark);
+            throw;
+        }
+        const std::array swapchainLeases{texture->swapchainLease};
+        if (auto referenced = retainSwapchainImagesLocked(command, swapchainLeases); !referenced)
+        {
+            rollBackCommandLayoutsLocked(command, mark);
+            return referenced;
+        }
+        retainKeepAlive(retained, view->keepAlive);
+        retainKeepAlive(retained, texture->keepAlive);
+        if (transitionsCopiedLayer)
+        {
+            recordStorageClearEntryTransitionsLocked(command, *texture, range, mark);
+        }
+
+        VkClearColorValue clear{};
+        switch (format->type)
+        {
+        case StorageTextureClearType::float32:
+            std::ranges::copy(value.float32, std::begin(clear.float32));
+            break;
+        case StorageTextureClearType::uint32:
+            std::ranges::copy(value.uint32, std::begin(clear.uint32));
+            break;
+        case StorageTextureClearType::sint32:
+            std::ranges::copy(value.sint32, std::begin(clear.int32));
+            break;
+        }
+        table_->vkCmdClearColorImage(command, texture->image, VK_IMAGE_LAYOUT_GENERAL, &clear, 1, &range);
+        return {};
+    }
+
+    void VulkanResourceAllocator::recordStorageClearEntryTransitionsLocked(VkCommandBuffer command,
+                                                                           TextureRecord& texture,
+                                                                           const VkImageSubresourceRange& range,
+                                                                           const CommandLayoutMark& mark)
+    {
+        const auto* state = commandLayoutState(command);
+        if (state == nullptr || texture.submittedLayouts == nullptr)
+        {
+            return;
+        }
+        for (std::uint32_t layer = range.baseArrayLayer; layer < range.baseArrayLayer + range.layerCount; ++layer)
+        {
+            const LayoutCell key{texture.submittedLayouts.get(),
+                                 static_cast<std::size_t>(layer) * texture.desc.mipLevels + range.baseMipLevel};
+            const auto staged = state->writeIndex.find(key);
+            const auto earlier = nonGeneralTransferLayout(*state, key);
+            if (staged == state->writeIndex.end() || staged->second < mark.writes || !earlier.has_value())
+            {
+                continue;
+            }
+            const auto barrier = storageClearEntryTransition(texture.image, range, layer, *earlier);
+            noteBarrierOldLayoutLocked(command, texture, barrier.subresourceRange, barrier.oldLayout);
+            const VkDependencyInfo dependency{
+                .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                .pNext = {},
+                .dependencyFlags = {},
+                .memoryBarrierCount = 0,
+                .pMemoryBarriers = nullptr,
+                .bufferMemoryBarrierCount = 0,
+                .pBufferMemoryBarriers = nullptr,
+                .imageMemoryBarrierCount = 1,
+                .pImageMemoryBarriers = &barrier,
+            };
+            table_->vkCmdPipelineBarrier2(command, &dependency);
+        }
     }
 
     Result<VulkanResourceAllocator::NativeTexture> VulkanResourceAllocator::nativeTexture(
