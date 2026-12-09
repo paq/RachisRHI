@@ -86,6 +86,74 @@ namespace rachis
             return Format::bc7RgbaUnormSrgb;
         case Format::bc7RgbaUnormSrgb:
             return Format::bc7RgbaUnorm;
+        case Format::etc2Rgb8Unorm:
+            return Format::etc2Rgb8UnormSrgb;
+        case Format::etc2Rgb8UnormSrgb:
+            return Format::etc2Rgb8Unorm;
+        case Format::etc2Rgb8A1Unorm:
+            return Format::etc2Rgb8A1UnormSrgb;
+        case Format::etc2Rgb8A1UnormSrgb:
+            return Format::etc2Rgb8A1Unorm;
+        case Format::etc2Rgba8Unorm:
+            return Format::etc2Rgba8UnormSrgb;
+        case Format::etc2Rgba8UnormSrgb:
+            return Format::etc2Rgba8Unorm;
+        case Format::astc4x4Unorm:
+            return Format::astc4x4UnormSrgb;
+        case Format::astc4x4UnormSrgb:
+            return Format::astc4x4Unorm;
+        case Format::astc5x4Unorm:
+            return Format::astc5x4UnormSrgb;
+        case Format::astc5x4UnormSrgb:
+            return Format::astc5x4Unorm;
+        case Format::astc5x5Unorm:
+            return Format::astc5x5UnormSrgb;
+        case Format::astc5x5UnormSrgb:
+            return Format::astc5x5Unorm;
+        case Format::astc6x5Unorm:
+            return Format::astc6x5UnormSrgb;
+        case Format::astc6x5UnormSrgb:
+            return Format::astc6x5Unorm;
+        case Format::astc6x6Unorm:
+            return Format::astc6x6UnormSrgb;
+        case Format::astc6x6UnormSrgb:
+            return Format::astc6x6Unorm;
+        case Format::astc8x5Unorm:
+            return Format::astc8x5UnormSrgb;
+        case Format::astc8x5UnormSrgb:
+            return Format::astc8x5Unorm;
+        case Format::astc8x6Unorm:
+            return Format::astc8x6UnormSrgb;
+        case Format::astc8x6UnormSrgb:
+            return Format::astc8x6Unorm;
+        case Format::astc8x8Unorm:
+            return Format::astc8x8UnormSrgb;
+        case Format::astc8x8UnormSrgb:
+            return Format::astc8x8Unorm;
+        case Format::astc10x5Unorm:
+            return Format::astc10x5UnormSrgb;
+        case Format::astc10x5UnormSrgb:
+            return Format::astc10x5Unorm;
+        case Format::astc10x6Unorm:
+            return Format::astc10x6UnormSrgb;
+        case Format::astc10x6UnormSrgb:
+            return Format::astc10x6Unorm;
+        case Format::astc10x8Unorm:
+            return Format::astc10x8UnormSrgb;
+        case Format::astc10x8UnormSrgb:
+            return Format::astc10x8Unorm;
+        case Format::astc10x10Unorm:
+            return Format::astc10x10UnormSrgb;
+        case Format::astc10x10UnormSrgb:
+            return Format::astc10x10Unorm;
+        case Format::astc12x10Unorm:
+            return Format::astc12x10UnormSrgb;
+        case Format::astc12x10UnormSrgb:
+            return Format::astc12x10Unorm;
+        case Format::astc12x12Unorm:
+            return Format::astc12x12UnormSrgb;
+        case Format::astc12x12UnormSrgb:
+            return Format::astc12x12Unorm;
         default:
             return Format::unknown;
         }

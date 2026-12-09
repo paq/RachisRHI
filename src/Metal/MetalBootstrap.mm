@@ -89,6 +89,23 @@ namespace rachis::metal
             properties.sampleCounts = rachis::SampleCountMask::x1;
             return properties;
         }
+        if (rachis::detail::formatIsEtc2(format) || rachis::detail::formatIsAstc(format))
+        {
+            // Every Apple-family GPU decodes ETC2, EAC, and ASTC LDR; Intel and AMD Macs decode neither.
+            if (![device supportsFamily:MTLGPUFamilyApple2])
+            {
+                return properties;
+            }
+            properties.features = rachis::FormatFeature::texture2D | rachis::FormatFeature::cube |
+                                  rachis::FormatFeature::sampled | rachis::FormatFeature::filterable |
+                                  rachis::FormatFeature::copySource | rachis::FormatFeature::copyDestination;
+            if (formatAllowsViewReinterpretation(format))
+            {
+                properties.features |= rachis::FormatFeature::viewFormatReinterpretation;
+            }
+            properties.sampleCounts = rachis::SampleCountMask::x1;
+            return properties;
+        }
 
         const auto deviceSamples = sampleCountsForDevice(device);
         const auto nonEmptySamples =
@@ -686,7 +703,7 @@ namespace rachis::metal
 
         [[nodiscard]] std::vector<FormatProperties> probeAllFormats(id<MTLDevice> selected)
         {
-            std::vector<FormatProperties> formats(static_cast<std::size_t>(Format::d32FloatS8Uint) + 1);
+            std::vector<FormatProperties> formats(detail::formatCount);
             for (std::size_t i = 0; i < formats.size(); ++i)
             {
                 formats[i] = probeFormat(selected, static_cast<Format>(i));
