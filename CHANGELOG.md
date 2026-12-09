@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Texture formats (C ABI version 7, appended after `RACHIS_FORMAT_D32_FLOAT_S8_UINT`):
+  - `Format::d16Unorm` / `RACHIS_FORMAT_D16_UNORM`: 16-bit depth attachment that can be sampled, on Direct3D 12, Metal, and Vulkan.
+  - ETC2 and EAC: `etc2Rgb8Unorm`, `etc2Rgb8A1Unorm`, `etc2Rgba8Unorm` with sRGB variants, and `eacR11Unorm`, `eacR11Snorm`, `eacRg11Unorm`, `eacRg11Snorm` (`RACHIS_FORMAT_ETC2_*`, `RACHIS_FORMAT_EAC_*`).
+  - ASTC LDR from 4x4 to 12x12 blocks in UNORM and sRGB (`astc<w>x<h>Unorm`, `astc<w>x<h>UnormSrgb`, `RACHIS_FORMAT_ASTC_<w>X<h>_UNORM[_SRGB]`).
+  - The compressed formats are sampled and copy formats. `queryFormatProperties` reports them per device: Apple-family GPUs support them on Metal and on Vulkan through MoltenVK, Direct3D 12 supports neither family, and `createTexture` fails with `ErrorCode::unsupported` where a format is missing. Vulkan enables `textureCompressionETC2` and `textureCompressionASTC_LDR` when available.
+  - Copies and transfer layouts count blocks, including the non-square ASTC block sizes.
+
 ## 0.6.0
 
 - C ABI version 6 (`RACHIS_ABI_VERSION` 6, `librachis.so.6` / `librachis.6.dylib`):
