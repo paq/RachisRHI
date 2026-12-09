@@ -7,6 +7,7 @@ The C ABI lives in the `rachis` shared library (`Rachis::C` in CMake) and export
 ## Contents
 
 - [Version](#version)
+- [Runtime shader modules](#runtime-shader-modules)
 - [Creating a device](#creating-a-device)
 - [Descriptors and errors](#descriptors-and-errors)
 - [Coverage](#coverage)
@@ -27,6 +28,17 @@ The C ABI lives in the `rachis` shared library (`Rachis::C` in CMake) and export
 ## Version
 
 Call `rachis_abi_version()` before creating a device and abort unless it equals the `RACHIS_ABI_VERSION` your module compiled against. ABI versions are not backwards-compatible.
+
+## Runtime shader modules
+
+`rachis_shader_module_desc::code_format` selects the code in `bytecode`, as `ShaderModuleDesc::codeFormat` does in C++ (see [Using: Runtime shader modules](using.md#runtime-shader-modules)):
+
+- `RACHIS_SHADER_CODE_SPIRV`: SPIR-V words. Vulkan uses them as is and Metal translates them to Metal Shading Language and compiles that. Direct3D 12 returns `RACHIS_STATUS_UNSUPPORTED`.
+- `RACHIS_SHADER_CODE_METAL_SOURCE`: Metal Shading Language text, Metal only. Give one `rachis_metal_source_binding` (set, binding, and the Metal argument-table index of its first element) for each entry of `bindings`, and the push-constant buffer index in `metal_push_constant_buffer_index`. The C ABI does not take stage inputs and outputs, so pipelines skip the stage-linkage check for these modules.
+
+With `reflect_interface` set, leave `bindings`, `push_constants`, `vertex_input_locations`, the workgroup size, and `draw_index` zero: the module derives them from its SPIR-V. `rachis_shader_module_get_interface` reports the interface of any module. Set `struct_size`, and point `bindings` at an array of `binding_capacity` elements, or pass `NULL` and `0` to read only `binding_count`; the call writes at most `binding_capacity` bindings and always sets `binding_count`, `push_constant_size` (the end of the last push-constant range), the workgroup size (zero outside compute, task, and mesh shaders), and `draw_index`.
+
+`specialization_constants` on the module gives default values for its SPIR-V specialization constants or Metal function constants, and on `rachis_compute_pipeline_desc` and `rachis_graphics_pipeline_desc` overrides them for one pipeline. Each `rachis_specialization_constant` holds an ID, a `RACHIS_SPECIALIZATION_*` format, and the value's 32 bits (`0` or `1` for booleans, the IEEE-754 bits for `FLOAT32`).
 
 ## Creating a device
 
@@ -74,6 +86,7 @@ For a complete end-to-end C sample (buffer upload, copy, submit, wait, readback)
   - Bytecode must already be compiled for the selected backend.
   - **Vulkan SPIR-V** must pass `spirv-val`. The backend validates structural elements it reflects (function boundaries, entry points, declared interface, and targets of entry points/execution modes/calls/names/decorations) rather than the entire module. Compile HLSL with `dxc -fvk-support-nonzero-base-vertex -fvk-support-nonzero-base-instance` so `SV_VertexID` and `SV_InstanceID` start at `0` as on D3D12 (see [Shaders](using.md#shaders)).
   - **Metal** requires a packed Metal library (`.metallib` plus reflection) produced by `RachisShaderBinaryTool`; passing a plain `.metallib` fails with `RACHIS_STATUS_INVALID_ARGUMENT`. Since `rachis_add_shader` generates C++ headers, pure C modules invoke `RachisShaderBinaryTool` directly (see [Shaders](using.md#shaders)).
+  - These rules apply to `RACHIS_SHADER_CODE_NATIVE`. [Runtime shader modules](#runtime-shader-modules) take SPIR-V or Metal Shading Language instead.
 - **Buffer I/O size:** `rachis_buffer_write` and `rachis_buffer_read` copy `size` bytes literally and reject `RACHIS_WHOLE_SIZE` (which is valid only where this page says so: buffer bindings, barriers, `rachis_buffer_map`, and mapped ranges).
 
 ## Coverage
@@ -86,6 +99,7 @@ Supported C ABI surface:
 - Render passes with `load`, `clear`, or `discard` load ops and `store`
 - Buffer, texture-view, and sampler bindings, including partially bound, variable-count, and update-after-bind binding arrays (`rachis_binding_set_update`)
 - Vertex, pixel, task, mesh, and compute shader modules; graphics, mesh, and compute pipelines (including `draw_index`, stencil state, and `required_subgroup_size`); graphics and compute push constants; viewport, scissor, dynamic stencil reference (`rachis_command_set_stencil_reference`), direct and indirect draws, direct and indirect dispatches, and direct and indirect mesh dispatches
+- Runtime shader modules from SPIR-V (Vulkan and Metal) or Metal Shading Language (Metal), interfaces derived from SPIR-V (`rachis_shader_module_get_interface`), and specialization constants on modules and pipelines (see [Runtime shader modules](#runtime-shader-modules))
 - Conditional execution scopes (`rachis_command_begin_conditional_execution` / `rachis_command_end_conditional_execution`)
 - Vertex buffer layouts, vertex and index buffer binding, and indexed draws
 - Device capabilities (`rachis_device_query_capabilities`) and per-format property queries (`rachis_device_query_format_properties`)
