@@ -2416,6 +2416,23 @@ namespace rachis::d3d12
 
     Result<ShaderModuleHandle> PipelineManager::createShaderModule(const ShaderModuleDesc& desc)
     {
+        if (desc.codeFormat != ShaderCodeFormat::native)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 creates shader modules from DXIL only; SPIR-V and Metal Shading Language are not "
+                "supported.",
+            });
+        }
+        if (desc.reflectInterface)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 cannot derive a shader interface from DXIL; declare shaderInterface.",
+            });
+        }
         const bool hasDirectBytecode = !desc.bytecode.empty();
         const bool hasLibrary = desc.library.isValid();
         if (!isSingleShaderStage(desc.stage) || desc.entryPoint.empty() || hasDirectBytecode == hasLibrary)
@@ -2954,6 +2971,14 @@ namespace rachis::d3d12
 
     Result<PipelineHandle> PipelineManager::createComputePipeline(const ComputePipelineDesc& desc)
     {
+        if (!desc.specializationConstants.empty())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 has no specialization constants; select a precompiled variant from a shader library.",
+            });
+        }
         if (!isValidPipelineCachePolicy(desc.cachePolicy))
         {
             return std::unexpected(Error{
@@ -4372,6 +4397,14 @@ namespace rachis::d3d12
 
     Result<PipelineHandle> PipelineManager::createGraphicsPipeline(const GraphicsPipelineDesc& desc)
     {
+        if (!desc.specializationConstants.empty())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 has no specialization constants; select a precompiled variant from a shader library.",
+            });
+        }
         auto descValidation = impl_->validateGraphicsPipelineDesc(desc);
         if (!descValidation)
         {
@@ -4454,6 +4487,14 @@ namespace rachis::d3d12
 
     Result<PipelineCompilationHandle> PipelineManager::beginComputePipelineCompilation(const ComputePipelineDesc& desc)
     {
+        if (!desc.specializationConstants.empty())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 has no specialization constants; select a precompiled variant from a shader library.",
+            });
+        }
         OwnedComputePipelineDesc owned(desc);
         auto record = std::make_shared<PipelineCompilationRecord>();
         auto job = std::make_shared<PipelineCompilationJob>(PipelineCompilationJob{
@@ -4495,6 +4536,14 @@ namespace rachis::d3d12
     Result<PipelineCompilationHandle> PipelineManager::beginGraphicsPipelineCompilation(
         const GraphicsPipelineDesc& desc)
     {
+        if (!desc.specializationConstants.empty())
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 has no specialization constants; select a precompiled variant from a shader library.",
+            });
+        }
         OwnedGraphicsPipelineDesc owned(desc);
         auto record = std::make_shared<PipelineCompilationRecord>();
         auto job = std::make_shared<PipelineCompilationJob>(PipelineCompilationJob{
