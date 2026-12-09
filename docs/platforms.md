@@ -43,7 +43,7 @@ The table below shows which backends *can* report each feature (subject to adapt
 | `DeviceCapabilities` field | Direct3D 12 | Vulkan | Metal |
 | --- | --- | --- | --- |
 | `rayTracing`, `rayQuery` | Yes | Yes | No |
-| `meshShaders`, `taskShaders` | Yes | Yes | No |
+| `meshShaders`, `taskShaders` | Yes | Yes | Yes |
 | `geometryShaders`, `tessellationShaders` | Yes | Yes | No |
 | `variableRateShading`, `variableRateShadingTier2` | Yes | Yes | No |
 | `sparseBuffers`, `sparseTextures` | Yes | No | No |
@@ -175,15 +175,15 @@ A binding layout entry with `BindingFlag::variableDescriptorCount` gets its size
 
 | Limit field | Applies to | Direct3D 12 | Vulkan | Metal |
 | --- | --- | --- | --- | --- |
-| `maxVariableBufferDescriptors` | `uniformBuffer`, `readOnlyStorageBuffer`, `storageBuffer` | `868,928` | Min of resource limit and stage/set uniform-buffer quota (e.g., `12` when stage limit is `15`) | `31` |
-| `maxVariableSamplerDescriptors` | `sampler` | — | Device sampler quota | `16` |
-| `maxVariableResourceDescriptors` | Other types (`sampledTexture`, `storageTexture`, etc.) | `868,928` | Device resource quota (e.g., `65,536`) | `128` |
+| `maxVariableBufferDescriptors` | `uniformBuffer`, `readOnlyStorageBuffer`, `storageBuffer` | `868,928` | Min of resource limit and stage/set uniform-buffer quota (e.g., `12` when stage limit is `15`) | `500,000` |
+| `maxVariableSamplerDescriptors` | `sampler` | — | Device sampler quota | `1,024` (`996` before Apple9) |
+| `maxVariableResourceDescriptors` | Other types (`sampledTexture`, `storageTexture`, etc.) | `868,928` | Device resource quota (e.g., `65,536`) | `500,000` |
 
 Rules and caveats:
 - **Shared capacity:** A set reaches the full limit only when the variable-count entry is alone in its layout; other entries in the layout consume slots from the same argument table or heap.
-- **Metal argument tables:** Each Metal shader stage has `31` buffer, `128` texture, and `16` sampler slots (`createBindingSet` rejects larger arrays with `ErrorCode::invalidArgument`). A binding at slot `b` holds at most `limit - b` entries. A stage's `31` buffer slots are shared across all buffer bindings visible to that stage across all sets, one slot for push constants (if visible to that stage), and vertex buffers in the vertex stage.
-- **Size buffer arrays correctly:** On D3D12, buffers and other resources share the `868,928`-descriptor heap range (`maxBindingPoolResourceDescriptors`), whereas on Vulkan and Metal `maxVariableBufferDescriptors` can be much smaller than `maxVariableResourceDescriptors`. Sizing a buffer array from `maxVariableResourceDescriptors` causes `createBindingSet` to fail with `ErrorCode::invalidArgument` on Metal or on Vulkan devices with tighter uniform-buffer limits. **Always size buffer arrays from `maxVariableBufferDescriptors`.**
-- The C ABI exposes neither variable-count binding arrays nor device limits.
+- **Metal argument buffers vs. argument tables:** Variable-count arrays on Metal use argument buffers (up to `500,000` resources or buffers per set, `1,000,000` textures per stage, and `maxVariableSamplerDescriptors` samplers per set). Non-variable sets bind directly to each stage's `31` buffer, `128` texture, and `16` sampler argument-table slots, where buffer slots are shared across all buffer bindings visible to that stage across all sets, push constants, and vertex buffers.
+- **Size buffer arrays correctly:** On D3D12, buffers and other resources share the `868,928`-descriptor heap range (`maxBindingPoolResourceDescriptors`), whereas on Vulkan `maxVariableBufferDescriptors` can be much smaller than `maxVariableResourceDescriptors` on devices with tighter uniform-buffer limits. **Always size buffer arrays from `maxVariableBufferDescriptors`.**
+- The C ABI exposes variable-count and update-after-bind binding arrays together with `max_variable_resource_descriptors`, `max_variable_buffer_descriptors`, and `max_variable_sampler_descriptors` in `rachis_device_capabilities`.
 
 ## Vulkan on macOS
 
@@ -198,3 +198,4 @@ Known MoltenVK / `VK_KHR_portability_subset` caveats and workarounds:
 - **Barrier source stage workaround (MoltenVK 1.4.2):** With Metal argument buffers, MoltenVK 1.4.2 drops execution-dependency chains (a barrier waits only on its own source stages, risking races like a copy waiting on a pixel shader before an earlier compute `generateMipmaps` finishes). On `VK_KHR_portability_subset` devices, RachisRHI records all texture, buffer, global, and alias-activation barriers with `VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT` as the source stage mask regardless of `stagesBefore`.
 - **Dynamic buffer pipeline translation workaround (MoltenVK 1.4.2):** With Metal argument buffers, MoltenVK 1.4.2 reuses the Metal translation of a SPIR-V module across pipelines even when layouts differ in dynamic buffers, causing dynamic offsets to read from `0`. On `VK_KHR_portability_subset` devices, pipelines whose layouts contain a dynamic buffer are built from private copies of their shader modules without the native pipeline cache (`PipelineCacheKey` is still tracked, but MoltenVK compiles those shaders on every creation).
 - **Vertex stride alignment:** When `VK_KHR_portability_subset` reports `minVertexInputBindingStrideAlignment`, graphics pipelines with non-multiple vertex strides fail with `ErrorCode::unsupported`.
+- **Independent stencil reference:** `independentFrontAndBackStencilReference` follows `VK_KHR_portability_subset`'s `separateStencilMaskRef`.

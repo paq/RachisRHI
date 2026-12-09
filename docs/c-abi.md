@@ -79,15 +79,16 @@ For a complete end-to-end C sample (buffer upload, copy, submit, wait, readback)
 ## Coverage
 
 Supported C ABI surface:
-- Buffers, textures, texture leases, and texture views
+- Buffers, textures (all 49 `RACHIS_FORMAT_*` formats), texture leases, and texture views
 - Buffer mapping, with flush and invalidate for mapped ranges
-- Buffer copies and bidirectional buffer-texture copies
+- Buffer copies, bidirectional buffer-texture copies, buffer fills (`rachis_command_fill_buffer`), and storage-texture clears (`rachis_command_clear_storage_texture`)
 - Global, buffer, and texture barriers
 - Render passes with `load`, `clear`, or `discard` load ops and `store`
-- Buffer, texture-view, and sampler bindings
-- Vertex, pixel, and compute shader modules; graphics and compute pipelines; graphics and compute push constants; viewport, scissor, draw, and dispatch
+- Buffer, texture-view, and sampler bindings, including partially bound, variable-count, and update-after-bind binding arrays (`rachis_binding_set_update`)
+- Vertex, pixel, task, mesh, and compute shader modules; graphics, mesh, and compute pipelines (including `draw_index`, stencil state, and `required_subgroup_size`); graphics and compute push constants; viewport, scissor, dynamic stencil reference (`rachis_command_set_stencil_reference`), direct and indirect draws, direct and indirect dispatches, and direct and indirect mesh dispatches
+- Conditional execution scopes (`rachis_command_begin_conditional_execution` / `rachis_command_end_conditional_execution`)
 - Vertex buffer layouts, vertex and index buffer binding, and indexed draws
-- Device capabilities for mapping, vertex input, buffer binding limits, and swapchain view formats
+- Device capabilities (`rachis_device_query_capabilities`) and per-format property queries (`rachis_device_query_format_properties`)
 - Texture and swapchain view formats
 - Timestamp queries, valid bits, and CPU-clock calibration
 - Adapter identification and runtime memory budget
@@ -95,16 +96,18 @@ Supported C ABI surface:
 
 ### C++-only features and stage rules
 
-- **Not exposed in C ABI:** Shared resources and cross-device ownership transfers (C ABI barriers always use `OwnershipTransfer::none`), variable-count binding arrays, device limits other than the vertex-input and buffer binding limits, indirect draws, stencil state, and optional pipeline stages (geometry, tessellation, mesh, task, ray tracing).
-- **Stage masks (`visibility` and push constants):** Combine `RACHIS_SHADER_VERTEX`, `RACHIS_SHADER_PIXEL`, and `RACHIS_SHADER_COMPUTE` (or `RACHIS_SHADER_ALL` for all three). `0` or unknown bits return `RACHIS_STATUS_INVALID_ARGUMENT`.
+- **Not exposed in C ABI:** Shared resources and cross-device ownership transfers (C ABI barriers always use `OwnershipTransfer::none`), acceleration structures and ray tracing, geometry and tessellation stages, multisample resolves, placed/sparse resources, sampler feedback, variable-rate shading, and device limits not present in `rachis_device_capabilities`.
+- **Stage masks (`visibility` and push constants):** Combine `RACHIS_SHADER_VERTEX`, `RACHIS_SHADER_PIXEL`, `RACHIS_SHADER_COMPUTE`, `RACHIS_SHADER_TASK`, and `RACHIS_SHADER_MESH` (or `RACHIS_SHADER_ALL` for all five). `0` or unknown bits return `RACHIS_STATUS_INVALID_ARGUMENT`.
 - **Push constants:**
   - `rachis_command_set_graphics_push_constants` requires graphics stage bits only (including `RACHIS_SHADER_COMPUTE` fails with `RACHIS_STATUS_INVALID_ARGUMENT`) and a bound graphics pipeline inside a render pass.
   - `rachis_command_set_compute_push_constants` requires a bound compute pipeline (otherwise returns `RACHIS_STATUS_INVALID_STATE`).
   - Both require `offset` to be a multiple of `4`, `size` to be a nonzero multiple of `4`, and `offset + size <= 128`.
+- **Stencil state:** A zero-initialized `rachis_depth_stencil_state` leaves `stencil_test_enabled == 0` (stencil off). When setting `stencil_test_enabled = 1`, set `front_face`/`back_face` compare ops and nonzero `stencil_read_mask`/`stencil_write_mask` explicitly—zero leaves compare `RACHIS_COMPARE_NEVER` and both masks `0`, unlike the C++ defaults (`always` and `0xFF`). Face ops and masks are validated even when `stencil_test_enabled == 0`.
+- **Conditional execution predicates:** `rachis_conditional_execution_desc` references an 8-byte `uint64_t` slot aligned to 8 bytes in a `RACHIS_BUFFER_PREDICATE` buffer. Direct3D 12 compares all 64 bits while Vulkan (`VK_EXT_conditional_rendering`) reads the low 32 bits; keep the upper 32 bits zero for portable results.
 
 ## Device capabilities
 
-`rachis_device_query_capabilities` fills a `rachis_device_capabilities` (set `struct_size` first). The values do not change during the life of the device and stay readable after device loss.
+`rachis_device_query_capabilities` fills a `rachis_device_capabilities` (set `struct_size` first). The values do not change during the life of the device and stay readable after device loss. `rachis_device_query_format_properties` fills a `rachis_format_properties` (features, sample counts, and resolve modes) for any `RACHIS_FORMAT_*` value.
 
 | Field | Meaning |
 | --- | --- |
@@ -120,6 +123,13 @@ Supported C ABI surface:
 | `max_uniform_buffer_binding_size` | Largest `size`, in bytes, of a uniform buffer binding |
 | `min_storage_buffer_offset_alignment` | Minimum storage buffer binding `offset` alignment, in bytes |
 | `swapchain_view_formats` | Nonzero when `rachis_swapchain_desc::view_formats` is supported (Direct3D 12, Metal, and Vulkan with `VK_KHR_swapchain_mutable_format`) |
+| `indirect_*`, `multi_*`, `dispatch_indirect_count`, `draw_indirect_count`, `shader_draw_index`, `max_draw_indirect_count` | Indirect draw/dispatch support, draw-index support, and maximum draw count per indirect batch |
+| `conditional_execution` | Nonzero when `rachis_command_begin_conditional_execution` / `rachis_command_end_conditional_execution` are supported |
+| `mesh_shaders`, `task_shaders`, `max_task_*`, `max_mesh_*` | Mesh/task pipeline support and workgroup/output limits |
+| `partially_bound_binding_arrays`, `variable_descriptor_count_binding_arrays`, `update_after_bind_binding_arrays`, `max_variable_*` | Binding-array feature flags and per-set variable-array limits |
+| `shader_int64`, `shader_int64_atomic_*` | 64-bit integer shader support and group-shared, typed-resource, and storage-buffer 64-bit atomic support |
+| `subgroup_operations`, `subgroup_min_size`, `subgroup_max_size`, `subgroup_required_size_stages` | Subgroup support, size bounds, and stages accepting `required_subgroup_size` |
+| `independent_front_and_back_stencil_reference` | Nonzero when `rachis_command_set_stencil_reference` accepts `RACHIS_STENCIL_FACE_FRONT` and `RACHIS_STENCIL_FACE_BACK` separately |
 
 ## Mapped buffers
 

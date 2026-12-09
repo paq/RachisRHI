@@ -269,7 +269,8 @@ RachisShaderBinaryTool cook-metallib \
 On Vulkan, binding visibility masks, push-constant stage masks, and pipeline barriers ignore unsupported optional shader stages as long as at least one supported stage remains (`ShaderStage::all` and `ShaderStage::allGraphics` always work). Passing a stage mask containing **only** unsupported stages fails with `ErrorCode::unsupported`.
 
 Similarly, barriers whose `stagesBefore` or `stagesAfter` mask contains no supported stage (or whose `Access` flags belong exclusively to unsupported stages) return `ErrorCode::unsupported`. Specifically on Vulkan:
-- `conditionalExecution`, `streamOutput`, and `accelerationStructureCopy` are rejected as unsupported when targeted exclusively.
+- `streamOutput` and `accelerationStructureCopy` are rejected as unsupported when targeted exclusively.
+- `conditionalExecution` requires `DeviceCapabilities::conditionalExecution` (`VK_EXT_conditional_rendering`).
 - `Access::shadingRateSource` requires `DeviceCapabilities::variableRateShadingTier2`.
 
 ### Stage inputs and outputs
