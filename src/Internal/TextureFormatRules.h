@@ -157,6 +157,13 @@ namespace rachis::detail
     inline constexpr FormatFeature depthTextureDimensionFeatures =
         FormatFeature::texture1D | FormatFeature::texture2D | FormatFeature::cube;
 
+    // A format that supports no texture dimension is unsupported, so it reports no other
+    // capability either: no view reinterpretation, sample counts, or resolve modes.
+    [[nodiscard]] constexpr FormatProperties withoutUnsupportedCapabilities(const FormatProperties& properties) noexcept
+    {
+        return hasAny(properties.features, allTextureDimensionFeatures) ? properties : FormatProperties{};
+    }
+
     [[nodiscard]] constexpr FormatFeature textureDimensionFeature(TextureDimension dimension) noexcept
     {
         switch (dimension)

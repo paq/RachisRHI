@@ -4162,6 +4162,8 @@ TEST_CASE("C ABI D16, ETC2, EAC, and ASTC formats are appended and match their f
         desc.mip_levels = 1;
         desc.sample_count = 1;
         rachis_handle texture = 0;
+        CHECK(properties.features == 0U);
+        CHECK(properties.sample_counts == 0U);
         CHECK(rachis_texture_create(device.get(), &desc, &texture, &error) == RACHIS_STATUS_UNSUPPORTED);
         CHECK(texture == 0);
     }

@@ -17,6 +17,7 @@
 #include "Internal/CommandBufferAccess.h"
 #include "Internal/DeviceAccess.h"
 #include "Internal/DeviceIdentity.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/TimelinePointAccess.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -1216,4 +1217,26 @@ TEST_CASE("deviceTokenSource is process-global monotonic and Device::submit hand
     const auto budgetsOom = device.queryMemoryBudgets();
     REQUIRE_FALSE(budgetsOom.has_value());
     CHECK(budgetsOom.error().code == ErrorCode::outOfMemory);
+}
+
+TEST_CASE("Format properties without a texture dimension report no capability", "[size:small][core][formats]")
+{
+    using rachis::FormatFeature;
+    const rachis::FormatProperties orphan{
+        .features = FormatFeature::viewFormatReinterpretation | FormatFeature::copySource,
+        .sampleCounts = rachis::SampleCountMask::x1,
+        .colorResolveModes = rachis::ResolveModeMask::average,
+    };
+    const auto cleared = rachis::detail::withoutUnsupportedCapabilities(orphan);
+    CHECK(cleared.features == FormatFeature::none);
+    CHECK(cleared.sampleCounts == rachis::SampleCountMask::none);
+    CHECK(cleared.colorResolveModes == rachis::ResolveModeMask::none);
+
+    const rachis::FormatProperties supported{
+        .features = FormatFeature::texture2D | FormatFeature::sampled | FormatFeature::viewFormatReinterpretation,
+        .sampleCounts = rachis::SampleCountMask::x1,
+    };
+    const auto kept = rachis::detail::withoutUnsupportedCapabilities(supported);
+    CHECK(kept.features == supported.features);
+    CHECK(kept.sampleCounts == supported.sampleCounts);
 }

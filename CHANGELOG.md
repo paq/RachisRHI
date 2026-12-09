@@ -8,6 +8,7 @@
   - ASTC LDR from 4x4 to 12x12 blocks in UNORM and sRGB (`astc<w>x<h>Unorm`, `astc<w>x<h>UnormSrgb`, `RACHIS_FORMAT_ASTC_<w>X<h>_UNORM[_SRGB]`).
   - The compressed formats are sampled and copy formats. `queryFormatProperties` reports them per device: Apple-family GPUs support them on Metal and on Vulkan through MoltenVK, Direct3D 12 supports neither family, and `createTexture` fails with `ErrorCode::unsupported` where a format is missing. Vulkan enables `textureCompressionETC2` and `textureCompressionASTC_LDR` when available.
   - Copies and transfer layouts count blocks, including the non-square ASTC block sizes.
+- `queryFormatProperties` / `rachis_device_query_format_properties` report no capability flags for a format the device does not support. Vulkan used to report `viewFormatReinterpretation` alone for unsupported formats that have an sRGB counterpart.
 
 ## 0.6.0
 

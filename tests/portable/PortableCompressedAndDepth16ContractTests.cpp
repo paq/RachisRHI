@@ -394,6 +394,12 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
             };
             if (!rachis::hasAll(properties.features, sampledCopyFeatures))
             {
+                // An unsupported format reports no capability at all, not even view reinterpretation.
+                CHECK(properties.features == rachis::FormatFeature::none);
+                CHECK(properties.sampleCounts == rachis::SampleCountMask::none);
+                CHECK(properties.colorResolveModes == rachis::ResolveModeMask::none);
+                CHECK(properties.depthResolveModes == rachis::ResolveModeMask::none);
+                CHECK(properties.stencilResolveModes == rachis::ResolveModeMask::none);
                 auto rejected = device.createTexture(desc);
                 REQUIRE_FALSE(rejected.has_value());
                 CHECK(rejected.error().code == rachis::ErrorCode::unsupported);

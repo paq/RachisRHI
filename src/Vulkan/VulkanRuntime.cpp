@@ -3517,6 +3517,10 @@ namespace rachis::vulkan
         {
             properties.features = detail::depthTextureFormatFeatures(properties.features);
         }
+        if (!hasAny(properties.features, detail::allTextureDimensionFeatures))
+        {
+            return {};
+        }
         if (hasReinterpretableViewFormat(format))
         {
             properties.features |= FormatFeature::viewFormatReinterpretation;

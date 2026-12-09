@@ -531,7 +531,7 @@ namespace rachis::d3d12
                 result.sampleCounts = format::attachmentSampleCounts(device, formats.attachment);
             }
             assignMultisampleResolveModes(device, format, formats, *support, result);
-            return result;
+            return detail::withoutUnsupportedCapabilities(result);
         }
 
         [[nodiscard]] DeviceLimits d3d12DeviceLimits(const AdapterInfo& adapter) noexcept

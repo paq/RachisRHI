@@ -1753,6 +1753,52 @@ TEST_CASE("Vulkan format capabilities come only from the optimal tiling that tex
     }
 }
 
+namespace
+{
+
+    void VKAPI_PTR mockGetNoFormatProperties(VkPhysicalDevice, VkFormat, VkFormatProperties* properties)
+    {
+        *properties = {};
+    }
+
+    VkResult VKAPI_PTR mockGetNoImageFormatProperties(VkPhysicalDevice,
+                                                      VkFormat,
+                                                      VkImageType,
+                                                      VkImageTiling,
+                                                      VkImageUsageFlags,
+                                                      VkImageCreateFlags,
+                                                      VkImageFormatProperties* properties)
+    {
+        *properties = {};
+        return VK_ERROR_FORMAT_NOT_SUPPORTED;
+    }
+
+} // namespace
+
+TEST_CASE("Vulkan formats the device does not support report no capability flags",
+          "[size:small][rhi][vulkan][vuid][formats]")
+{
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    instanceTable.vkGetPhysicalDeviceFormatProperties = &mockGetNoFormatProperties;
+    instanceTable.vkGetPhysicalDeviceImageFormatProperties = &mockGetNoImageFormatProperties;
+    const auto physical = fakeHandle<VkPhysicalDevice>(0x16);
+
+    // These have sRGB view-format counterparts, which used to add viewFormatReinterpretation alone.
+    for (const auto format : {rachis::Format::astc4x4Unorm,
+                              rachis::Format::astc12x12UnormSrgb,
+                              rachis::Format::etc2Rgba8Unorm,
+                              rachis::Format::eacR11Unorm,
+                              rachis::Format::bc7RgbaUnorm,
+                              rachis::Format::rgba8UnormSrgb})
+    {
+        CAPTURE(static_cast<unsigned int>(format));
+        const auto properties = rachis::vulkan::queryVulkanFormatProperties(instanceTable, physical, format);
+        CHECK(properties.features == rachis::FormatFeature::none);
+        CHECK(properties.sampleCounts == rachis::SampleCountMask::none);
+        CHECK(properties.colorResolveModes == rachis::ResolveModeMask::none);
+    }
+}
+
 TEST_CASE("Vulkan integer color formats advertise no multisample resolve", "[size:small][rhi][vulkan][vuid][formats]")
 {
     using rachis::FormatFeature;
