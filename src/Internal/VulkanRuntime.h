@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanWindowsProfile.h"
 #include "Rachis/Device.h"
@@ -282,7 +283,7 @@ namespace rachis::vulkan
     class VulkanFormatPropertiesCache final
     {
     public:
-        static constexpr std::size_t kFormatCount = static_cast<std::size_t>(Format::d32FloatS8Uint) + 1U;
+        static constexpr std::size_t kFormatCount = detail::formatCount;
 
         VulkanFormatPropertiesCache() = default;
         VulkanFormatPropertiesCache(const VulkanFormatPropertiesCache&) = delete;

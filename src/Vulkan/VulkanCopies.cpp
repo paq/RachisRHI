@@ -133,6 +133,14 @@ namespace rachis::vulkan
         [[nodiscard]] constexpr FormatFootprint formatFootprint(Format format, TextureAspect aspect) noexcept
         {
             FormatFootprint footprint{};
+            if (const auto block = detail::etc2OrAstcBlock(format))
+            {
+                footprint.blockWidth = block->width;
+                footprint.blockHeight = block->height;
+                footprint.bytesPerBlock = block->bytes;
+                footprint.compressed = true;
+                return footprint;
+            }
             switch (format)
             {
             case Format::r8Unorm:
@@ -180,6 +188,10 @@ namespace rachis::vulkan
                 footprint.bytesPerBlock = 4;
                 footprint.depth = true;
                 break;
+            case Format::d16Unorm:
+                footprint.bytesPerBlock = 2;
+                footprint.depth = true;
+                break;
             case Format::d24UnormS8Uint:
             case Format::d32FloatS8Uint:
                 footprint.depth = true;
@@ -210,6 +222,44 @@ namespace rachis::vulkan
                 footprint.bytesPerBlock = 16;
                 footprint.compressed = true;
                 break;
+            case Format::etc2Rgb8Unorm:
+            case Format::etc2Rgb8UnormSrgb:
+            case Format::etc2Rgb8A1Unorm:
+            case Format::etc2Rgb8A1UnormSrgb:
+            case Format::etc2Rgba8Unorm:
+            case Format::etc2Rgba8UnormSrgb:
+            case Format::eacR11Unorm:
+            case Format::eacR11Snorm:
+            case Format::eacRg11Unorm:
+            case Format::eacRg11Snorm:
+            case Format::astc4x4Unorm:
+            case Format::astc4x4UnormSrgb:
+            case Format::astc5x4Unorm:
+            case Format::astc5x4UnormSrgb:
+            case Format::astc5x5Unorm:
+            case Format::astc5x5UnormSrgb:
+            case Format::astc6x5Unorm:
+            case Format::astc6x5UnormSrgb:
+            case Format::astc6x6Unorm:
+            case Format::astc6x6UnormSrgb:
+            case Format::astc8x5Unorm:
+            case Format::astc8x5UnormSrgb:
+            case Format::astc8x6Unorm:
+            case Format::astc8x6UnormSrgb:
+            case Format::astc8x8Unorm:
+            case Format::astc8x8UnormSrgb:
+            case Format::astc10x5Unorm:
+            case Format::astc10x5UnormSrgb:
+            case Format::astc10x6Unorm:
+            case Format::astc10x6UnormSrgb:
+            case Format::astc10x8Unorm:
+            case Format::astc10x8UnormSrgb:
+            case Format::astc10x10Unorm:
+            case Format::astc10x10UnormSrgb:
+            case Format::astc12x10Unorm:
+            case Format::astc12x10UnormSrgb:
+            case Format::astc12x12Unorm:
+            case Format::astc12x12UnormSrgb:
             case Format::unknown:
                 break;
             }

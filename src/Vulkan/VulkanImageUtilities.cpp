@@ -901,7 +901,7 @@ namespace rachis::vulkan
                 });
             }
 
-            const bool stencilMissingFromFormat = format == Format::d32Float && !depthResolve;
+            const bool stencilMissingFromFormat = !detail::formatHasStencil(format) && !depthResolve;
             const bool unresolvableFormat = !detail::formatHasDepth(format);
             if (depthStencilFormat && (stencilMissingFromFormat || unresolvableFormat))
             {
