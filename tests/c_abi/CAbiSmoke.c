@@ -9,6 +9,10 @@ _Static_assert(sizeof(rachis_draw_indirect_arguments) == 16, "a draw record is f
 _Static_assert(sizeof(rachis_draw_indexed_indirect_arguments) == 20, "an indexed draw record is five words");
 _Static_assert(sizeof(rachis_binding_layout_entry) == 20, "a binding layout entry is five words");
 _Static_assert(sizeof(rachis_storage_texture_clear_value) == 52, "a clear value is a type and three vectors");
+_Static_assert(sizeof(rachis_format_properties) == 24, "format properties are six words");
+_Static_assert(sizeof(rachis_stencil_face_state) == 16, "a stencil face state is four words");
+_Static_assert(sizeof(rachis_depth_stencil_state) == 60, "depth-stencil state has no padding");
+_Static_assert(sizeof(rachis_conditional_execution_desc) == 32, "conditional execution desc has no padding");
 
 static int check(rachis_status status, const rachis_error* error, const char* operation)
 {

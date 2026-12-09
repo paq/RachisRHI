@@ -2429,6 +2429,186 @@ TEST_CASE("C ABI runs indirect dispatch batches with a GPU count and clears stor
     }
     requireNoValidationErrors(device.get(), error);
 }
+
+TEST_CASE("C ABI conditional execution skips or runs dispatches from a GPU predicate",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][conditional-execution]")
+{
+    const auto bytecode = loadFile(RACHIS_CABI_INDIRECT_DISPATCH_PATH);
+    REQUIRE_FALSE(bytecode.empty());
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    const auto capabilities = queryCapabilities(device.get(), error);
+
+    const rachis_shader_binding_requirement requirement{0, 0, RACHIS_BINDING_STORAGE_BUFFER, 1};
+    auto shaderDesc = shaderModuleDesc(RACHIS_SHADER_COMPUTE, bytecode, "countGroups");
+    shaderDesc.bindings = &requirement;
+    shaderDesc.binding_count = 1;
+    const auto shader = createShaderModule(device.get(), shaderDesc, error);
+    const rachis_binding_layout_entry entry{0, RACHIS_BINDING_STORAGE_BUFFER, RACHIS_SHADER_COMPUTE, 1, 0};
+    rachis_binding_layout_desc bindingLayoutDesc{};
+    bindingLayoutDesc.struct_size = sizeof(bindingLayoutDesc);
+    bindingLayoutDesc.abi_version = RACHIS_ABI_VERSION;
+    bindingLayoutDesc.entries = &entry;
+    bindingLayoutDesc.entry_count = 1;
+    rachis_handle bindingLayout = 0;
+    requireOk(rachis_binding_layout_create(device.get(), &bindingLayoutDesc, &bindingLayout, &error), error);
+    const rachis_binding_pool_size poolSize{RACHIS_BINDING_STORAGE_BUFFER, 1};
+    rachis_binding_pool_desc bindingPoolDesc{};
+    bindingPoolDesc.struct_size = sizeof(bindingPoolDesc);
+    bindingPoolDesc.abi_version = RACHIS_ABI_VERSION;
+    bindingPoolDesc.max_binding_sets = 1;
+    bindingPoolDesc.sizes = &poolSize;
+    bindingPoolDesc.size_count = 1;
+    rachis_handle bindingPool = 0;
+    requireOk(rachis_binding_pool_create(device.get(), &bindingPoolDesc, &bindingPool, &error), error);
+    constexpr std::uint64_t counterBytes = 16;
+    const auto counter =
+        createBuffer(device.get(),
+                     counterBytes,
+                     RACHIS_BUFFER_STORAGE | RACHIS_BUFFER_COPY_SOURCE | RACHIS_BUFFER_COPY_DESTINATION,
+                     RACHIS_MEMORY_DEVICE_LOCAL,
+                     error);
+    const rachis_buffer_binding counterWrite{0, 0, counter, 0, counterBytes, sizeof(std::uint32_t)};
+    rachis_binding_set_desc setDesc{};
+    setDesc.struct_size = sizeof(setDesc);
+    setDesc.abi_version = RACHIS_ABI_VERSION;
+    setDesc.layout = bindingLayout;
+    setDesc.pool = bindingPool;
+    setDesc.writes = &counterWrite;
+    setDesc.write_count = 1;
+    rachis_handle set = 0;
+    requireOk(rachis_binding_set_create(device.get(), &setDesc, &set, &error), error);
+    rachis_handle pipelineLayout = 0;
+    requireOk(createDrawIndexLayout(device.get(), &bindingLayout, 1, 0, pipelineLayout, error), error);
+    rachis_compute_pipeline_desc pipelineDesc{};
+    pipelineDesc.struct_size = sizeof(pipelineDesc);
+    pipelineDesc.abi_version = RACHIS_ABI_VERSION;
+    pipelineDesc.layout = pipelineLayout;
+    pipelineDesc.shader = shader;
+    rachis_handle pipeline = 0;
+    requireOk(rachis_compute_pipeline_create(device.get(), &pipelineDesc, &pipeline, &error), error);
+
+    rachis_handle pool = 0;
+    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+
+    rachis_conditional_execution_desc cond{};
+    cond.struct_size = sizeof(cond);
+    cond.abi_version = RACHIS_ABI_VERSION;
+    cond.buffer = counter;
+    cond.offset = 0;
+    cond.operation = RACHIS_PREDICATE_NOT_EQUAL_ZERO;
+    CHECK(rachis_command_begin_conditional_execution(device.get(), command, nullptr, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    auto badLayout = cond;
+    badLayout.struct_size -= 4;
+    CHECK(rachis_command_begin_conditional_execution(device.get(), command, &badLayout, &error) ==
+          RACHIS_STATUS_ABI_MISMATCH);
+    auto badVersion = cond;
+    badVersion.abi_version = RACHIS_ABI_VERSION + 1;
+    CHECK(rachis_command_begin_conditional_execution(device.get(), command, &badVersion, &error) ==
+          RACHIS_STATUS_ABI_MISMATCH);
+    auto badOp = cond;
+    badOp.operation = RACHIS_PREDICATE_NOT_EQUAL_ZERO + 1;
+    CHECK(rachis_command_begin_conditional_execution(device.get(), command, &badOp, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    auto badReserved = cond;
+    badReserved.reserved0 = 1;
+    CHECK(rachis_command_begin_conditional_execution(device.get(), command, &badReserved, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    auto badHandle = cond;
+    badHandle.buffer = 0;
+    CHECK(rachis_command_begin_conditional_execution(device.get(), command, &badHandle, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+
+    if (capabilities.conditional_execution == 0)
+    {
+        CHECK(rachis_command_begin_conditional_execution(device.get(), command, &cond, &error) ==
+              RACHIS_STATUS_UNSUPPORTED);
+        CHECK(rachis_command_end_conditional_execution(device.get(), command, &error) == RACHIS_STATUS_UNSUPPORTED);
+        requireOk(rachis_command_discard(device.get(), command, &error), error);
+    }
+    else
+    {
+        const std::array<std::uint64_t, 2> predicates{0ULL, 1ULL};
+        const auto predicateUpload =
+            createBuffer(device.get(), sizeof(predicates), RACHIS_BUFFER_COPY_SOURCE, RACHIS_MEMORY_UPLOAD, error);
+        requireOk(rachis_buffer_write(device.get(), predicateUpload, 0, predicates.data(), sizeof(predicates), &error),
+                  error);
+        const auto predicateBuffer = createBuffer(device.get(),
+                                                  sizeof(predicates),
+                                                  RACHIS_BUFFER_PREDICATE | RACHIS_BUFFER_COPY_DESTINATION,
+                                                  RACHIS_MEMORY_DEVICE_LOCAL,
+                                                  error);
+        const auto readback =
+            createBuffer(device.get(), counterBytes, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
+
+        requireOk(rachis_command_copy_buffer(
+                      device.get(), command, predicateUpload, predicateBuffer, 0, 0, sizeof(predicates), &error),
+                  error);
+        requireOk(rachis_command_fill_buffer(device.get(), command, counter, 0, counterBytes, 0, &error), error);
+        const std::array<rachis_buffer_barrier, 2> ready{
+            bufferBarrier(predicateBuffer,
+                          RACHIS_STAGE_COPY,
+                          RACHIS_ACCESS_COPY_DESTINATION,
+                          RACHIS_STAGE_CONDITIONAL_EXECUTION,
+                          RACHIS_ACCESS_PREDICATE),
+            bufferBarrier(counter,
+                          RACHIS_STAGE_COPY,
+                          RACHIS_ACCESS_COPY_DESTINATION,
+                          RACHIS_STAGE_COMPUTE_SHADER,
+                          RACHIS_ACCESS_UNORDERED_ACCESS),
+        };
+        requireOk(recordBarriers(
+                      device.get(), command, ready.data(), static_cast<std::uint32_t>(ready.size()), nullptr, 0, error),
+                  error);
+        requireOk(rachis_command_bind_compute_pipeline(device.get(), command, pipeline, &error), error);
+        requireOk(rachis_command_bind_compute_set(device.get(), command, 0, set, &error), error);
+
+        const auto runConditional = [&](std::uint64_t offset, std::uint32_t operation, std::uint32_t groups) {
+            rachis_conditional_execution_desc scope{};
+            scope.struct_size = sizeof(scope);
+            scope.abi_version = RACHIS_ABI_VERSION;
+            scope.buffer = predicateBuffer;
+            scope.offset = offset;
+            scope.operation = operation;
+            requireOk(rachis_command_begin_conditional_execution(device.get(), command, &scope, &error), error);
+            requireOk(rachis_command_dispatch(device.get(), command, groups, 1, 1, &error), error);
+            requireOk(rachis_command_end_conditional_execution(device.get(), command, &error), error);
+        };
+        runConditional(0, RACHIS_PREDICATE_NOT_EQUAL_ZERO, 1);
+        runConditional(sizeof(std::uint64_t), RACHIS_PREDICATE_NOT_EQUAL_ZERO, 2);
+        runConditional(0, RACHIS_PREDICATE_EQUAL_ZERO, 4);
+        runConditional(sizeof(std::uint64_t), RACHIS_PREDICATE_EQUAL_ZERO, 8);
+
+        const auto toReadback = bufferBarrier(counter,
+                                              RACHIS_STAGE_COMPUTE_SHADER,
+                                              RACHIS_ACCESS_UNORDERED_ACCESS,
+                                              RACHIS_STAGE_COPY,
+                                              RACHIS_ACCESS_COPY_SOURCE);
+        requireOk(recordBarriers(device.get(), command, &toReadback, 1, nullptr, 0, error), error);
+        requireOk(rachis_command_copy_buffer(device.get(), command, counter, readback, 0, 0, counterBytes, &error),
+                  error);
+        submitAndWait(device.get(), command, error);
+
+        std::array<std::uint32_t, 4> resultWords{};
+        requireOk(rachis_buffer_read(device.get(), readback, 0, resultWords.data(), counterBytes, &error), error);
+        CHECK(resultWords[0] == 6U);
+
+        requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+        requireOk(rachis_buffer_destroy(device.get(), predicateBuffer, &error), error);
+        requireOk(rachis_buffer_destroy(device.get(), predicateUpload, &error), error);
+    }
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_pipeline_destroy(device.get(), pipeline, &error), error);
+    requireOk(rachis_pipeline_layout_destroy(device.get(), pipelineLayout, &error), error);
+    requireOk(rachis_binding_set_destroy(device.get(), set, &error), error);
+    requireOk(rachis_binding_pool_destroy(device.get(), bindingPool, &error), error);
+    requireOk(rachis_binding_layout_destroy(device.get(), bindingLayout, &error), error);
+    requireOk(rachis_shader_module_destroy(device.get(), shader, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), counter, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
 #endif
 
 #if defined(RACHIS_CABI_COMPUTE_SHADER_PATH)
@@ -2813,7 +2993,7 @@ TEST_CASE("C ABI reports indirect, mesh, binding-array, 64-bit atomic and subgro
         CHECK(capabilities.max_draw_indirect_count > 1);
     }
 
-    const std::array<std::uint32_t, 19> flags{
+    const std::array<std::uint32_t, 20> flags{
         capabilities.indirect_dispatch,
         capabilities.multi_dispatch_indirect,
         capabilities.dispatch_indirect_count,
@@ -2833,6 +3013,7 @@ TEST_CASE("C ABI reports indirect, mesh, binding-array, 64-bit atomic and subgro
         capabilities.shader_int64_atomic_typed_resource,
         capabilities.shader_int64_atomic_storage_buffer,
         capabilities.subgroup_operations,
+        capabilities.independent_front_and_back_stencil_reference,
     };
     for (std::size_t index = 0; index < flags.size(); ++index)
     {
@@ -3269,6 +3450,12 @@ TEST_CASE("C ABI rejects a null device or output with invalid argument", "[size:
     updateDesc.struct_size = sizeof(updateDesc);
     updateDesc.abi_version = RACHIS_ABI_VERSION;
     const rachis_storage_texture_clear_value clearValue{};
+    rachis_format_properties formatProperties{};
+    formatProperties.struct_size = sizeof(formatProperties);
+    rachis_conditional_execution_desc conditionalDesc{};
+    conditionalDesc.struct_size = sizeof(conditionalDesc);
+    conditionalDesc.abi_version = RACHIS_ABI_VERSION;
+    conditionalDesc.buffer = 1;
     CHECK(rachis_command_draw_indirect(nullptr, 1, &drawDesc, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_command_draw_indexed_indirect(nullptr, 1, &drawDesc, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_command_dispatch_indirect(nullptr, 1, &dispatchDesc, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
@@ -3277,6 +3464,13 @@ TEST_CASE("C ABI rejects a null device or output with invalid argument", "[size:
     CHECK(rachis_command_fill_buffer(nullptr, 1, 1, 0, 4, 0, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_command_clear_storage_texture(nullptr, 1, 1, &clearValue, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_binding_set_update(nullptr, 1, &updateDesc, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_device_query_format_properties(nullptr, RACHIS_FORMAT_RGBA8_UNORM, &formatProperties, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_command_set_stencil_reference(nullptr, 1, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_command_begin_conditional_execution(nullptr, 1, &conditionalDesc, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_command_end_conditional_execution(nullptr, 1, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     drawDesc.struct_size = sizeof(drawDesc) - 4;
     CHECK(rachis_command_draw_indirect(nullptr, 1, &drawDesc, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     rachis_device_destroy(nullptr);
@@ -3738,6 +3932,472 @@ TEST_CASE("C ABI D32_FLOAT_S8_UINT is appended and clears both planes for readba
     requireNoValidationErrors(device.get(), error);
 }
 
+TEST_CASE("C ABI queries format properties across all formats and clears SINT storage textures",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][formats]")
+{
+    static_assert(RACHIS_FORMAT_BC1_RGBA_UNORM == 15);
+    static_assert(RACHIS_FORMAT_R32_SINT == 37);
+    static_assert(RACHIS_FORMAT_R64_UINT == 40);
+    static_assert(RACHIS_FORMAT_BC6H_RGB_SFLOAT == 47);
+
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_format_properties properties{};
+    CHECK(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_RGBA8_UNORM, nullptr, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    properties.struct_size = sizeof(properties) - 4;
+    properties.features = 0xDEADU;
+    CHECK(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_RGBA8_UNORM, &properties, &error) ==
+          RACHIS_STATUS_ABI_MISMATCH);
+    CHECK(properties.features == 0xDEADU);
+
+    properties.struct_size = sizeof(properties);
+    CHECK(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_UNKNOWN, &properties, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(properties.features == 0U);
+    properties.features = 0xBEEFU;
+    CHECK(
+        rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D32_FLOAT_S8_UINT + 1, &properties, &error) ==
+        RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(properties.features == 0U);
+
+    for (std::uint32_t format = RACHIS_FORMAT_R8_UNORM; format <= RACHIS_FORMAT_D32_FLOAT_S8_UINT; ++format)
+    {
+        INFO("format " << format);
+        properties = {};
+        properties.struct_size = sizeof(properties);
+        requireOk(rachis_device_query_format_properties(device.get(), format, &properties, &error), error);
+    }
+
+    properties = {};
+    properties.struct_size = sizeof(properties);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_RGBA8_UNORM, &properties, &error),
+              error);
+    constexpr std::uint32_t requiredColorFeatures =
+        RACHIS_FORMAT_FEATURE_TEXTURE_2D | RACHIS_FORMAT_FEATURE_SAMPLED | RACHIS_FORMAT_FEATURE_COLOR_ATTACHMENT |
+        RACHIS_FORMAT_FEATURE_COPY_SOURCE | RACHIS_FORMAT_FEATURE_COPY_DESTINATION;
+    CHECK((properties.features & requiredColorFeatures) == requiredColorFeatures);
+    CHECK((properties.sample_counts & RACHIS_SAMPLE_COUNT_1_BIT) != 0U);
+
+    rachis_format_properties d24s8{};
+    d24s8.struct_size = sizeof(d24s8);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D24_UNORM_S8_UINT, &d24s8, &error),
+              error);
+    rachis_format_properties d32s8{};
+    d32s8.struct_size = sizeof(d32s8);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D32_FLOAT_S8_UINT, &d32s8, &error),
+              error);
+    const bool hasD24S8 = (d24s8.features & RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT) != 0U;
+    const bool hasD32S8 = (d32s8.features & RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT) != 0U;
+    CHECK((hasD24S8 || hasD32S8));
+    if (RACHIS_SMOKE_BACKEND == RACHIS_BACKEND_METAL)
+    {
+        CHECK_FALSE(hasD24S8);
+        CHECK(hasD32S8);
+    }
+
+    rachis_format_properties r32Sint{};
+    r32Sint.struct_size = sizeof(r32Sint);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_R32_SINT, &r32Sint, &error), error);
+    REQUIRE((r32Sint.features & RACHIS_FORMAT_FEATURE_STORAGE_WRITE) != 0U);
+    REQUIRE((r32Sint.features & RACHIS_FORMAT_FEATURE_COPY_SOURCE) != 0U);
+    REQUIRE((r32Sint.features & RACHIS_FORMAT_FEATURE_COPY_DESTINATION) != 0U);
+
+    const auto texture =
+        createTexture(device.get(),
+                      RACHIS_FORMAT_R32_SINT,
+                      textureSize,
+                      textureSize,
+                      RACHIS_TEXTURE_STORAGE | RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION,
+                      error);
+    rachis_texture_view_desc viewDesc{};
+    viewDesc.struct_size = sizeof(viewDesc);
+    viewDesc.abi_version = RACHIS_ABI_VERSION;
+    viewDesc.texture = texture;
+    viewDesc.usage = RACHIS_VIEW_USAGE_STORAGE;
+    viewDesc.dimension = RACHIS_VIEW_2D;
+    viewDesc.aspect = RACHIS_ASPECT_COLOR;
+    viewDesc.mip_level_count = 1;
+    viewDesc.array_layer_count = 1;
+    rachis_handle view = 0;
+    requireOk(rachis_texture_view_create(device.get(), &viewDesc, &view, &error), error);
+    auto copyRegion = wholeTextureRegion(textureSize, textureSize);
+    rachis_texture_transfer_layout transfer{};
+    transfer.struct_size = sizeof(transfer);
+    requireOk(rachis_texture_query_transfer_layout(device.get(), texture, &copyRegion, &transfer, &error), error);
+    copyRegion.bytes_per_row = transfer.bytes_per_row;
+    const auto readback = createBuffer(
+        device.get(), transfer.required_buffer_size, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
+
+    rachis_handle pool = 0;
+    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+    const auto toStorage = textureBarrier(texture,
+                                          RACHIS_STAGE_ALL,
+                                          RACHIS_ACCESS_NONE,
+                                          RACHIS_LAYOUT_UNDEFINED,
+                                          RACHIS_STAGE_COMPUTE_SHADER,
+                                          RACHIS_ACCESS_UNORDERED_ACCESS,
+                                          RACHIS_LAYOUT_UNORDERED_ACCESS);
+    requireOk(recordBarriers(device.get(), command, nullptr, 0, &toStorage, 1, error), error);
+    rachis_storage_texture_clear_value clearValue{};
+    clearValue.type = RACHIS_STORAGE_TEXTURE_CLEAR_SINT32;
+    clearValue.sint32[0] = -42;
+    requireOk(rachis_command_clear_storage_texture(device.get(), command, view, &clearValue, &error), error);
+    const auto toCopy = textureBarrier(texture,
+                                       RACHIS_STAGE_COMPUTE_SHADER,
+                                       RACHIS_ACCESS_UNORDERED_ACCESS,
+                                       RACHIS_LAYOUT_UNORDERED_ACCESS,
+                                       RACHIS_STAGE_COPY,
+                                       RACHIS_ACCESS_COPY_SOURCE,
+                                       RACHIS_LAYOUT_COPY_SOURCE);
+    requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopy, 1, error), error);
+    requireOk(copyBufferTexture(device.get(), command, readback, texture, copyRegion, false, error), error);
+    submitAndWait(device.get(), command, error);
+
+    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(transfer.required_buffer_size));
+    requireOk(rachis_buffer_read(device.get(), readback, 0, bytes.data(), bytes.size(), &error), error);
+    for (std::uint32_t y = 0; y < textureSize; ++y)
+    {
+        for (std::uint32_t x = 0; x < textureSize; ++x)
+        {
+            std::int32_t texel = 0;
+            std::memcpy(&texel,
+                        bytes.data() + static_cast<std::size_t>(y) * transfer.bytes_per_row + x * sizeof(texel),
+                        sizeof(texel));
+            CHECK(texel == -42);
+        }
+    }
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), view, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+
+#ifdef RACHIS_CABI_GRAPHICS_VERTEX_PATH
+TEST_CASE("C ABI renders with stencil state and dynamic stencil reference",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][depth-stencil]")
+{
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_format_properties d32s8{};
+    d32s8.struct_size = sizeof(d32s8);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D32_FLOAT_S8_UINT, &d32s8, &error),
+              error);
+    rachis_format_properties d24s8{};
+    d24s8.struct_size = sizeof(d24s8);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_D24_UNORM_S8_UINT, &d24s8, &error),
+              error);
+    const std::uint32_t depthFormat =
+        (d32s8.features & RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT) != 0U
+            ? RACHIS_FORMAT_D32_FLOAT_S8_UINT
+            : ((d24s8.features & RACHIS_FORMAT_FEATURE_DEPTH_STENCIL_ATTACHMENT) != 0U ? RACHIS_FORMAT_D24_UNORM_S8_UINT
+                                                                                       : RACHIS_FORMAT_UNKNOWN);
+    REQUIRE(depthFormat != RACHIS_FORMAT_UNKNOWN);
+
+    const auto load = [](const char* path) {
+        std::ifstream input{path, std::ios::binary};
+        return std::vector<char>{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+    };
+    const auto vertexBytes = load(RACHIS_CABI_GRAPHICS_VERTEX_PATH);
+    const auto pixelBytes = load(RACHIS_CABI_GRAPHICS_PIXEL_PATH);
+    REQUIRE_FALSE(vertexBytes.empty());
+    REQUIRE_FALSE(pixelBytes.empty());
+
+    rachis_shader_module_desc shaderDesc{};
+    shaderDesc.struct_size = sizeof(shaderDesc);
+    shaderDesc.abi_version = RACHIS_ABI_VERSION;
+    shaderDesc.stage = RACHIS_SHADER_VERTEX;
+    shaderDesc.bytecode = vertexBytes.data();
+    shaderDesc.bytecode_size = vertexBytes.size();
+    shaderDesc.entry_point = "vertexMain";
+    rachis_handle vertex = 0;
+    requireOk(rachis_shader_module_create(device.get(), &shaderDesc, &vertex, &error), error);
+    shaderDesc.stage = RACHIS_SHADER_PIXEL;
+    shaderDesc.bytecode = pixelBytes.data();
+    shaderDesc.bytecode_size = pixelBytes.size();
+    shaderDesc.entry_point = "pixelMain";
+    const rachis_shader_push_constant_requirement pushRequirement{0, 16};
+    shaderDesc.push_constants = &pushRequirement;
+    shaderDesc.push_constant_count = 1;
+    rachis_handle pixel = 0;
+    requireOk(rachis_shader_module_create(device.get(), &shaderDesc, &pixel, &error), error);
+    rachis_pipeline_layout_desc layoutDesc{};
+    layoutDesc.struct_size = sizeof(layoutDesc);
+    layoutDesc.abi_version = RACHIS_ABI_VERSION;
+    const rachis_push_constant_range pushRange{RACHIS_SHADER_PIXEL, 0, 16};
+    layoutDesc.push_constant_ranges = &pushRange;
+    layoutDesc.push_constant_range_count = 1;
+    rachis_handle pipelineLayout = 0;
+    requireOk(rachis_pipeline_layout_create(device.get(), &layoutDesc, &pipelineLayout, &error), error);
+
+    rachis_color_target target{};
+    target.format = RACHIS_FORMAT_RGBA8_UNORM;
+    target.write_mask = RACHIS_COLOR_WRITE_ALL;
+    target.color_blend.source_factor = RACHIS_BLEND_ONE;
+    target.alpha_blend.source_factor = RACHIS_BLEND_ONE;
+    rachis_graphics_pipeline_desc pipelineDesc{};
+    pipelineDesc.struct_size = sizeof(pipelineDesc);
+    pipelineDesc.abi_version = RACHIS_ABI_VERSION;
+    pipelineDesc.layout = pipelineLayout;
+    pipelineDesc.vertex_shader = vertex;
+    pipelineDesc.pixel_shader = pixel;
+    pipelineDesc.topology = RACHIS_TOPOLOGY_TRIANGLE_LIST;
+    pipelineDesc.cull_mode = RACHIS_CULL_NONE;
+    pipelineDesc.color_targets = &target;
+    pipelineDesc.color_target_count = 1;
+
+    rachis_depth_stencil_state writeStencil{};
+    writeStencil.format = depthFormat;
+    writeStencil.depth_compare = RACHIS_COMPARE_ALWAYS;
+    writeStencil.stencil_test_enabled = 1;
+    writeStencil.front_face = {
+        RACHIS_COMPARE_ALWAYS, RACHIS_STENCIL_OP_KEEP, RACHIS_STENCIL_OP_KEEP, RACHIS_STENCIL_OP_REPLACE};
+    writeStencil.back_face = writeStencil.front_face;
+    writeStencil.stencil_read_mask = 0xFFU;
+    writeStencil.stencil_write_mask = 0xFFU;
+
+    const auto rejectsDepthState = [&](rachis_depth_stencil_state state) {
+        pipelineDesc.depth_stencil = &state;
+        rachis_handle rejected = 0;
+        CHECK(rachis_graphics_pipeline_create(device.get(), &pipelineDesc, &rejected, &error) ==
+              RACHIS_STATUS_INVALID_ARGUMENT);
+        CHECK(rejected == 0);
+    };
+    {
+        auto invalid = writeStencil;
+        invalid.format = RACHIS_FORMAT_D32_FLOAT;
+        rejectsDepthState(invalid);
+    }
+    {
+        auto invalid = writeStencil;
+        invalid.stencil_test_enabled = 2;
+        rejectsDepthState(invalid);
+    }
+    {
+        auto invalid = writeStencil;
+        invalid.stencil_read_mask = 256;
+        rejectsDepthState(invalid);
+    }
+    {
+        auto invalid = writeStencil;
+        invalid.stencil_write_mask = 256;
+        rejectsDepthState(invalid);
+    }
+    {
+        auto invalid = writeStencil;
+        invalid.front_face.pass_op = RACHIS_STENCIL_OP_DECREMENT_WRAP + 1;
+        rejectsDepthState(invalid);
+    }
+
+    pipelineDesc.depth_stencil = &writeStencil;
+    rachis_handle writePipeline = 0;
+    requireOk(rachis_graphics_pipeline_create(device.get(), &pipelineDesc, &writePipeline, &error), error);
+
+    rachis_depth_stencil_state testStencil = writeStencil;
+    testStencil.front_face = {
+        RACHIS_COMPARE_EQUAL, RACHIS_STENCIL_OP_KEEP, RACHIS_STENCIL_OP_KEEP, RACHIS_STENCIL_OP_KEEP};
+    testStencil.back_face = testStencil.front_face;
+    testStencil.stencil_write_mask = 0x00U;
+    pipelineDesc.depth_stencil = &testStencil;
+    rachis_handle testPipeline = 0;
+    requireOk(rachis_graphics_pipeline_create(device.get(), &pipelineDesc, &testPipeline, &error), error);
+
+    const auto colorTexture = createTexture(device.get(),
+                                            RACHIS_FORMAT_RGBA8_UNORM,
+                                            textureSize,
+                                            textureSize,
+                                            RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_COPY_SOURCE,
+                                            error);
+    const auto colorViewDesc = renderTargetViewDesc(colorTexture);
+    rachis_handle colorView = 0;
+    requireOk(rachis_texture_view_create(device.get(), &colorViewDesc, &colorView, &error), error);
+    const auto depthTexture = createTexture(device.get(),
+                                            depthFormat,
+                                            textureSize,
+                                            textureSize,
+                                            RACHIS_TEXTURE_DEPTH_STENCIL | RACHIS_TEXTURE_COPY_SOURCE,
+                                            error);
+    rachis_texture_view_desc depthViewDesc{};
+    depthViewDesc.struct_size = sizeof(depthViewDesc);
+    depthViewDesc.abi_version = RACHIS_ABI_VERSION;
+    depthViewDesc.texture = depthTexture;
+    depthViewDesc.usage = RACHIS_VIEW_USAGE_DEPTH_STENCIL;
+    depthViewDesc.dimension = RACHIS_VIEW_2D;
+    depthViewDesc.aspect = RACHIS_ASPECT_DEPTH;
+    depthViewDesc.mip_level_count = 1;
+    depthViewDesc.array_layer_count = 1;
+    rachis_handle depthView = 0;
+    requireOk(rachis_texture_view_create(device.get(), &depthViewDesc, &depthView, &error), error);
+
+    auto colorRegion = wholeTextureRegion(textureSize, textureSize);
+    rachis_texture_transfer_layout colorTransfer{};
+    colorTransfer.struct_size = sizeof(colorTransfer);
+    requireOk(rachis_texture_query_transfer_layout(device.get(), colorTexture, &colorRegion, &colorTransfer, &error),
+              error);
+    colorRegion.bytes_per_row = colorTransfer.bytes_per_row;
+    const auto colorReadback = createBuffer(device.get(),
+                                            colorTransfer.required_buffer_size,
+                                            RACHIS_BUFFER_COPY_DESTINATION,
+                                            RACHIS_MEMORY_READBACK,
+                                            error);
+
+    auto stencilRegion = wholeTextureRegion(textureSize, textureSize);
+    stencilRegion.aspect = RACHIS_ASPECT_STENCIL;
+    rachis_texture_transfer_layout stencilTransfer{};
+    stencilTransfer.struct_size = sizeof(stencilTransfer);
+    requireOk(
+        rachis_texture_query_transfer_layout(device.get(), depthTexture, &stencilRegion, &stencilTransfer, &error),
+        error);
+    stencilRegion.bytes_per_row = stencilTransfer.bytes_per_row;
+    const auto stencilReadback = createBuffer(device.get(),
+                                              stencilTransfer.required_buffer_size,
+                                              RACHIS_BUFFER_COPY_DESTINATION,
+                                              RACHIS_MEMORY_READBACK,
+                                              error);
+
+    rachis_handle pool = 0;
+    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+    CHECK(rachis_command_set_stencil_reference(
+              device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK + 1, 0, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(
+        rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 256, &error) ==
+        RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 1, &error) !=
+          RACHIS_STATUS_OK);
+
+    const auto colorToRender = textureBarrier(colorTexture,
+                                              RACHIS_STAGE_ALL,
+                                              RACHIS_ACCESS_NONE,
+                                              RACHIS_LAYOUT_UNDEFINED,
+                                              RACHIS_STAGE_RENDER_TARGET,
+                                              RACHIS_ACCESS_RENDER_TARGET,
+                                              RACHIS_LAYOUT_RENDER_TARGET);
+    requireOk(recordBarriers(device.get(), command, nullptr, 0, &colorToRender, 1, error), error);
+    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
+    {
+        auto toDepth = textureBarrier(depthTexture,
+                                      RACHIS_STAGE_ALL,
+                                      RACHIS_ACCESS_NONE,
+                                      RACHIS_LAYOUT_UNDEFINED,
+                                      RACHIS_STAGE_DEPTH_STENCIL,
+                                      RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                      RACHIS_LAYOUT_DEPTH_STENCIL_WRITE);
+        toDepth.aspect = aspect;
+        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toDepth, 1, error), error);
+    }
+
+    rachis_color_attachment colorAttachment{};
+    colorAttachment.view = colorView;
+    colorAttachment.load_op = RACHIS_LOAD_OP_CLEAR;
+    colorAttachment.store_op = RACHIS_STORE_OP_STORE;
+    colorAttachment.clear_color[3] = 1.0F;
+    rachis_depth_stencil_attachment depthAttachment{};
+    depthAttachment.view = depthView;
+    depthAttachment.depth_load_op = RACHIS_LOAD_OP_CLEAR;
+    depthAttachment.depth_store_op = RACHIS_STORE_OP_STORE;
+    depthAttachment.depth_clear_value = 1.0F;
+    depthAttachment.stencil_load_op = RACHIS_LOAD_OP_CLEAR;
+    depthAttachment.stencil_store_op = RACHIS_STORE_OP_STORE;
+    depthAttachment.stencil_clear_value = 0U;
+    rachis_rendering_desc rendering{};
+    rendering.struct_size = sizeof(rendering);
+    rendering.abi_version = RACHIS_ABI_VERSION;
+    rendering.color_attachments = &colorAttachment;
+    rendering.color_attachment_count = 1;
+    rendering.depth_stencil_attachment = &depthAttachment;
+    requireOk(rachis_command_begin_rendering(device.get(), command, &rendering, &error), error);
+    const rachis_viewport viewport{0, 0, textureSize, textureSize, 0, 1};
+    const rachis_scissor scissor{0, 0, textureSize, textureSize};
+    requireOk(rachis_command_set_viewport(device.get(), command, &viewport, &error), error);
+    requireOk(rachis_command_set_scissor(device.get(), command, &scissor, &error), error);
+
+    const std::array<float, 4> red{1.0F, 0.0F, 0.0F, 1.0F};
+    const std::array<float, 4> blue{0.0F, 0.0F, 1.0F, 1.0F};
+    const std::array<float, 4> green{0.0F, 1.0F, 0.0F, 1.0F};
+    requireOk(rachis_command_bind_graphics_pipeline(device.get(), command, writePipeline, &error), error);
+    requireOk(
+        rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0x5AU, &error),
+        error);
+    requireOk(rachis_command_set_graphics_push_constants(
+                  device.get(), command, RACHIS_SHADER_PIXEL, 0, red.data(), sizeof(red), &error),
+              error);
+    requireOk(rachis_command_draw(device.get(), command, 3, 1, 0, 0, &error), error);
+
+    requireOk(rachis_command_bind_graphics_pipeline(device.get(), command, testPipeline, &error), error);
+    requireOk(
+        rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0x5AU, &error),
+        error);
+    requireOk(rachis_command_set_graphics_push_constants(
+                  device.get(), command, RACHIS_SHADER_PIXEL, 0, blue.data(), sizeof(blue), &error),
+              error);
+    requireOk(rachis_command_draw(device.get(), command, 3, 1, 0, 0, &error), error);
+
+    requireOk(
+        rachis_command_set_stencil_reference(device.get(), command, RACHIS_STENCIL_FACE_FRONT_AND_BACK, 0x11U, &error),
+        error);
+    requireOk(rachis_command_set_graphics_push_constants(
+                  device.get(), command, RACHIS_SHADER_PIXEL, 0, green.data(), sizeof(green), &error),
+              error);
+    requireOk(rachis_command_draw(device.get(), command, 3, 1, 0, 0, &error), error);
+    requireOk(rachis_command_end_rendering(device.get(), command, &error), error);
+
+    const auto colorToCopy = textureBarrier(colorTexture,
+                                            RACHIS_STAGE_RENDER_TARGET,
+                                            RACHIS_ACCESS_RENDER_TARGET,
+                                            RACHIS_LAYOUT_RENDER_TARGET,
+                                            RACHIS_STAGE_COPY,
+                                            RACHIS_ACCESS_COPY_SOURCE,
+                                            RACHIS_LAYOUT_COPY_SOURCE);
+    requireOk(recordBarriers(device.get(), command, nullptr, 0, &colorToCopy, 1, error), error);
+    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
+    {
+        auto toCopy = textureBarrier(depthTexture,
+                                     RACHIS_STAGE_DEPTH_STENCIL,
+                                     RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                     RACHIS_LAYOUT_DEPTH_STENCIL_WRITE,
+                                     RACHIS_STAGE_COPY,
+                                     RACHIS_ACCESS_COPY_SOURCE,
+                                     RACHIS_LAYOUT_COPY_SOURCE);
+        toCopy.aspect = aspect;
+        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopy, 1, error), error);
+    }
+    requireOk(copyBufferTexture(device.get(), command, colorReadback, colorTexture, colorRegion, false, error), error);
+    requireOk(copyBufferTexture(device.get(), command, stencilReadback, depthTexture, stencilRegion, false, error),
+              error);
+    submitAndWait(device.get(), command, error);
+
+    std::vector<std::uint8_t> pixels(static_cast<std::size_t>(colorTransfer.required_buffer_size));
+    requireOk(rachis_buffer_read(device.get(), colorReadback, 0, pixels.data(), pixels.size(), &error), error);
+    const auto* center = pixels.data() + colorTransfer.bytes_per_row + 4;
+    CHECK(center[0] == 0);
+    CHECK(center[1] == 0);
+    CHECK(center[2] == 255);
+    CHECK(center[3] == 255);
+
+    std::vector<std::uint8_t> stencilBytes(static_cast<std::size_t>(stencilTransfer.required_buffer_size));
+    requireOk(rachis_buffer_read(device.get(), stencilReadback, 0, stencilBytes.data(), stencilBytes.size(), &error),
+              error);
+    CHECK(stencilBytes[stencilTransfer.bytes_per_row + 1] == 0x5AU);
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), stencilReadback, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), colorReadback, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), depthView, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), depthTexture, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), colorView, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), colorTexture, &error), error);
+    requireOk(rachis_pipeline_destroy(device.get(), testPipeline, &error), error);
+    requireOk(rachis_pipeline_destroy(device.get(), writePipeline, &error), error);
+    requireOk(rachis_pipeline_layout_destroy(device.get(), pipelineLayout, &error), error);
+    requireOk(rachis_shader_module_destroy(device.get(), pixel, &error), error);
+    requireOk(rachis_shader_module_destroy(device.get(), vertex, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+#endif
+
 TEST_CASE("C ABI clears a render target and reads it back through explicit barriers",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {
@@ -3883,7 +4543,7 @@ TEST_CASE("C ABI texture view formats validate the list and render through a dec
     };
     const std::array<std::uint32_t, 1> unorm{RACHIS_FORMAT_BGRA8_UNORM};
     const std::array<std::uint32_t, 1> unknownFormat{RACHIS_FORMAT_UNKNOWN};
-    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_R32_UINT + 1};
+    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_D32_FLOAT_S8_UINT + 1};
     const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_RGBA8_UNORM};
     {
         INFO("a count without a pointer");
