@@ -3537,6 +3537,207 @@ TEST_CASE("C ABI pre-consume submit failure preserves command recording for reco
     requireNoValidationErrors(device.get(), error);
 }
 
+TEST_CASE("C ABI D32_FLOAT_S8_UINT is appended and clears both planes for readback",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][depth-stencil]")
+{
+    static_assert(RACHIS_FORMAT_D24_UNORM_S8_UINT == 14);
+    static_assert(RACHIS_FORMAT_R32_UINT == 22);
+    static_assert(RACHIS_FORMAT_D32_FLOAT_S8_UINT == 48);
+
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_texture_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.dimension = RACHIS_TEXTURE_2D;
+    desc.format = RACHIS_FORMAT_D32_FLOAT_S8_UINT;
+    desc.usage = RACHIS_TEXTURE_DEPTH_STENCIL | RACHIS_TEXTURE_COPY_SOURCE;
+    desc.width = textureSize;
+    desc.height = textureSize;
+    desc.depth_or_array_layers = 1;
+    desc.mip_levels = 1;
+    desc.sample_count = 1;
+    desc.label = "C ABI D32S8 texture";
+    rachis_handle texture = 0;
+    const auto created = rachis_texture_create(device.get(), &desc, &texture, &error);
+    if (created == RACHIS_STATUS_UNSUPPORTED)
+    {
+        CHECK(texture == 0);
+        return;
+    }
+    requireOk(created, error);
+
+#ifdef RACHIS_CABI_GRAPHICS_VERTEX_PATH
+    {
+        const auto load = [](const char* path) {
+            std::ifstream input{path, std::ios::binary};
+            return std::vector<char>{std::istreambuf_iterator<char>{input}, std::istreambuf_iterator<char>{}};
+        };
+        const auto vertexBytes = load(RACHIS_CABI_GRAPHICS_VERTEX_PATH);
+        const auto pixelBytes = load(RACHIS_CABI_GRAPHICS_PIXEL_PATH);
+        REQUIRE_FALSE(vertexBytes.empty());
+        REQUIRE_FALSE(pixelBytes.empty());
+        rachis_shader_module_desc shaderDesc{};
+        shaderDesc.struct_size = sizeof(shaderDesc);
+        shaderDesc.abi_version = RACHIS_ABI_VERSION;
+        shaderDesc.stage = RACHIS_SHADER_VERTEX;
+        shaderDesc.bytecode = vertexBytes.data();
+        shaderDesc.bytecode_size = vertexBytes.size();
+        shaderDesc.entry_point = "vertexMain";
+        rachis_handle vertex = 0;
+        requireOk(rachis_shader_module_create(device.get(), &shaderDesc, &vertex, &error), error);
+        shaderDesc.stage = RACHIS_SHADER_PIXEL;
+        shaderDesc.bytecode = pixelBytes.data();
+        shaderDesc.bytecode_size = pixelBytes.size();
+        shaderDesc.entry_point = "pixelMain";
+        const rachis_shader_push_constant_requirement pushRequirement{0, 16};
+        shaderDesc.push_constants = &pushRequirement;
+        shaderDesc.push_constant_count = 1;
+        rachis_handle pixel = 0;
+        requireOk(rachis_shader_module_create(device.get(), &shaderDesc, &pixel, &error), error);
+        rachis_pipeline_layout_desc layoutDesc{};
+        layoutDesc.struct_size = sizeof(layoutDesc);
+        layoutDesc.abi_version = RACHIS_ABI_VERSION;
+        const rachis_push_constant_range pushRange{RACHIS_SHADER_PIXEL, 0, 16};
+        layoutDesc.push_constant_ranges = &pushRange;
+        layoutDesc.push_constant_range_count = 1;
+        rachis_handle pipelineLayout = 0;
+        requireOk(rachis_pipeline_layout_create(device.get(), &layoutDesc, &pipelineLayout, &error), error);
+        rachis_color_target target{};
+        target.format = RACHIS_FORMAT_RGBA8_UNORM;
+        target.write_mask = RACHIS_COLOR_WRITE_ALL;
+        target.color_blend.source_factor = RACHIS_BLEND_ONE;
+        target.alpha_blend.source_factor = RACHIS_BLEND_ONE;
+        const rachis_depth_stencil_state depthState{RACHIS_FORMAT_D32_FLOAT_S8_UINT, 1, 1, RACHIS_COMPARE_LESS};
+        rachis_graphics_pipeline_desc pipelineDesc{};
+        pipelineDesc.struct_size = sizeof(pipelineDesc);
+        pipelineDesc.abi_version = RACHIS_ABI_VERSION;
+        pipelineDesc.layout = pipelineLayout;
+        pipelineDesc.vertex_shader = vertex;
+        pipelineDesc.pixel_shader = pixel;
+        pipelineDesc.topology = RACHIS_TOPOLOGY_TRIANGLE_LIST;
+        pipelineDesc.cull_mode = RACHIS_CULL_NONE;
+        pipelineDesc.color_targets = &target;
+        pipelineDesc.color_target_count = 1;
+        pipelineDesc.depth_stencil = &depthState;
+        rachis_handle pipeline = 0;
+        requireOk(rachis_graphics_pipeline_create(device.get(), &pipelineDesc, &pipeline, &error), error);
+        requireOk(rachis_pipeline_destroy(device.get(), pipeline, &error), error);
+        requireOk(rachis_pipeline_layout_destroy(device.get(), pipelineLayout, &error), error);
+        requireOk(rachis_shader_module_destroy(device.get(), pixel, &error), error);
+        requireOk(rachis_shader_module_destroy(device.get(), vertex, &error), error);
+    }
+#endif
+
+    rachis_texture_view_desc viewDesc{};
+    viewDesc.struct_size = sizeof(viewDesc);
+    viewDesc.abi_version = RACHIS_ABI_VERSION;
+    viewDesc.texture = texture;
+    viewDesc.usage = RACHIS_VIEW_USAGE_DEPTH_STENCIL;
+    viewDesc.dimension = RACHIS_VIEW_2D;
+    viewDesc.aspect = RACHIS_ASPECT_DEPTH;
+    viewDesc.mip_level_count = 1;
+    viewDesc.array_layer_count = 1;
+    rachis_handle view = 0;
+    requireOk(rachis_texture_view_create(device.get(), &viewDesc, &view, &error), error);
+
+    auto depthRegion = wholeTextureRegion(textureSize, textureSize);
+    depthRegion.aspect = RACHIS_ASPECT_DEPTH;
+    auto stencilRegion = depthRegion;
+    stencilRegion.aspect = RACHIS_ASPECT_STENCIL;
+    rachis_texture_transfer_layout depthTransfer{};
+    depthTransfer.struct_size = sizeof(depthTransfer);
+    requireOk(rachis_texture_query_transfer_layout(device.get(), texture, &depthRegion, &depthTransfer, &error), error);
+    rachis_texture_transfer_layout stencilTransfer{};
+    stencilTransfer.struct_size = sizeof(stencilTransfer);
+    requireOk(rachis_texture_query_transfer_layout(device.get(), texture, &stencilRegion, &stencilTransfer, &error),
+              error);
+    depthRegion.bytes_per_row = depthTransfer.bytes_per_row;
+    stencilRegion.bytes_per_row = stencilTransfer.bytes_per_row;
+    const auto depthReadback = createBuffer(device.get(),
+                                            depthTransfer.required_buffer_size,
+                                            RACHIS_BUFFER_COPY_DESTINATION,
+                                            RACHIS_MEMORY_READBACK,
+                                            error);
+    const auto stencilReadback = createBuffer(device.get(),
+                                              stencilTransfer.required_buffer_size,
+                                              RACHIS_BUFFER_COPY_DESTINATION,
+                                              RACHIS_MEMORY_READBACK,
+                                              error);
+
+    rachis_handle pool = 0;
+    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
+    {
+        auto toRender = textureBarrier(texture,
+                                       RACHIS_STAGE_ALL,
+                                       RACHIS_ACCESS_NONE,
+                                       RACHIS_LAYOUT_UNDEFINED,
+                                       RACHIS_STAGE_DEPTH_STENCIL,
+                                       RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                       RACHIS_LAYOUT_DEPTH_STENCIL_WRITE);
+        toRender.aspect = aspect;
+        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toRender, 1, error), error);
+    }
+    rachis_depth_stencil_attachment depthAttachment{};
+    depthAttachment.view = view;
+    depthAttachment.depth_load_op = RACHIS_LOAD_OP_CLEAR;
+    depthAttachment.depth_store_op = RACHIS_STORE_OP_STORE;
+    depthAttachment.depth_clear_value = 0.5F;
+    depthAttachment.stencil_load_op = RACHIS_LOAD_OP_CLEAR;
+    depthAttachment.stencil_store_op = RACHIS_STORE_OP_STORE;
+    depthAttachment.stencil_clear_value = 0x2A;
+    rachis_rendering_desc rendering{};
+    rendering.struct_size = sizeof(rendering);
+    rendering.abi_version = RACHIS_ABI_VERSION;
+    rendering.depth_stencil_attachment = &depthAttachment;
+    requireOk(rachis_command_begin_rendering(device.get(), command, &rendering, &error), error);
+    requireOk(rachis_command_end_rendering(device.get(), command, &error), error);
+    for (const auto aspect : {RACHIS_ASPECT_DEPTH, RACHIS_ASPECT_STENCIL})
+    {
+        auto toCopy = textureBarrier(texture,
+                                     RACHIS_STAGE_DEPTH_STENCIL,
+                                     RACHIS_ACCESS_DEPTH_STENCIL_WRITE,
+                                     RACHIS_LAYOUT_DEPTH_STENCIL_WRITE,
+                                     RACHIS_STAGE_COPY,
+                                     RACHIS_ACCESS_COPY_SOURCE,
+                                     RACHIS_LAYOUT_COPY_SOURCE);
+        toCopy.aspect = aspect;
+        requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopy, 1, error), error);
+    }
+    requireOk(copyBufferTexture(device.get(), command, depthReadback, texture, depthRegion, false, error), error);
+    requireOk(copyBufferTexture(device.get(), command, stencilReadback, texture, stencilRegion, false, error), error);
+    submitAndWait(device.get(), command, error);
+
+    std::vector<std::uint8_t> depthBytes(static_cast<std::size_t>(depthTransfer.required_buffer_size));
+    std::vector<std::uint8_t> stencilBytes(static_cast<std::size_t>(stencilTransfer.required_buffer_size));
+    requireOk(rachis_buffer_read(device.get(), depthReadback, 0, depthBytes.data(), depthBytes.size(), &error), error);
+    requireOk(rachis_buffer_read(device.get(), stencilReadback, 0, stencilBytes.data(), stencilBytes.size(), &error),
+              error);
+    std::uint32_t mismatches = 0;
+    for (std::uint32_t y = 0; y < textureSize; ++y)
+    {
+        for (std::uint32_t x = 0; x < textureSize; ++x)
+        {
+            float depth = 0.0F;
+            std::memcpy(&depth,
+                        depthBytes.data() + static_cast<std::size_t>(y) * depthTransfer.bytes_per_row +
+                            static_cast<std::size_t>(x) * sizeof(float),
+                        sizeof(depth));
+            const auto stencil = stencilBytes[static_cast<std::size_t>(y) * stencilTransfer.bytes_per_row + x];
+            mismatches += depth == 0.5F && stencil == 0x2A ? 0U : 1U;
+        }
+    }
+    CHECK(mismatches == 0U);
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), stencilReadback, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), depthReadback, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), view, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+
 TEST_CASE("C ABI clears a render target and reads it back through explicit barriers",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {

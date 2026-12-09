@@ -278,7 +278,7 @@ namespace rachis::vulkan
     class VulkanFormatPropertiesCache final
     {
     public:
-        static constexpr std::size_t kFormatCount = static_cast<std::size_t>(Format::bc6hRgbSfloat) + 1U;
+        static constexpr std::size_t kFormatCount = static_cast<std::size_t>(Format::d32FloatS8Uint) + 1U;
 
         VulkanFormatPropertiesCache() = default;
         VulkanFormatPropertiesCache(const VulkanFormatPropertiesCache&) = delete;

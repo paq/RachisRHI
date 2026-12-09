@@ -285,6 +285,8 @@ namespace rachis::vulkan
             return VK_FORMAT_D32_SFLOAT;
         case Format::d24UnormS8Uint:
             return VK_FORMAT_D24_UNORM_S8_UINT;
+        case Format::d32FloatS8Uint:
+            return VK_FORMAT_D32_SFLOAT_S8_UINT;
         case Format::bc1RgbaUnorm:
             return VK_FORMAT_BC1_RGBA_UNORM_BLOCK;
         case Format::bc1RgbaUnormSrgb:
@@ -3291,7 +3293,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] bool isIntegerColorFormat(Format format) noexcept

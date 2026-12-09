@@ -1,5 +1,6 @@
 #include "Internal/VulkanPipelines.h"
 
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanRuntime.h"
 #include "Internal/VulkanValidationHelpers.h"
@@ -2658,7 +2659,7 @@ namespace rachis::vulkan
     {
         if (depthStencil.format != Format::unknown)
         {
-            if (depthStencil.format != Format::d32Float && depthStencil.format != Format::d24UnormS8Uint)
+            if (!detail::formatHasDepth(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -2687,12 +2688,12 @@ namespace rachis::vulkan
                 "testing.",
             });
         }
-        if (depthStencil.stencilTestEnabled && depthStencil.format != Format::d24UnormS8Uint)
+        if (depthStencil.stencilTestEnabled && !detail::formatHasStencil(depthStencil.format))
         {
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
-                "Stencil testing requires the portable d24UnormS8Uint depth-stencil format.",
+                "Stencil testing requires a depth-stencil format with a stencil plane.",
             });
         }
         return {};
@@ -2925,7 +2926,7 @@ namespace rachis::vulkan
         {
             const auto depthFormat =
                 depthStencilFormat == Format::unknown ? VK_FORMAT_UNDEFINED : vulkanFormat(depthStencilFormat);
-            const auto stencilFormat = depthStencilFormat == Format::d24UnormS8Uint ? depthFormat : VK_FORMAT_UNDEFINED;
+            const auto stencilFormat = detail::formatHasStencil(depthStencilFormat) ? depthFormat : VK_FORMAT_UNDEFINED;
             return VkPipelineRenderingCreateInfo{
                 .sType = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO,
                 .pNext = {},

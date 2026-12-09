@@ -2814,11 +2814,10 @@ namespace rachis::metal
                                         "The depth-stencil state contains an invalid compare or operation, or enables "
                                         "writes without depth testing."));
             }
-            if (depthStencil.stencilTestEnabled && depthStencil.format != Format::d24UnormS8Uint)
+            if (depthStencil.stencilTestEnabled && !metalFormatHasStencil(depthStencil.format))
             {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::unsupported,
-                                        "Stencil testing requires the portable d24UnormS8Uint depth-stencil format."));
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported, "Stencil testing requires a depth-stencil format with a stencil plane."));
             }
             return {};
         }

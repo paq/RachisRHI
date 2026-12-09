@@ -234,6 +234,7 @@ namespace rachis
         bc5RgSnorm,
         bc6hRgbUfloat,
         bc6hRgbSfloat,
+        d32FloatS8Uint,
     };
 
     [[nodiscard]] constexpr bool isTextureViewFormatCompatible(Format textureFormat, Format viewFormat) noexcept

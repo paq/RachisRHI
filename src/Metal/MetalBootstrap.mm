@@ -686,7 +686,7 @@ namespace rachis::metal
 
         [[nodiscard]] std::vector<FormatProperties> probeAllFormats(id<MTLDevice> selected)
         {
-            std::vector<FormatProperties> formats(static_cast<std::size_t>(Format::bc6hRgbSfloat) + 1);
+            std::vector<FormatProperties> formats(static_cast<std::size_t>(Format::d32FloatS8Uint) + 1);
             for (std::size_t i = 0; i < formats.size(); ++i)
             {
                 formats[i] = probeFormat(selected, static_cast<Format>(i));

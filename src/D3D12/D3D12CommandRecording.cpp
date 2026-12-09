@@ -1,6 +1,7 @@
 #include "D3D12/D3D12PipelineInternal.h"
 
 #include "Internal/PortableValidation.h"
+#include "Internal/TextureFormatRules.h"
 
 namespace rachis::d3d12
 {
@@ -839,7 +840,7 @@ namespace rachis::d3d12
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil attachment operations require the portable d24UnormS8Uint format.",
+                    "Stencil attachment operations require a depth-stencil format with a stencil plane.",
                 });
             }
             if (attachment.stencilClearValue > std::numeric_limits<std::uint8_t>::max())
@@ -919,8 +920,7 @@ namespace rachis::d3d12
             }
             auto& rendering = *prepared.record;
             rendering.depthStencilFormat = attachmentFormat(*view);
-            if (rendering.depthStencilFormat != Format::d32Float &&
-                rendering.depthStencilFormat != Format::d24UnormS8Uint)
+            if (!detail::formatHasDepth(rendering.depthStencilFormat))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -928,7 +928,7 @@ namespace rachis::d3d12
                     "A rendering depth-stencil attachment has an unsupported format.",
                 });
             }
-            const bool hasStencil = rendering.depthStencilFormat == Format::d24UnormS8Uint;
+            const bool hasStencil = detail::formatHasStencil(rendering.depthStencilFormat);
             auto validStencilOperations = validateStencilOperationsForFormat(attachment, hasStencil);
             if (!validStencilOperations)
             {
@@ -1687,12 +1687,12 @@ namespace rachis::d3d12
         }
         if (hasAny(aspects, DepthStencilClearAspect::stencil))
         {
-            if (rendering->depthStencilFormat != Format::d24UnormS8Uint)
+            if (!detail::formatHasStencil(rendering->depthStencilFormat))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil clears require the portable d24UnormS8Uint format.",
+                    "Stencil clears require a depth-stencil format with a stencil plane.",
                 });
             }
             if (stencil > std::numeric_limits<std::uint8_t>::max())

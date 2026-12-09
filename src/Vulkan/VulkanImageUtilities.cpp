@@ -1,6 +1,7 @@
 #include "Internal/VulkanImageUtilities.h"
 
 #include "Common/VectorReserve.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanImageBarriers.h"
 #include "RachisGenerateMipmaps1D.spirv.h"
@@ -181,7 +182,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr VkResolveModeFlagBits nativeResolveMode(ResolveMode mode) noexcept
@@ -901,7 +902,7 @@ namespace rachis::vulkan
             }
 
             const bool stencilMissingFromFormat = format == Format::d32Float && !depthResolve;
-            const bool unresolvableFormat = format != Format::d32Float && format != Format::d24UnormS8Uint;
+            const bool unresolvableFormat = !detail::formatHasDepth(format);
             if (depthStencilFormat && (stencilMissingFromFormat || unresolvableFormat))
             {
                 return std::unexpected(Error{
@@ -1081,7 +1082,7 @@ namespace rachis::vulkan
         {
             const auto aspect = operation.request.sourceSubresource.aspect;
             const bool separateAspects =
-                operation.source.desc.format != Format::d24UnormS8Uint || record.separateDepthStencilLayouts;
+                !detail::formatHasStencil(operation.source.desc.format) || record.separateDepthStencilLayouts;
             if (!separateAspects)
             {
                 return DepthStencilAttachmentState{
@@ -1292,7 +1293,7 @@ namespace rachis::vulkan
             {
                 rendering.pDepthAttachment = &attachments.depth;
                 rendering.pStencilAttachment =
-                    operation.source.desc.format == Format::d24UnormS8Uint ? &attachments.stencil : nullptr;
+                    detail::formatHasStencil(operation.source.desc.format) ? &attachments.stencil : nullptr;
             }
 
             table.vkCmdBeginRendering(command, &rendering);

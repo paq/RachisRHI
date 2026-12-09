@@ -481,7 +481,7 @@ namespace rachis::d3d12
             {
                 properties.depthResolveModes = ResolveModeMask::minimum | ResolveModeMask::maximum;
             }
-            if (format == Format::d24UnormS8Uint && isDepthStencilAttachment &&
+            if (detail::formatHasStencil(format) && isDepthStencilAttachment &&
                 supportsInterface<ID3D12Device1>(device))
             {
                 properties.depthResolveModes = ResolveModeMask::minimum | ResolveModeMask::maximum;

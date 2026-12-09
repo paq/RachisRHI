@@ -299,7 +299,11 @@ TEST_CASE("Metal compressed and depth transfers use block footprints without lin
                           .bytesPerBlock = 4,
                           .exactContents = false},
         BlockTransferCase{
-            .format = rachis::Format::d24UnormS8Uint, .aspect = rachis::TextureAspect::stencil, .bytesPerBlock = 1});
+            .format = rachis::Format::d24UnormS8Uint, .aspect = rachis::TextureAspect::stencil, .bytesPerBlock = 1},
+        BlockTransferCase{
+            .format = rachis::Format::d32FloatS8Uint, .aspect = rachis::TextureAspect::depth, .bytesPerBlock = 4},
+        BlockTransferCase{
+            .format = rachis::Format::d32FloatS8Uint, .aspect = rachis::TextureAspect::stencil, .bytesPerBlock = 1});
     CAPTURE(transfer.format, transfer.aspect);
     auto created = rachis::createDevice(metalDesc());
     REQUIRE(created.has_value());

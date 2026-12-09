@@ -12,6 +12,7 @@
 #include "PortableReadOnlyStorageShader.h"
 #include "RhiTestSupport.h"
 
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <catch2/generators/catch_generators.hpp>
 #include <catch2/generators/catch_generators_range.hpp>
@@ -2534,7 +2535,7 @@ TEST_CASE("Portable formats that advertise sampled 2D support create sampled tex
 
     std::uint32_t sampledFormatCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::bc6hRgbSfloat);
+         raw <= static_cast<std::uint8_t>(rachis::Format::d32FloatS8Uint);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -2544,7 +2545,8 @@ TEST_CASE("Portable formats that advertise sampled 2D support create sampled tex
         {
             continue;
         }
-        const bool depth = format == rachis::Format::d32Float || format == rachis::Format::d24UnormS8Uint;
+        const bool depth = format == rachis::Format::d32Float || format == rachis::Format::d24UnormS8Uint ||
+                           format == rachis::Format::d32FloatS8Uint;
         if (depth && !rachis::hasAny(properties.features, rachis::FormatFeature::depthStencilAttachment))
         {
             continue;
@@ -2589,7 +2591,7 @@ TEST_CASE("Portable formats that advertise 3D support create 3D textures", RACHI
 
     std::uint32_t volumeFormatCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::bc6hRgbSfloat);
+         raw <= static_cast<std::uint8_t>(rachis::Format::d32FloatS8Uint);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -2599,7 +2601,8 @@ TEST_CASE("Portable formats that advertise 3D support create 3D textures", RACHI
         {
             continue;
         }
-        const bool depth = format == rachis::Format::d32Float || format == rachis::Format::d24UnormS8Uint;
+        const bool depth = format == rachis::Format::d32Float || format == rachis::Format::d24UnormS8Uint ||
+                           format == rachis::Format::d32FloatS8Uint;
         auto usage = rachis::TextureUsage::copyDestination;
         if (depth)
         {
@@ -2642,7 +2645,7 @@ TEST_CASE("Portable formats that advertise multisampled color attachments create
 
     std::uint32_t multisampledTargetCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::bc6hRgbSfloat);
+         raw <= static_cast<std::uint8_t>(rachis::Format::d32FloatS8Uint);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -4216,22 +4219,26 @@ TEST_CASE("Portable graphics pipelines reject invalid depth-stencil and blend st
         .compare = rachis::CompareOperation::always,
         .passOperation = rachis::StencilOperation::replace,
     };
-    const rachis::DepthStencilState packedStencil{
-        .format = rachis::Format::d24UnormS8Uint,
-        .depthTestEnabled = true,
-        .depthWriteEnabled = true,
-        .stencilTestEnabled = true,
-        .frontFace = stencilFace,
-        .backFace = stencilFace,
-    };
-    if (rachis::hasAny(device.queryFormatProperties(rachis::Format::d24UnormS8Uint).features,
-                       rachis::FormatFeature::depthStencilAttachment))
+    for (const auto format : {rachis::Format::d24UnormS8Uint, rachis::Format::d32FloatS8Uint})
     {
-        requireCreated(packedStencil, colorTargets);
-    }
-    else
-    {
-        CHECK(errorCode(packedStencil, colorTargets) == rachis::ErrorCode::unsupported);
+        CAPTURE(static_cast<unsigned int>(format));
+        const rachis::DepthStencilState packedStencil{
+            .format = format,
+            .depthTestEnabled = true,
+            .depthWriteEnabled = true,
+            .stencilTestEnabled = true,
+            .frontFace = stencilFace,
+            .backFace = stencilFace,
+        };
+        if (rachis::hasAny(device.queryFormatProperties(format).features,
+                           rachis::FormatFeature::depthStencilAttachment))
+        {
+            requireCreated(packedStencil, colorTargets);
+        }
+        else
+        {
+            CHECK(errorCode(packedStencil, colorTargets) == rachis::ErrorCode::unsupported);
+        }
     }
 
     const std::array constantBlendTargets{
@@ -4269,6 +4276,411 @@ TEST_CASE("Portable graphics pipelines reject invalid depth-stencil and blend st
         CHECK(errorCode({}, invalidBlendTargets) == rachis::ErrorCode::invalidArgument);
     }
 
+    REQUIRE(device.destroyPipelineLayout(*layout).has_value());
+    REQUIRE(device.destroyShaderModule(*pixelShader).has_value());
+    REQUIRE(device.destroyShaderModule(*vertexShader).has_value());
+    checkNoDiagnosticsErrors(device);
+}
+
+namespace
+{
+
+    constexpr std::uint32_t stencilTargetSize = 64;
+
+    [[nodiscard]] float readDepthTexel(rachis::Format format, const std::byte* texel) noexcept
+    {
+        std::uint32_t bits = 0;
+        std::memcpy(&bits, texel, sizeof(bits));
+        if (format == rachis::Format::d24UnormS8Uint)
+        {
+            return static_cast<float>(bits & 0xFFFFFFU) / static_cast<float>(0xFFFFFFU);
+        }
+        return std::bit_cast<float>(bits);
+    }
+
+    void transitionDepthStencil(rachis::Device& device,
+                                rachis::CommandBuffer& command,
+                                rachis::TextureHandle texture,
+                                const rachis::TextureBarrier& barrier)
+    {
+        for (const auto aspect : {rachis::TextureAspect::depth, rachis::TextureAspect::stencil})
+        {
+            auto planeBarrier = barrier;
+            planeBarrier.texture = texture;
+            planeBarrier.subresources.aspect = aspect;
+            REQUIRE(device.textureBarrier(command, planeBarrier).has_value());
+        }
+    }
+
+} // namespace
+
+TEST_CASE("Portable packed depth-stencil formats clear, stencil-test, and copy both planes",
+          RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    const auto format = GENERATE(rachis::Format::d24UnormS8Uint, rachis::Format::d32FloatS8Uint);
+    CAPTURE(spec.name, static_cast<unsigned int>(format));
+
+    auto maybeDevice = createPortableDeviceOrSkip(spec);
+    if (!maybeDevice)
+    {
+        return;
+    }
+    auto& device = *maybeDevice;
+    const auto properties = device.queryFormatProperties(format);
+    if (!rachis::hasAll(properties.features,
+                        rachis::FormatFeature::depthStencilAttachment | rachis::FormatFeature::copySource |
+                            rachis::FormatFeature::copyDestination))
+    {
+        auto texture = device.createTexture({
+            .width = stencilTargetSize,
+            .height = stencilTargetSize,
+            .format = format,
+            .usage = rachis::TextureUsage::depthStencil,
+        });
+        REQUIRE_FALSE(texture.has_value());
+        CHECK(texture.error().code == rachis::ErrorCode::unsupported);
+        return;
+    }
+
+    const auto vertexBytecode = loadBytes(spec.graphicsVertexShaderPath);
+    const auto pixelBytecode = loadBytes(spec.graphicsPixelShaderPath);
+    REQUIRE_FALSE(vertexBytecode.empty());
+    REQUIRE_FALSE(pixelBytecode.empty());
+    auto vertexShader = device.createShaderModule({
+        .stage = rachis::ShaderStage::vertex,
+        .bytecode = vertexBytecode,
+        .entryPoint = "directVertex",
+        .label = "Portable stencil vertex",
+    });
+    auto pixelShader = device.createShaderModule({
+        .stage = rachis::ShaderStage::pixel,
+        .bytecode = pixelBytecode,
+        .entryPoint = "pixelMain",
+        .label = "Portable stencil pixel",
+        .shaderInterface = rachis::test::graphicsPixelShaderInterface(),
+    });
+    REQUIRE(vertexShader.has_value());
+    REQUIRE(pixelShader.has_value());
+    const std::array pushConstantRanges{
+        rachis::PushConstantRange{rachis::ShaderStage::pixel, 0, 4 * sizeof(float)},
+    };
+    auto layout = device.createPipelineLayout({.pushConstantRanges = pushConstantRanges});
+    REQUIRE(layout.has_value());
+
+    const std::array colorTargets{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
+    const rachis::StencilFaceState writeFace{
+        .compare = rachis::CompareOperation::always,
+        .passOperation = rachis::StencilOperation::replace,
+    };
+    const rachis::GraphicsPipelineDesc writeDesc{
+        .layout = *layout,
+        .vertexShader = *vertexShader,
+        .pixelShader = *pixelShader,
+        .cullMode = rachis::CullMode::none,
+        .colorTargets = colorTargets,
+        .depthStencil =
+            {
+                .format = format,
+                .stencilTestEnabled = true,
+                .frontFace = writeFace,
+                .backFace = writeFace,
+            },
+        .label = "Portable stencil write pipeline",
+    };
+    auto writePipeline = device.createGraphicsPipeline(writeDesc);
+    INFO("write pipeline: " << (writePipeline ? std::string{} : writePipeline.error().message));
+    REQUIRE(writePipeline.has_value());
+    const rachis::StencilFaceState testFace{
+        .compare = rachis::CompareOperation::equal,
+        .passOperation = rachis::StencilOperation::incrementClamp,
+    };
+    auto testDesc = writeDesc;
+    testDesc.depthStencil.depthTestEnabled = true;
+    testDesc.depthStencil.depthWriteEnabled = true;
+    testDesc.depthStencil.depthCompare = rachis::CompareOperation::less;
+    testDesc.depthStencil.frontFace = testFace;
+    testDesc.depthStencil.backFace = testFace;
+    testDesc.label = "Portable stencil test pipeline";
+    auto testPipeline = device.createGraphicsPipeline(testDesc);
+    INFO("test pipeline: " << (testPipeline ? std::string{} : testPipeline.error().message));
+    REQUIRE(testPipeline.has_value());
+
+    auto target = device.createTexture({
+        .width = stencilTargetSize,
+        .height = stencilTargetSize,
+        .format = rachis::Format::rgba8Unorm,
+        .usage = rachis::TextureUsage::renderTarget,
+        .label = "Portable stencil color target",
+    });
+    REQUIRE(target.has_value());
+    const auto depthStencilUsage =
+        rachis::TextureUsage::depthStencil | rachis::TextureUsage::copySource | rachis::TextureUsage::copyDestination;
+    const bool sampled = rachis::hasAny(properties.features, rachis::FormatFeature::sampled);
+    auto depthStencil = device.createTexture({
+        .width = stencilTargetSize,
+        .height = stencilTargetSize,
+        .format = format,
+        .usage = sampled ? depthStencilUsage | rachis::TextureUsage::sampled : depthStencilUsage,
+        .label = "Portable packed depth-stencil",
+    });
+    auto copied = device.createTexture({
+        .width = stencilTargetSize,
+        .height = stencilTargetSize,
+        .format = format,
+        .usage = depthStencilUsage,
+        .label = "Portable packed depth-stencil copy",
+    });
+    INFO("depth-stencil texture: " << (depthStencil ? std::string{} : depthStencil.error().message));
+    REQUIRE(depthStencil.has_value());
+    REQUIRE(copied.has_value());
+    if (sampled)
+    {
+        for (const auto aspect : {rachis::TextureAspect::depth, rachis::TextureAspect::stencil})
+        {
+            CAPTURE(static_cast<unsigned int>(aspect));
+            auto planeView = device.createTextureView({
+                .texture = *depthStencil,
+                .usage = rachis::TextureViewUsage::sampled,
+                .aspect = aspect,
+                .label = "Portable packed depth-stencil plane view",
+            });
+            INFO("plane view: " << (planeView ? std::string{} : planeView.error().message));
+            REQUIRE(planeView.has_value());
+            REQUIRE(device.destroyTextureView(*planeView).has_value());
+        }
+    }
+    auto targetView = device.createTextureView({
+        .texture = *target,
+        .usage = rachis::TextureViewUsage::renderTarget,
+    });
+    auto depthStencilView = device.createTextureView({
+        .texture = *depthStencil,
+        .usage = rachis::TextureViewUsage::depthStencil,
+        .aspect = rachis::TextureAspect::depth,
+    });
+    REQUIRE(targetView.has_value());
+    REQUIRE(depthStencilView.has_value());
+
+    const rachis::Extent3D extent{.width = stencilTargetSize, .height = stencilTargetSize, .depth = 1};
+    const auto depthLayout = device.queryTextureTransferLayout(
+        *copied, {.textureSubresource = {.aspect = rachis::TextureAspect::depth}, .extent = extent});
+    const auto stencilLayout = device.queryTextureTransferLayout(
+        *copied, {.textureSubresource = {.aspect = rachis::TextureAspect::stencil}, .extent = extent});
+    REQUIRE(depthLayout.has_value());
+    REQUIRE(stencilLayout.has_value());
+    auto depthReadback = device.createBuffer({
+        .size = depthLayout->requiredBufferSize,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+        .label = "Portable depth-plane readback",
+    });
+    auto stencilReadback = device.createBuffer({
+        .size = stencilLayout->requiredBufferSize,
+        .usage = rachis::BufferUsage::copyDestination,
+        .memoryType = rachis::MemoryType::readback,
+        .label = "Portable stencil-plane readback",
+    });
+    REQUIRE(depthReadback.has_value());
+    REQUIRE(stencilReadback.has_value());
+
+    constexpr std::uint32_t half = stencilTargetSize / 2;
+    constexpr std::uint32_t quarter = stencilTargetSize / 4;
+    constexpr float clearedDepth = 0.25F;
+    constexpr std::uint32_t clearedStencil = 3;
+
+    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+    REQUIRE(command.has_value());
+    REQUIRE(device
+                .textureBarrier(*command,
+                                {
+                                    .texture = *target,
+                                    .stagesAfter = rachis::PipelineStage::renderTarget,
+                                    .accessAfter = rachis::Access::renderTarget,
+                                    .layoutAfter = rachis::TextureLayout::renderTarget,
+                                })
+                .has_value());
+    transitionDepthStencil(device,
+                           *command,
+                           *depthStencil,
+                           {
+                               .stagesAfter = rachis::PipelineStage::depthStencil,
+                               .accessAfter = rachis::Access::depthStencilWrite,
+                               .layoutAfter = rachis::TextureLayout::depthStencilWrite,
+                           });
+    const std::array colorAttachments{
+        rachis::ColorAttachment{
+            .view = *targetView,
+            .loadOperation = rachis::LoadOperation::clear,
+            .storeOperation = rachis::StoreOperation::discard,
+        },
+    };
+    REQUIRE(device
+                .beginRendering(*command,
+                                {
+                                    .colorAttachments = colorAttachments,
+                                    .depthStencilAttachment =
+                                        rachis::DepthStencilAttachment{
+                                            .view = *depthStencilView,
+                                            .depthLoadOperation = rachis::LoadOperation::clear,
+                                            .depthStoreOperation = rachis::StoreOperation::store,
+                                            .depthClearValue = 1.0F,
+                                            .stencilLoadOperation = rachis::LoadOperation::clear,
+                                            .stencilStoreOperation = rachis::StoreOperation::store,
+                                            .stencilClearValue = 0,
+                                        },
+                                })
+                .has_value());
+    REQUIRE(device
+                .clearDepthStencilAttachment(*command,
+                                             rachis::DepthStencilClearAspect::depth |
+                                                 rachis::DepthStencilClearAspect::stencil,
+                                             clearedDepth,
+                                             clearedStencil)
+                .has_value());
+    REQUIRE(device
+                .setViewport(*command,
+                             {
+                                 .width = static_cast<float>(stencilTargetSize),
+                                 .height = static_cast<float>(stencilTargetSize),
+                             })
+                .has_value());
+    const std::array tint{1.0F, 1.0F, 1.0F, 1.0F};
+    REQUIRE(device.bindGraphicsPipeline(*command, *writePipeline).has_value());
+    REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, std::as_bytes(std::span(tint)))
+                .has_value());
+    REQUIRE(device.setScissor(*command, {.width = half, .height = stencilTargetSize}).has_value());
+    REQUIRE(device.setStencilReference(*command, 1).has_value());
+    REQUIRE(device.draw(*command, 3).has_value());
+    REQUIRE(device.bindGraphicsPipeline(*command, *testPipeline).has_value());
+    REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, std::as_bytes(std::span(tint)))
+                .has_value());
+    REQUIRE(device.setScissor(*command, {.width = stencilTargetSize, .height = stencilTargetSize}).has_value());
+    REQUIRE(device.setStencilReference(*command, 1).has_value());
+    REQUIRE(device.draw(*command, 3).has_value());
+    REQUIRE(device.endRendering(*command).has_value());
+
+    transitionDepthStencil(device,
+                           *command,
+                           *depthStencil,
+                           {
+                               .stagesBefore = rachis::PipelineStage::depthStencil,
+                               .stagesAfter = rachis::PipelineStage::copy,
+                               .accessBefore = rachis::Access::depthStencilWrite,
+                               .accessAfter = rachis::Access::copySource,
+                               .layoutBefore = rachis::TextureLayout::depthStencilWrite,
+                               .layoutAfter = rachis::TextureLayout::copySource,
+                           });
+    transitionDepthStencil(device,
+                           *command,
+                           *copied,
+                           {
+                               .stagesAfter = rachis::PipelineStage::copy,
+                               .accessAfter = rachis::Access::copyDestination,
+                               .layoutAfter = rachis::TextureLayout::copyDestination,
+                           });
+    for (const auto aspect : {rachis::TextureAspect::depth, rachis::TextureAspect::stencil})
+    {
+        REQUIRE(device
+                    .copyTexture(*command,
+                                 {
+                                     .source = *depthStencil,
+                                     .sourceSubresource = {.aspect = aspect},
+                                     .destination = *copied,
+                                     .destinationSubresource = {.aspect = aspect},
+                                     .extent = extent,
+                                 })
+                    .has_value());
+    }
+    transitionDepthStencil(device,
+                           *command,
+                           *copied,
+                           {
+                               .stagesBefore = rachis::PipelineStage::copy,
+                               .stagesAfter = rachis::PipelineStage::copy,
+                               .accessBefore = rachis::Access::copyDestination,
+                               .accessAfter = rachis::Access::copySource,
+                               .layoutBefore = rachis::TextureLayout::copyDestination,
+                               .layoutAfter = rachis::TextureLayout::copySource,
+                           });
+    REQUIRE(device
+                .copyTextureToBuffer(*command,
+                                     {
+                                         .buffer = *depthReadback,
+                                         .bytesPerRow = depthLayout->bytesPerRow,
+                                         .rowsPerImage = depthLayout->rowsPerImage,
+                                         .texture = *copied,
+                                         .textureSubresource = {.aspect = rachis::TextureAspect::depth},
+                                         .extent = extent,
+                                     })
+                .has_value());
+    REQUIRE(device
+                .copyTextureToBuffer(*command,
+                                     {
+                                         .buffer = *stencilReadback,
+                                         .bytesPerRow = stencilLayout->bytesPerRow,
+                                         .rowsPerImage = stencilLayout->rowsPerImage,
+                                         .texture = *copied,
+                                         .textureSubresource = {.aspect = rachis::TextureAspect::stencil},
+                                         .extent = extent,
+                                     })
+                .has_value());
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted.has_value());
+    REQUIRE(device.wait(*submitted).has_value());
+
+    std::vector<std::byte> depthBytes(static_cast<std::size_t>(depthLayout->requiredBufferSize));
+    std::vector<std::byte> stencilBytes(static_cast<std::size_t>(stencilLayout->requiredBufferSize));
+    REQUIRE(device.readBuffer(*depthReadback, 0, depthBytes).has_value());
+    REQUIRE(device.readBuffer(*stencilReadback, 0, stencilBytes).has_value());
+    const auto stencilAt = [&](std::uint32_t x, std::uint32_t y) {
+        return std::to_integer<std::uint32_t>(
+            stencilBytes[static_cast<std::size_t>(y) * stencilLayout->bytesPerRow + x]);
+    };
+    const auto depthAt = [&](std::uint32_t x, std::uint32_t y) {
+        return readDepthTexel(format,
+                              depthBytes.data() + static_cast<std::size_t>(y) * depthLayout->bytesPerRow +
+                                  static_cast<std::size_t>(x) * sizeof(std::uint32_t));
+    };
+
+    CHECK(stencilAt(half - quarter / 2, half) == 2U);
+    CHECK(depthAt(half - quarter / 2, half) == Catch::Approx(0.0F).margin(1.0e-3));
+    CHECK(stencilAt(half + quarter / 2, half) == clearedStencil);
+    CHECK(depthAt(half + quarter / 2, half) == Catch::Approx(clearedDepth).margin(1.0e-3));
+    CHECK(stencilAt(1, 1) == clearedStencil);
+    CHECK(depthAt(1, 1) == Catch::Approx(clearedDepth).margin(1.0e-3));
+
+    std::uint32_t passed = 0;
+    std::uint32_t unexpected = 0;
+    for (std::uint32_t y = 0; y < stencilTargetSize; ++y)
+    {
+        for (std::uint32_t x = 0; x < stencilTargetSize; ++x)
+        {
+            const auto stencil = stencilAt(x, y);
+            const auto depth = depthAt(x, y);
+            if (stencil == 2U)
+            {
+                ++passed;
+                unexpected += x < half && std::abs(depth) < 1.0e-3F ? 0U : 1U;
+            }
+            else
+            {
+                unexpected += stencil == clearedStencil && std::abs(depth - clearedDepth) < 1.0e-3F ? 0U : 1U;
+            }
+        }
+    }
+    CHECK(passed > 0U);
+    CHECK(unexpected == 0U);
+
+    REQUIRE(device.destroyBuffer(*stencilReadback).has_value());
+    REQUIRE(device.destroyBuffer(*depthReadback).has_value());
+    REQUIRE(device.destroyTextureView(*depthStencilView).has_value());
+    REQUIRE(device.destroyTextureView(*targetView).has_value());
+    REQUIRE(device.destroyTexture(*copied).has_value());
+    REQUIRE(device.destroyTexture(*depthStencil).has_value());
+    REQUIRE(device.destroyTexture(*target).has_value());
+    REQUIRE(device.destroyPipeline(*testPipeline).has_value());
+    REQUIRE(device.destroyPipeline(*writePipeline).has_value());
     REQUIRE(device.destroyPipelineLayout(*layout).has_value());
     REQUIRE(device.destroyShaderModule(*pixelShader).has_value());
     REQUIRE(device.destroyShaderModule(*vertexShader).has_value());

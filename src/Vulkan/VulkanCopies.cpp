@@ -1,5 +1,6 @@
 #include "Common/VectorReserve.h"
 #include "Internal/FillAndClearValidation.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanBufferBarriers.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanResources.h"
@@ -126,7 +127,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr FormatFootprint formatFootprint(Format format, TextureAspect aspect) noexcept
@@ -180,6 +181,7 @@ namespace rachis::vulkan
                 footprint.depth = true;
                 break;
             case Format::d24UnormS8Uint:
+            case Format::d32FloatS8Uint:
                 footprint.depth = true;
                 footprint.stencil = true;
                 footprint.bytesPerBlock = aspect == TextureAspect::stencil ? 1 : 4;
@@ -219,9 +221,9 @@ namespace rachis::vulkan
             switch (aspect)
             {
             case TextureAspect::depth:
-                return format == Format::d32Float || format == Format::d24UnormS8Uint;
+                return detail::formatHasDepth(format);
             case TextureAspect::stencil:
-                return format == Format::d24UnormS8Uint;
+                return detail::formatHasStencil(format);
             case TextureAspect::color:
                 return !isDepthFormat(format);
             }

@@ -239,7 +239,7 @@ namespace rachis::metal
                                                              const BufferTextureCopyRegion& region)
         {
             MTLBlitOption options = MTLBlitOptionNone;
-            if (desc.format == Format::d24UnormS8Uint)
+            if (metalFormatHasStencil(desc.format))
             {
                 options = region.textureSubresource.aspect == TextureAspect::stencil
                               ? MTLBlitOptionStencilFromDepthStencil

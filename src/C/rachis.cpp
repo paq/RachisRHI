@@ -471,12 +471,14 @@ namespace
             return rachis::Format::d24UnormS8Uint;
         case RACHIS_FORMAT_R32_UINT:
             return rachis::Format::r32Uint;
+        case RACHIS_FORMAT_D32_FLOAT_S8_UINT:
+            return rachis::Format::d32FloatS8Uint;
         default:
             return std::nullopt;
         }
     }
 
-    inline constexpr std::uint32_t maxCViewFormats = 15;
+    inline constexpr std::uint32_t maxCViewFormats = 16;
 
     [[nodiscard]] std::optional<std::vector<rachis::Format>> nativeViewFormats(const std::uint32_t* formats,
                                                                                std::uint32_t count,
@@ -534,6 +536,8 @@ namespace
             return RACHIS_FORMAT_D24_UNORM_S8_UINT;
         case rachis::Format::r32Uint:
             return RACHIS_FORMAT_R32_UINT;
+        case rachis::Format::d32FloatS8Uint:
+            return RACHIS_FORMAT_D32_FLOAT_S8_UINT;
         default:
             return RACHIS_FORMAT_UNKNOWN;
         }
@@ -3271,7 +3275,8 @@ extern "C"
                                                                           : nativeFormat(depth.format);
                 if (!format ||
                     (depth.format != RACHIS_FORMAT_UNKNOWN && depth.format != RACHIS_FORMAT_D32_FLOAT &&
-                     depth.format != RACHIS_FORMAT_D24_UNORM_S8_UINT) ||
+                     depth.format != RACHIS_FORMAT_D24_UNORM_S8_UINT &&
+                     depth.format != RACHIS_FORMAT_D32_FLOAT_S8_UINT) ||
                     (depth.format == RACHIS_FORMAT_UNKNOWN &&
                      (depth.depth_test_enabled != 0 || depth.depth_write_enabled != 0)) ||
                     depth.depth_test_enabled > 1 || depth.depth_write_enabled > 1 ||

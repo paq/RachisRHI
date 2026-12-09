@@ -549,7 +549,8 @@ TEST_CASE("Vulkan aliasable placed resources require explicit ordered activation
 TEST_CASE("Vulkan depth placed texture alias activation covers every format aspect before a depth pass",
           "[size:medium][rhi][vulkan][memory][aliasing]")
 {
-    const auto format = GENERATE(rachis::Format::d32Float, rachis::Format::d24UnormS8Uint);
+    const auto format =
+        GENERATE(rachis::Format::d32Float, rachis::Format::d24UnormS8Uint, rachis::Format::d32FloatS8Uint);
     CAPTURE(static_cast<int>(format));
     auto created = rachis::createDevice(vulkanDesc());
     if (rachis::test::skipWithoutCreatedDevice(created))
@@ -564,7 +565,7 @@ TEST_CASE("Vulkan depth placed texture alias activation covers every format aspe
         return;
     }
 
-    const bool stencil = format == rachis::Format::d24UnormS8Uint;
+    const bool stencil = format == rachis::Format::d24UnormS8Uint || format == rachis::Format::d32FloatS8Uint;
     const std::array formatAspects{rachis::TextureAspect::depth, rachis::TextureAspect::stencil};
     const auto aspects = std::span(formatAspects).first(stencil ? 2U : 1U);
     const rachis::TextureDesc depthDesc{
