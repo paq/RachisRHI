@@ -350,6 +350,19 @@ extern "C"
     };
     enum
     {
+        RACHIS_SHADER_CODE_NATIVE = 0,
+        RACHIS_SHADER_CODE_SPIRV = 1,
+        RACHIS_SHADER_CODE_METAL_SOURCE = 2
+    };
+    enum
+    {
+        RACHIS_SPECIALIZATION_BOOL = 0,
+        RACHIS_SPECIALIZATION_FLOAT32 = 1,
+        RACHIS_SPECIALIZATION_SINT32 = 2,
+        RACHIS_SPECIALIZATION_UINT32 = 3
+    };
+    enum
+    {
         RACHIS_BINDING_FLAG_PARTIALLY_BOUND = 1U << 0U,
         RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT = 1U << 1U,
         RACHIS_BINDING_FLAG_UPDATE_AFTER_BIND = 1U << 2U
@@ -1002,6 +1015,20 @@ extern "C"
         uint32_t size;
     } rachis_shader_push_constant_requirement;
 
+    typedef struct rachis_specialization_constant
+    {
+        uint32_t id;
+        uint32_t format;
+        uint32_t value_bits;
+    } rachis_specialization_constant;
+
+    typedef struct rachis_metal_source_binding
+    {
+        uint32_t set;
+        uint32_t binding;
+        uint32_t index;
+    } rachis_metal_source_binding;
+
     typedef struct rachis_shader_module_desc
     {
         uint32_t struct_size;
@@ -1021,7 +1048,27 @@ extern "C"
         const uint32_t* vertex_input_locations;
         uint32_t vertex_input_location_count;
         uint32_t draw_index;
+        uint32_t code_format;
+        uint32_t reflect_interface;
+        const rachis_specialization_constant* specialization_constants;
+        uint32_t specialization_constant_count;
+        const rachis_metal_source_binding* metal_source_bindings;
+        uint32_t metal_source_binding_count;
+        uint32_t metal_push_constant_buffer_index;
     } rachis_shader_module_desc;
+
+    typedef struct rachis_shader_module_interface
+    {
+        uint32_t struct_size;
+        rachis_shader_binding_requirement* bindings;
+        uint32_t binding_capacity;
+        uint32_t binding_count;
+        uint32_t push_constant_size;
+        uint32_t workgroup_x;
+        uint32_t workgroup_y;
+        uint32_t workgroup_z;
+        uint32_t draw_index;
+    } rachis_shader_module_interface;
 
     typedef struct rachis_push_constant_range
     {
@@ -1050,6 +1097,8 @@ extern "C"
         rachis_handle shader;
         const char* label;
         uint32_t required_subgroup_size;
+        const rachis_specialization_constant* specialization_constants;
+        uint32_t specialization_constant_count;
     } rachis_compute_pipeline_desc;
 
     typedef struct rachis_blend_component
@@ -1129,6 +1178,8 @@ extern "C"
         uint32_t strip_index_format;
         rachis_handle task_shader;
         rachis_handle mesh_shader;
+        const rachis_specialization_constant* specialization_constants;
+        uint32_t specialization_constant_count;
     } rachis_graphics_pipeline_desc;
 
     typedef struct rachis_viewport
@@ -1426,6 +1477,10 @@ extern "C"
     RACHIS_API rachis_status rachis_shader_module_destroy(rachis_device* device,
                                                           rachis_handle shader,
                                                           rachis_error* error);
+    RACHIS_API rachis_status rachis_shader_module_get_interface(rachis_device* device,
+                                                                rachis_handle shader,
+                                                                rachis_shader_module_interface* output,
+                                                                rachis_error* error);
     RACHIS_API rachis_status rachis_pipeline_layout_create(rachis_device* device,
                                                            const rachis_pipeline_layout_desc* desc,
                                                            rachis_handle* output,

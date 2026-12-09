@@ -75,6 +75,7 @@ rachis_sampler_create
 rachis_sampler_destroy
 rachis_shader_module_create
 rachis_shader_module_destroy
+rachis_shader_module_get_interface
 rachis_surface_create
 rachis_surface_destroy
 rachis_surface_query_capabilities
