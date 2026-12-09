@@ -16,6 +16,7 @@ namespace
 
     std::atomic<std::uint32_t> g_probeOffMainAccesses{0};
     std::atomic<std::uint32_t> g_probeAccesses{0};
+    std::atomic<bool> g_probePostNotificationOnWindow{false};
 
     void countProbeAccess()
     {
@@ -42,7 +43,32 @@ namespace
 - (NSWindow*)window
 {
     countProbeAccess();
+    if (g_probePostNotificationOnWindow.exchange(false, std::memory_order_acq_rel))
+    {
+        [[NSNotificationCenter defaultCenter] postNotificationName:NSWindowDidChangeScreenNotification object:nil];
+    }
     return [super window];
+}
+
+- (void)addObserver:(NSObject*)observer
+         forKeyPath:(NSString*)keyPath
+            options:(NSKeyValueObservingOptions)options
+            context:(void*)context
+{
+    countProbeAccess();
+    [super addObserver:observer forKeyPath:keyPath options:options context:context];
+}
+
+- (void)removeObserver:(NSObject*)observer forKeyPath:(NSString*)keyPath context:(void*)context
+{
+    countProbeAccess();
+    [super removeObserver:observer forKeyPath:keyPath context:context];
+}
+
+- (void)removeObserver:(NSObject*)observer forKeyPath:(NSString*)keyPath
+{
+    countProbeAccess();
+    [super removeObserver:observer forKeyPath:keyPath];
 }
 
 @end
@@ -70,13 +96,13 @@ namespace
         });
     }
 
-    void runOnMain(void (^work)(void))
+    bool runOnMain(void (^work)(void))
     {
         if (NSThread.isMainThread)
         {
             ensureAppKit();
             work();
-            return;
+            return true;
         }
         const auto state = std::make_shared<std::atomic<MainQueueWork>>(MainQueueWork::pending);
         dispatch_semaphore_t const finished = dispatch_semaphore_create(0);
@@ -92,7 +118,7 @@ namespace
         });
         if (dispatch_semaphore_wait(finished, dispatch_time(DISPATCH_TIME_NOW, mainQueueStartTimeoutNanoseconds)) == 0)
         {
-            return;
+            return true;
         }
         auto expected = MainQueueWork::pending;
         if (state->compare_exchange_strong(expected, MainQueueWork::abandoned, std::memory_order_acq_rel))
@@ -101,9 +127,10 @@ namespace
                 std::fputs("MetalSurfaceTestHost: the main thread did not run its dispatch queue within 5 seconds, "
                            "so the AppKit call from a worker thread was skipped.\n",
                            stderr));
-            return;
+            return false;
         }
         static_cast<void>(dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER));
+        return true;
     }
 
     [[nodiscard]] CAMetalLayer* makeLayer(std::uint32_t width, std::uint32_t height)
@@ -189,6 +216,7 @@ void* rxMetalTestCreateProbeView(void* layer)
 {
     g_probeOffMainAccesses.store(0, std::memory_order_relaxed);
     g_probeAccesses.store(0, std::memory_order_relaxed);
+    g_probePostNotificationOnWindow.store(false, std::memory_order_release);
     __block void* retained = nullptr;
     runOnMain(^{
       @autoreleasepool
@@ -214,13 +242,17 @@ std::uint32_t rxMetalTestProbeViewAccesses()
     return g_probeAccesses.load(std::memory_order_relaxed);
 }
 
-void rxMetalTestDrainMainQueue()
+void rxMetalTestArmProbeViewWindowNotification(bool armed)
+{
+    g_probePostNotificationOnWindow.store(armed, std::memory_order_release);
+}
+
+bool rxMetalTestDrainMainQueue()
 {
     if (!NSThread.isMainThread)
     {
-        runOnMain(^{
+        return runOnMain(^{
         });
-        return;
     }
     ensureAppKit();
     __block bool drained = false;
@@ -235,6 +267,7 @@ void rxMetalTestDrainMainQueue()
             CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.01, true);
         }
     }
+    return drained;
 }
 
 void* rxMetalTestCreateLayerOnOtherDevice(void* nativeMetalDevice, std::uint32_t width, std::uint32_t height)

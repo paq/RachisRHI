@@ -1,5 +1,6 @@
 #pragma once
 
+#import <CoreFoundation/CoreFoundation.h>
 #import <CoreGraphics/CoreGraphics.h>
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
@@ -970,11 +971,16 @@ namespace rachis::metal
         MetalViewVisibility(MetalViewVisibility&&) = delete;
         MetalViewVisibility& operator=(MetalViewVisibility&&) = delete;
 
-        std::mutex viewMutex;
+        mutable std::mutex viewMutex;
+        std::condition_variable detachCv;
         __strong id view = nil;
         bool detached = false;
-        bool observingHidden = false;
+        bool readInProgress = false;
+        bool rereadRequested = false;
+        std::uint32_t activeReaders = 0;
+        __strong NSNotification* pendingNotification = nil;
         __strong id windowObserver = nil;
+        CFRunLoopObserverRef runLoopObserver = nullptr;
         std::atomic<bool> viewHidden{false};
         std::atomic<bool> windowHidden{false};
         std::atomic<bool> presented{false};
@@ -982,8 +988,8 @@ namespace rachis::metal
         std::atomic<std::uint64_t> minRefreshIntervalNs{0};
         std::atomic<std::uint64_t> maxRefreshIntervalNs{0};
         std::atomic<std::uint64_t> refreshedNs{0};
-        std::atomic<bool> refreshQueued{false};
-        std::atomic<std::uint64_t> refreshPostedNs{0};
+        bool refreshQueued = false;
+        std::uint64_t refreshPostedNs = 0;
         bool awaitingRestoredOcclusion = false;
         std::uint64_t restoredNs = 0;
         std::mutex waiterMutex;

@@ -21,10 +21,6 @@ namespace rachis
         win32Composition,
     };
 
-    // For SurfaceKind::caMetalLayer, windowHandle is the Metal layer itself (a view there is rejected) and
-    // displayHandle is an optional NSView* hosting it, used to detect hidden views and windows. Keep every native
-    // object alive until destroySurface returns. docs/using.md lists the handles for each kind and the Metal
-    // threading rules.
     struct SurfaceDesc final
     {
         SurfaceKind kind = SurfaceKind::win32;

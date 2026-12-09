@@ -531,14 +531,68 @@ TEST_CASE("Metal destroySurface leaves no queued main-queue work that touches th
         CHECK(device.destroySurface(*surface).has_value());
     }
 
+    SECTION("created on the main thread and destroyed on a worker after observation is installed")
+    {
+        auto surface = device.createSurface({
+            .kind = rachis::SurfaceKind::caMetalLayer,
+            .windowHandle = layer,
+            .displayHandle = view,
+            .label = "installed teardown surface",
+        });
+        REQUIRE(surface);
+        REQUIRE(rxMetalTestDrainMainQueue());
+        bool destroyed = false;
+        std::thread worker([&] { destroyed = device.destroySurface(*surface).has_value(); });
+        worker.join();
+        CHECK(destroyed);
+    }
+
     const auto accessesAtDestroy = rxMetalTestProbeViewAccesses();
-    rxMetalTestDrainMainQueue();
+    REQUIRE(rxMetalTestDrainMainQueue());
     CHECK(rxMetalTestProbeViewAccesses() == accessesAtDestroy);
     CHECK(rxMetalTestProbeViewOffMainAccesses() == 0);
 
     rxMetalTestRelease(view);
     rxMetalTestRelease(layer);
-    rxMetalTestDrainMainQueue();
+    REQUIRE(rxMetalTestDrainMainQueue());
+    CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Metal visibility read coalesces a reentrant synchronous window notification without deadlocking",
+          "[size:large][rhi][metal][surface][gpu][regression]")
+{
+    auto created = rachis::createDevice(metalDesc());
+    REQUIRE(created);
+    auto device = std::move(*created);
+
+    void* const layer = rxMetalTestCreateLayer(64, 48);
+    void* const view = rxMetalTestCreateProbeView(layer);
+    auto surface = device.createSurface({
+        .kind = rachis::SurfaceKind::caMetalLayer,
+        .windowHandle = layer,
+        .displayHandle = view,
+        .label = "reentrant notification surface",
+    });
+    REQUIRE(surface);
+    REQUIRE(rxMetalTestDrainMainQueue());
+
+    rxMetalTestArmProbeViewWindowNotification(true);
+    const auto accessesBefore = rxMetalTestProbeViewAccesses();
+    auto caps = device.querySurfaceCapabilities(*surface);
+    REQUIRE(caps);
+    CHECK(rxMetalTestProbeViewAccesses() > accessesBefore + 2);
+    CHECK(rxMetalTestProbeViewOffMainAccesses() == 0);
+
+    bool destroyed = false;
+    std::thread worker([&] { destroyed = device.destroySurface(*surface).has_value(); });
+    worker.join();
+    CHECK(destroyed);
+    CHECK(rxMetalTestProbeViewOffMainAccesses() == 0);
+
+    rxMetalTestArmProbeViewWindowNotification(false);
+    rxMetalTestRelease(view);
+    rxMetalTestRelease(layer);
+    REQUIRE(rxMetalTestDrainMainQueue());
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
@@ -616,6 +670,24 @@ namespace
         DrawableGateRelease& operator=(const DrawableGateRelease&) = delete;
         DrawableGateRelease(DrawableGateRelease&&) = delete;
         DrawableGateRelease& operator=(DrawableGateRelease&&) = delete;
+    };
+
+    struct InjectedNilNextDrawable final
+    {
+        InjectedNilNextDrawable() noexcept
+        {
+            rachis::metal::test::injectedNilNextDrawable().store(true, std::memory_order_release);
+        }
+
+        ~InjectedNilNextDrawable()
+        {
+            rachis::metal::test::injectedNilNextDrawable().store(false, std::memory_order_release);
+        }
+
+        InjectedNilNextDrawable(const InjectedNilNextDrawable&) = delete;
+        InjectedNilNextDrawable& operator=(const InjectedNilNextDrawable&) = delete;
+        InjectedNilNextDrawable(InjectedNilNextDrawable&&) = delete;
+        InjectedNilNextDrawable& operator=(InjectedNilNextDrawable&&) = delete;
     };
 
     struct TimedAcquire final
@@ -815,25 +887,74 @@ TEST_CASE("Metal unbounded acquire returns notReady when a blocked main thread c
     const InjectedOcclusion occlusion;
     REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
     REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
-    rxMetalTestDrainMainQueue();
+    REQUIRE(rxMetalTestDrainMainQueue());
 
-    TimedAcquire stalled;
+    SECTION("when nextDrawable stays blocked past the visibility refresh bound")
     {
-        const DrawableGateRelease release;
-        rachis::metal::test::injectedWindowOccluded().store(true, std::memory_order_release);
-        auto pending = std::async(
-            std::launch::async, [&] { return acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max()); });
-        const bool returned = pending.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
-        CHECK(returned);
-        release.gate->release();
-        stalled = pending.get();
+        TimedAcquire stalled;
+        {
+            const DrawableGateRelease release;
+            rachis::metal::test::injectedWindowOccluded().store(true, std::memory_order_release);
+            auto pending = std::async(std::launch::async, [&] {
+                return acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max());
+            });
+            REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+            CHECK(pending.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+            const bool returned = pending.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+            CHECK(returned);
+            release.gate->release();
+            stalled = pending.get();
+        }
+        REQUIRE(stalled.error.has_value());
+        CHECK(*stalled.error == rachis::ErrorCode::notReady);
+        CHECK(stalled.elapsed < std::chrono::seconds(2));
     }
-    REQUIRE(stalled.error.has_value());
-    CHECK(*stalled.error == rachis::ErrorCode::notReady);
-    CHECK(stalled.elapsed < std::chrono::seconds(2));
+
+    SECTION("when nextDrawable promptly returns nil while main stays blocked")
+    {
+        TimedAcquire stalled;
+        {
+            const InjectedNilNextDrawable nilDrawable;
+            auto pending = std::async(std::launch::async, [&] {
+                return acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max());
+            });
+            CHECK(pending.wait_for(std::chrono::milliseconds(100)) == std::future_status::timeout);
+            const bool returned = pending.wait_for(std::chrono::seconds(5)) == std::future_status::ready;
+            CHECK(returned);
+            stalled = pending.get();
+        }
+        REQUIRE(stalled.error.has_value());
+        CHECK(*stalled.error == rachis::ErrorCode::notReady);
+        CHECK(stalled.elapsed < std::chrono::seconds(2));
+    }
+
+    SECTION("keeps waiting while a main-thread notification refreshes visibility before the bound")
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(300));
+        std::thread poster([&] {
+            std::array<rachis::PresentTiming, 4> records{};
+            static_cast<void>(device.querySwapchainPresentTimings(*swapchain, 0, records));
+        });
+        poster.join();
+
+        TimedAcquire acquired;
+        {
+            const DrawableGateRelease release;
+            auto pending = std::async(std::launch::async, [&] {
+                return acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max());
+            });
+            REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+            std::this_thread::sleep_for(std::chrono::milliseconds(150));
+            InjectedOcclusion::set(false);
+            CHECK(pending.wait_for(std::chrono::milliseconds(150)) == std::future_status::timeout);
+            release.gate->release();
+            acquired = pending.get();
+        }
+        CHECK_FALSE(acquired.error.has_value());
+    }
 
     InjectedOcclusion::set(false);
-    rxMetalTestDrainMainQueue();
+    REQUIRE(rxMetalTestDrainMainQueue());
     const auto shown = presentFrameOnWorker(device, *swapchain);
     CHECK(shown.acquired);
     CHECK(shown.presented);
@@ -854,7 +975,7 @@ TEST_CASE("Metal unbounded acquire on the main thread reads visibility itself in
     auto device = std::move(*created);
 
     void* const layer = rxMetalTestCreateLayer(64, 48);
-    void* const view = rxMetalTestCreateView(layer);
+    void* const view = rxMetalTestCreateProbeView(layer);
     auto surface = device.createSurface({
         .kind = rachis::SurfaceKind::caMetalLayer,
         .windowHandle = layer,
@@ -875,7 +996,7 @@ TEST_CASE("Metal unbounded acquire on the main thread reads visibility itself in
     REQUIRE(swapchain);
     REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
     REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
-    rxMetalTestDrainMainQueue();
+    REQUIRE(rxMetalTestDrainMainQueue());
 
     const auto postsBefore = rachis::metal::test::viewVisibilityMainQueuePosts().load();
     std::this_thread::sleep_for(std::chrono::milliseconds(300));
@@ -887,10 +1008,17 @@ TEST_CASE("Metal unbounded acquire on the main thread reads visibility itself in
     REQUIRE(rachis::metal::test::viewVisibilityMainQueuePosts().load() > postsBefore);
 
     TimedAcquire waited;
+    std::uint32_t accessesAtWaitStart = 0;
+    std::uint32_t accessesBeforeRelease = 0;
     {
         const DrawableGateRelease release;
         std::thread releaser([&] {
-            std::this_thread::sleep_for(std::chrono::milliseconds(800));
+            if (release.gate->waitForEntry(std::chrono::seconds(10)))
+            {
+                accessesAtWaitStart = rxMetalTestProbeViewAccesses();
+                std::this_thread::sleep_for(std::chrono::milliseconds(800));
+                accessesBeforeRelease = rxMetalTestProbeViewAccesses();
+            }
             release.gate->release();
         });
         waited = acquireAndCancel(device, *swapchain, std::chrono::nanoseconds::max());
@@ -898,8 +1026,10 @@ TEST_CASE("Metal unbounded acquire on the main thread reads visibility itself in
     }
     CHECK_FALSE(waited.error.has_value());
     CHECK(waited.elapsed >= std::chrono::milliseconds(700));
+    CHECK(accessesBeforeRelease > accessesAtWaitStart);
+    CHECK(rxMetalTestProbeViewOffMainAccesses() == 0);
 
-    rxMetalTestDrainMainQueue();
+    REQUIRE(rxMetalTestDrainMainQueue());
     REQUIRE(device.waitIdle().has_value());
     REQUIRE(device.destroySwapchain(*swapchain).has_value());
     REQUIRE(device.destroySurface(*surface).has_value());
@@ -929,7 +1059,7 @@ TEST_CASE("Metal releases a drawable that arrives after its request was abandone
         .imageCount = 1,
         .format = rachis::Format::bgra8Unorm,
         .usage = rachis::TextureUsage::renderTarget,
-        .presentMode = rachis::PresentMode::fifo,
+        .presentMode = rachis::PresentMode::immediate,
         .label = "abandoned fetch drawable",
     };
     auto swapchain = device.createSwapchain(swapchainDesc);
@@ -937,7 +1067,17 @@ TEST_CASE("Metal releases a drawable that arrives after its request was abandone
     REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
     REQUIRE_FALSE(acquireAndCancel(device, *swapchain).error.has_value());
 
+    const auto waitForDiscards = [](std::uint64_t expected) {
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (rachis::metal::test::discardedOrphanDrawables().load() < expected &&
+               std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+
     const auto discardedBefore = rachis::metal::test::discardedOrphanDrawables().load();
+    SECTION("before arrival, by a resize")
     {
         const DrawableGateRelease release;
         const auto timedOut = acquireAndCancel(device, *swapchain, std::chrono::milliseconds(20));
@@ -945,28 +1085,65 @@ TEST_CASE("Metal releases a drawable that arrives after its request was abandone
         CHECK(*timedOut.error == rachis::ErrorCode::timeout);
         REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
 
-        SECTION("by a resize")
-        {
-            rxMetalTestSetDrawableSize(layer, 32, 24);
-            REQUIRE(device.resizeSwapchain(*swapchain, 32, 24).has_value());
-        }
-
-        SECTION("by destroying the swapchain")
-        {
-            REQUIRE(device.destroySwapchain(*swapchain).has_value());
-            swapchain = device.createSwapchain(swapchainDesc);
-            REQUIRE(swapchain);
-        }
-
+        rxMetalTestSetDrawableSize(layer, 32, 24);
+        REQUIRE(device.resizeSwapchain(*swapchain, 32, 24).has_value());
         release.gate->release();
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
-        while (rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore &&
-               std::chrono::steady_clock::now() < deadline)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        waitForDiscards(discardedBefore + 1);
+        CHECK(rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore + 1);
     }
-    CHECK(rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore + 1);
+
+    SECTION("before arrival, by destroying the swapchain")
+    {
+        const DrawableGateRelease release;
+        const auto timedOut = acquireAndCancel(device, *swapchain, std::chrono::milliseconds(20));
+        REQUIRE(timedOut.error.has_value());
+        CHECK(*timedOut.error == rachis::ErrorCode::timeout);
+        REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+
+        REQUIRE(device.destroySwapchain(*swapchain).has_value());
+        swapchain = device.createSwapchain(swapchainDesc);
+        REQUIRE(swapchain);
+        release.gate->release();
+        waitForDiscards(discardedBefore + 1);
+        CHECK(rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore + 1);
+    }
+
+    SECTION("after arrival, by a resize")
+    {
+        {
+            const DrawableGateRelease release;
+            const auto timedOut = acquireAndCancel(device, *swapchain, std::chrono::milliseconds(20));
+            REQUIRE(timedOut.error.has_value());
+            CHECK(*timedOut.error == rachis::ErrorCode::timeout);
+            REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+            release.gate->release();
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+        rxMetalTestSetDrawableSize(layer, 32, 24);
+        REQUIRE(device.resizeSwapchain(*swapchain, 32, 24).has_value());
+        CHECK(rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore + 1);
+    }
+
+    SECTION("repeated abandonment beyond the drawable pool size recovers cleanly")
+    {
+        constexpr std::uint64_t abandonCount = 4;
+        for (std::uint64_t index = 0; index < abandonCount; ++index)
+        {
+            const DrawableGateRelease release;
+            const auto timedOut = acquireAndCancel(device, *swapchain, std::chrono::milliseconds(20));
+            REQUIRE(timedOut.error.has_value());
+            CHECK(*timedOut.error == rachis::ErrorCode::timeout);
+            REQUIRE(release.gate->waitForEntry(std::chrono::seconds(10)));
+
+            const std::uint32_t width = (index % 2 == 0) ? 32U : 64U;
+            const std::uint32_t height = (index % 2 == 0) ? 24U : 48U;
+            rxMetalTestSetDrawableSize(layer, width, height);
+            REQUIRE(device.resizeSwapchain(*swapchain, width, height).has_value());
+            release.gate->release();
+            waitForDiscards(discardedBefore + index + 1);
+        }
+        CHECK(rachis::metal::test::discardedOrphanDrawables().load() == discardedBefore + abandonCount);
+    }
 
     const auto next = presentFrameOnWorker(device, *swapchain);
     CHECK(next.acquired);

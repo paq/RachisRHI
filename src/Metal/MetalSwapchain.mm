@@ -7,14 +7,6 @@
 - (void)windowStateChanged:(NSNotification*)notification;
 @end
 
-namespace
-{
-
-    char metalViewHiddenKey = 0;
-    void* const metalViewHiddenContext = &metalViewHiddenKey;
-
-} // namespace
-
 namespace rachis::metal
 {
 
@@ -56,22 +48,13 @@ namespace rachis::metal
             dispatch_async(dispatch_get_main_queue(), block);
         }
 
-        void runMetalOnMain(dispatch_block_t block) noexcept
-        {
-            if ([NSThread isMainThread])
-            {
-                block();
-                return;
-            }
-            postMetalMainQueue(block);
-        }
-
         void discardMetalDrawableFetch(std::shared_ptr<MetalDrawableFetch>& fetch) noexcept
         {
             if (fetch == nullptr)
             {
                 return;
             }
+            bool discarded = false;
             @autoreleasepool
             {
                 id<CAMetalDrawable> drawable = nil;
@@ -81,14 +64,17 @@ namespace rachis::metal
                     drawable = fetch->drawable;
                     fetch->drawable = nil;
                 }
-#ifdef RACHIS_TESTING
-                if (drawable != nil)
-                {
-                    test::discardedOrphanDrawables().fetch_add(1, std::memory_order_relaxed);
-                }
-#endif
+                discarded = drawable != nil;
                 drawable = nil;
             }
+#ifdef RACHIS_TESTING
+            if (discarded)
+            {
+                test::discardedOrphanDrawables().fetch_add(1, std::memory_order_relaxed);
+            }
+#else
+            static_cast<void>(discarded);
+#endif
             fetch = nullptr;
         }
 
@@ -132,16 +118,43 @@ namespace rachis::metal
             return seconds > 0.0 && seconds < 10.0 ? static_cast<std::uint64_t>(std::llround(seconds * 1.0e9)) : 0;
         }
 
-        void readMetalViewScreen(id window, bool hidden, MetalViewVisibility& visibility) noexcept
+        struct MetalScreenIntervals final
         {
-            const bool onScreen = !hidden && window != nil;
-            visibility.onScreen.store(onScreen, std::memory_order_release);
+            std::uint64_t minRefreshIntervalNs = 0;
+            std::uint64_t maxRefreshIntervalNs = 0;
+        };
+
+        [[nodiscard]] MetalScreenIntervals readMetalScreenIntervals(id window) noexcept
+        {
             id const screen = window != nil ? [window valueForKey:@"screen"] : nil;
+            if (screen == nil)
+            {
+                return {};
+            }
             const auto interval = [&](NSString* key) -> std::uint64_t {
-                return screen != nil ? metalIntervalNs([[screen valueForKey:key] doubleValue]) : 0;
+                return metalIntervalNs([[screen valueForKey:key] doubleValue]);
             };
-            visibility.minRefreshIntervalNs.store(interval(@"minimumRefreshInterval"), std::memory_order_release);
-            visibility.maxRefreshIntervalNs.store(interval(@"maximumRefreshInterval"), std::memory_order_release);
+            return MetalScreenIntervals{
+                .minRefreshIntervalNs = interval(@"minimumRefreshInterval"),
+                .maxRefreshIntervalNs = interval(@"maximumRefreshInterval"),
+            };
+        }
+
+        [[nodiscard]] MetalWindowEvent classifyMetalWindowNotification(NSNotification* notification, id window) noexcept
+        {
+            if (notification == nil || notification.object != window)
+            {
+                return MetalWindowEvent::refresh;
+            }
+            if ([notification.name isEqualToString:@"NSWindowDidDeminiaturizeNotification"])
+            {
+                return MetalWindowEvent::deminiaturized;
+            }
+            if ([notification.name isEqualToString:@"NSWindowDidChangeOcclusionStateNotification"])
+            {
+                return MetalWindowEvent::occlusionChanged;
+            }
+            return MetalWindowEvent::refresh;
         }
 
         void wakeMetalDrawableWaiter(MetalViewVisibility& visibility) noexcept
@@ -161,15 +174,127 @@ namespace rachis::metal
             waiter->arrived.notify_all();
         }
 
+        void readMetalViewVisibility(MetalViewVisibility& visibility, NSNotification* notification = nil) noexcept
+        {
+            @autoreleasepool
+            {
+                id view = nil;
+                NSNotification* currentNotification = notification;
+                {
+                    std::scoped_lock const viewLock(visibility.viewMutex);
+                    if (visibility.detached || visibility.view == nil)
+                    {
+                        return;
+                    }
+                    if (visibility.readInProgress)
+                    {
+                        visibility.rereadRequested = true;
+                        if (notification != nil)
+                        {
+                            visibility.pendingNotification = notification;
+                        }
+                        return;
+                    }
+                    visibility.readInProgress = true;
+                    visibility.activeReaders += 1;
+                    view = visibility.view;
+                }
+
+                bool notifyWaiter = false;
+                constexpr std::uint32_t maxCoalescedRereads = 4;
+                for (std::uint32_t pass = 0;; ++pass)
+                {
+                    id const window = [view valueForKey:@"window"];
+                    const auto event = classifyMetalWindowNotification(currentNotification, window);
+                    const bool viewHidden = [[view valueForKey:@"hidden"] boolValue];
+                    const auto state = readMetalWindowState(window);
+                    const auto intervals = readMetalScreenIntervals(window);
+                    const auto nowNs = metalNowNs();
+
+                    bool continueLoop = false;
+                    bool wakeDetach = false;
+                    {
+                        std::scoped_lock const viewLock(visibility.viewMutex);
+                        if (!visibility.detached)
+                        {
+                            if (event == MetalWindowEvent::deminiaturized)
+                            {
+                                visibility.awaitingRestoredOcclusion =
+                                    state.occluded && !state.miniaturized && !state.orderedOut;
+                                visibility.restoredNs = nowNs;
+                            }
+                            else if (event == MetalWindowEvent::occlusionChanged || state.miniaturized ||
+                                     state.orderedOut || !state.occluded ||
+                                     metalElapsedAtLeast(nowNs, visibility.restoredNs, metalRestoredOcclusionGrace))
+                            {
+                                visibility.awaitingRestoredOcclusion = false;
+                            }
+                            const bool windowHidden = state.orderedOut || state.miniaturized ||
+                                                      (state.occluded && !visibility.awaitingRestoredOcclusion);
+                            visibility.viewHidden.store(viewHidden, std::memory_order_release);
+                            visibility.windowHidden.store(windowHidden, std::memory_order_release);
+                            visibility.onScreen.store(!(viewHidden || windowHidden) && window != nil,
+                                                      std::memory_order_release);
+                            visibility.minRefreshIntervalNs.store(intervals.minRefreshIntervalNs,
+                                                                  std::memory_order_release);
+                            visibility.maxRefreshIntervalNs.store(intervals.maxRefreshIntervalNs,
+                                                                  std::memory_order_release);
+                            visibility.refreshedNs.store(nowNs, std::memory_order_release);
+                            notifyWaiter = visibility.hidden();
+                        }
+
+                        if (visibility.rereadRequested && !visibility.detached && visibility.view != nil &&
+                            pass < maxCoalescedRereads)
+                        {
+                            visibility.rereadRequested = false;
+                            currentNotification = visibility.pendingNotification;
+                            visibility.pendingNotification = nil;
+                            view = visibility.view;
+                            continueLoop = true;
+                        }
+                        else
+                        {
+                            visibility.rereadRequested = false;
+                            visibility.pendingNotification = nil;
+                            visibility.readInProgress = false;
+                            visibility.activeReaders -= 1;
+                            wakeDetach = visibility.activeReaders == 0;
+                        }
+                    }
+                    if (!continueLoop)
+                    {
+                        if (wakeDetach)
+                        {
+                            visibility.detachCv.notify_all();
+                        }
+                        break;
+                    }
+                }
+
+                view = nil;
+                currentNotification = nil;
+                if (notifyWaiter)
+                {
+                    wakeMetalDrawableWaiter(visibility);
+                }
+            }
+        }
+
         void observeMetalWindowState(const std::shared_ptr<MetalViewVisibility>& visibility) noexcept
         {
             if (visibility == nullptr)
             {
                 return;
             }
+            {
+                std::scoped_lock const viewLock(visibility->viewMutex);
+                if (visibility->detached || visibility->view == nil)
+                {
+                    return;
+                }
+            }
             RachisMetalWindowObserver* const observer =
                 [[RachisMetalWindowObserver alloc] initWithVisibility:visibility];
-            visibility->windowObserver = observer;
             NSNotificationCenter* const center = [NSNotificationCenter defaultCenter];
             for (NSString* name in @[
                      @"NSWindowDidChangeOcclusionStateNotification",
@@ -183,98 +308,79 @@ namespace rachis::metal
                 [center addObserver:observer selector:@selector(windowStateChanged:) name:name object:nil];
             }
             const std::weak_ptr<MetalViewVisibility> weak = visibility;
-            runMetalOnMain(^{
-              const auto live = weak.lock();
-              if (live == nullptr)
-              {
-                  return;
-              }
-              std::scoped_lock const viewLock(live->viewMutex);
-              if (live->detached || live->view == nil)
-              {
-                  return;
-              }
-              [live->view addObserver:observer forKeyPath:@"hidden" options:0 context:metalViewHiddenContext];
-              live->observingHidden = true;
-            });
+            CFRunLoopObserverRef const runLoopObserver =
+                CFRunLoopObserverCreateWithHandler(kCFAllocatorDefault,
+                                                   kCFRunLoopBeforeWaiting | kCFRunLoopExit,
+                                                   true,
+                                                   0,
+                                                   ^(CFRunLoopObserverRef, CFRunLoopActivity) {
+                                                     if (const auto live = weak.lock(); live != nullptr)
+                                                     {
+                                                         readMetalViewVisibility(*live);
+                                                     }
+                                                   });
+
+            bool installed = false;
+            {
+                std::scoped_lock const viewLock(visibility->viewMutex);
+                if (!visibility->detached && visibility->view != nil)
+                {
+                    visibility->windowObserver = observer;
+                    visibility->runLoopObserver = runLoopObserver;
+                    if (runLoopObserver != nullptr)
+                    {
+                        CFRunLoopAddObserver(CFRunLoopGetMain(), runLoopObserver, kCFRunLoopCommonModes);
+                    }
+                    installed = true;
+                }
+            }
+            if (!installed)
+            {
+                [center removeObserver:observer];
+                if (runLoopObserver != nullptr)
+                {
+                    CFRunLoopObserverInvalidate(runLoopObserver);
+                    CFRelease(runLoopObserver);
+                }
+            }
         }
 
         void detachMetalViewVisibility(MetalViewVisibility& visibility) noexcept
         {
-            id view = nil;
-            bool observingHidden = false;
-            {
-                std::scoped_lock const viewLock(visibility.viewMutex);
-                visibility.detached = true;
-                view = visibility.view;
-                visibility.view = nil;
-                observingHidden = visibility.observingHidden;
-                visibility.observingHidden = false;
-            }
-            id const observer = visibility.windowObserver;
-            visibility.windowObserver = nil;
-            if (observer == nil)
-            {
-                return;
-            }
-            [[NSNotificationCenter defaultCenter] removeObserver:observer];
-            if (observingHidden && view != nil)
-            {
-                [view removeObserver:observer forKeyPath:@"hidden" context:metalViewHiddenContext];
-            }
-        }
-
-        void readMetalViewVisibility(MetalViewVisibility& visibility, NSNotification* notification = nil) noexcept
-        {
             @autoreleasepool
             {
-                std::unique_lock viewLock(visibility.viewMutex);
-                if (visibility.detached)
+                id observer = nil;
+                CFRunLoopObserverRef runLoopObserver = nullptr;
                 {
-                    return;
+                    std::scoped_lock const viewLock(visibility.viewMutex);
+                    visibility.detached = true;
+                    visibility.rereadRequested = false;
+                    visibility.pendingNotification = nil;
+                    visibility.refreshQueued = false;
+                    visibility.refreshPostedNs = 0;
+                    observer = visibility.windowObserver;
+                    visibility.windowObserver = nil;
+                    runLoopObserver = visibility.runLoopObserver;
+                    visibility.runLoopObserver = nullptr;
                 }
-                id const view = visibility.view;
-                id const window = view != nil ? [view valueForKey:@"window"] : nil;
-                auto event = MetalWindowEvent::refresh;
-                if (notification != nil && notification.object == window)
+                if (observer != nil)
                 {
-                    if ([notification.name isEqualToString:@"NSWindowDidDeminiaturizeNotification"])
-                    {
-                        event = MetalWindowEvent::deminiaturized;
-                    }
-                    else if ([notification.name isEqualToString:@"NSWindowDidChangeOcclusionStateNotification"])
-                    {
-                        event = MetalWindowEvent::occlusionChanged;
-                    }
+                    [[NSNotificationCenter defaultCenter] removeObserver:observer];
                 }
-                const bool viewHidden = view != nil && [[view valueForKey:@"hidden"] boolValue];
-                const auto state = view != nil ? readMetalWindowState(window) : MetalWindowState{};
-                const auto nowNs = metalNowNs();
-                if (event == MetalWindowEvent::deminiaturized)
+                if (runLoopObserver != nullptr)
                 {
-                    visibility.awaitingRestoredOcclusion = state.occluded && !state.miniaturized && !state.orderedOut;
-                    visibility.restoredNs = nowNs;
+                    CFRunLoopRemoveObserver(CFRunLoopGetMain(), runLoopObserver, kCFRunLoopCommonModes);
+                    CFRunLoopObserverInvalidate(runLoopObserver);
+                    CFRelease(runLoopObserver);
                 }
-                else if (event == MetalWindowEvent::occlusionChanged || state.miniaturized || state.orderedOut ||
-                         !state.occluded)
+                id view = nil;
                 {
-                    visibility.awaitingRestoredOcclusion = false;
+                    std::unique_lock viewLock(visibility.viewMutex);
+                    visibility.detachCv.wait(viewLock, [&] { return visibility.activeReaders == 0; });
+                    view = visibility.view;
+                    visibility.view = nil;
                 }
-                else if (metalElapsedAtLeast(nowNs, visibility.restoredNs, metalRestoredOcclusionGrace))
-                {
-                    visibility.awaitingRestoredOcclusion = false;
-                }
-                const bool windowHidden =
-                    state.orderedOut || state.miniaturized || (state.occluded && !visibility.awaitingRestoredOcclusion);
-                visibility.viewHidden.store(viewHidden, std::memory_order_release);
-                visibility.windowHidden.store(windowHidden, std::memory_order_release);
-                readMetalViewScreen(window, viewHidden || windowHidden, visibility);
-                visibility.refreshedNs.store(nowNs, std::memory_order_release);
-                viewLock.unlock();
-                if (visibility.hidden())
-                {
-                    wakeMetalDrawableWaiter(visibility);
-                }
+                view = nil;
             }
         }
 
@@ -289,24 +395,34 @@ namespace rachis::metal
                 readMetalViewVisibility(*visibility);
                 return;
             }
-            if (visibility->refreshQueued.exchange(true, std::memory_order_acq_rel))
             {
-                return;
+                std::scoped_lock const viewLock(visibility->viewMutex);
+                if (visibility->detached || visibility->refreshQueued)
+                {
+                    return;
+                }
+                visibility->refreshQueued = true;
+                visibility->refreshPostedNs = metalNowNs();
             }
-            visibility->refreshPostedNs.store(metalNowNs(), std::memory_order_release);
             const std::shared_ptr<MetalViewVisibility> pending = visibility;
             postMetalMainQueue(^{
               readMetalViewVisibility(*pending);
-              pending->refreshPostedNs.store(0, std::memory_order_release);
-              pending->refreshQueued.store(false, std::memory_order_release);
+              std::scoped_lock const viewLock(pending->viewMutex);
+              pending->refreshPostedNs = 0;
+              pending->refreshQueued = false;
             });
         }
 
         [[nodiscard]] bool metalVisibilityRefreshStalled(const MetalViewVisibility& visibility) noexcept
         {
-            const auto postedNs = visibility.refreshPostedNs.load(std::memory_order_acquire);
-            return postedNs != 0 && visibility.refreshQueued.load(std::memory_order_acquire) &&
-                   metalElapsedAtLeast(metalNowNs(), postedNs, metalVisibilityBackstop);
+            std::scoped_lock const viewLock(visibility.viewMutex);
+            if (visibility.detached || !visibility.refreshQueued || visibility.refreshPostedNs == 0)
+            {
+                return false;
+            }
+            const auto refreshedNs = visibility.refreshedNs.load(std::memory_order_acquire);
+            const auto confirmedNs = std::max(visibility.refreshPostedNs, refreshedNs);
+            return metalElapsedAtLeast(metalNowNs(), confirmedNs, metalVisibilityBackstop);
         }
 
         void handleMetalWindowNotification(const std::shared_ptr<MetalViewVisibility>& visibility,
@@ -355,55 +471,59 @@ namespace rachis::metal
                                                        "A Metal surface requires a host-owned CAMetalLayer handle."));
         }
 
-        std::scoped_lock const lock(mutex_);
-        if (native_ == nullptr || native_->device == nil)
+        std::shared_ptr<MetalViewVisibility> visibility;
+        SurfaceHandle handle{};
         {
-            return std::unexpected(
-                metalSelectionError(ErrorCode::invalidState, "Metal createSurface requires an active device."));
-        }
-
-        @autoreleasepool
-        {
-            id const layerObject = (__bridge id)desc.windowHandle;
-            if (![layerObject isKindOfClass:[CAMetalLayer class]])
+            std::scoped_lock const lock(mutex_);
+            if (native_ == nullptr || native_->device == nil)
             {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                           "The Metal surface window handle is not a CAMetalLayer."));
-            }
-            CAMetalLayer* const layer = (CAMetalLayer*)layerObject;
-            if (layer.device != nil && layer.device != native_->device)
-            {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                           "The CAMetalLayer is bound to a different Metal device."));
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidState, "Metal createSurface requires an active device."));
             }
 
-            std::shared_ptr<MetalViewVisibility> visibility;
-            if (desc.displayHandle != nullptr)
+            @autoreleasepool
             {
-                Class const viewClass = NSClassFromString(@"NSView");
-                id const viewObject = (__bridge id)desc.displayHandle;
-                if (viewClass == nil || ![viewObject isKindOfClass:viewClass])
+                id const layerObject = (__bridge id)desc.windowHandle;
+                if (![layerObject isKindOfClass:[CAMetalLayer class]])
                 {
-                    return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                               "The Metal surface display handle is not an NSView."));
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument, "The Metal surface window handle is not a CAMetalLayer."));
                 }
-                visibility = std::make_shared<MetalViewVisibility>();
-                visibility->view = viewObject;
-            }
+                CAMetalLayer* const layer = (CAMetalLayer*)layerObject;
+                if (layer.device != nil && layer.device != native_->device)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument, "The CAMetalLayer is bound to a different Metal device."));
+                }
 
-            auto record = std::make_shared<MetalSurfaceRecord>();
-            record->layer = layer;
-            record->viewVisibility = visibility;
-            record->label = std::string(desc.label);
-            auto handle = native_->surfaces.emplace(std::move(record));
-            if (!handle)
-            {
-                return std::unexpected(std::move(handle.error()));
+                if (desc.displayHandle != nullptr)
+                {
+                    Class const viewClass = NSClassFromString(@"NSView");
+                    id const viewObject = (__bridge id)desc.displayHandle;
+                    if (viewClass == nil || ![viewObject isKindOfClass:viewClass])
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument, "The Metal surface display handle is not an NSView."));
+                    }
+                    visibility = std::make_shared<MetalViewVisibility>();
+                    visibility->view = viewObject;
+                }
+
+                auto record = std::make_shared<MetalSurfaceRecord>();
+                record->layer = layer;
+                record->viewVisibility = visibility;
+                record->label = std::string(desc.label);
+                auto created = native_->surfaces.emplace(std::move(record));
+                if (!created)
+                {
+                    return std::unexpected(std::move(created.error()));
+                }
+                handle = *created;
             }
-            observeMetalWindowState(visibility);
-            refreshMetalViewVisibility(visibility);
-            return handle;
         }
+        observeMetalWindowState(visibility);
+        refreshMetalViewVisibility(visibility);
+        return handle;
     }
 
     namespace
@@ -425,22 +545,20 @@ namespace rachis::metal
                 return false;
             }
             const auto& visibility = surface.viewVisibility;
+            if ([NSThread isMainThread])
+            {
+                readMetalViewVisibility(*visibility);
+                return visibility->hidden();
+            }
             pollMetalViewVisibility(visibility);
             if (!visibility->hidden())
             {
                 return false;
             }
-            if ([NSThread isMainThread])
+            const auto refreshedNs = visibility->refreshedNs.load(std::memory_order_acquire);
+            if (refreshedNs == 0 || metalElapsedAtLeast(metalNowNs(), refreshedNs, metalHiddenRefreshInterval))
             {
-                readMetalViewVisibility(*visibility);
-            }
-            else
-            {
-                const auto refreshedNs = visibility->refreshedNs.load(std::memory_order_acquire);
-                if (refreshedNs == 0 || metalElapsedAtLeast(metalNowNs(), refreshedNs, metalHiddenRefreshInterval))
-                {
-                    refreshMetalViewVisibility(visibility);
-                }
+                refreshMetalViewVisibility(visibility);
             }
             return visibility->hidden();
         }
@@ -560,31 +678,35 @@ namespace rachis::metal
     Status MetalDevice::destroySurface(SurfaceHandle surface)
     {
         const MetalAutoreleasePool autoreleasePool;
-        std::scoped_lock const lock(mutex_);
-        if (native_ == nullptr)
+        std::shared_ptr<MetalViewVisibility> visibility;
         {
-            return std::unexpected(
-                metalSelectionError(ErrorCode::invalidState, "Metal destroySurface requires an active device."));
+            std::scoped_lock const lock(mutex_);
+            if (native_ == nullptr)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidState, "Metal destroySurface requires an active device."));
+            }
+            auto* found = native_->surfaces.find(surface);
+            if (found == nullptr || *found == nullptr)
+            {
+                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                           "The surface handle is not a live Metal CAMetalLayer."));
+            }
+            if ((*found)->swapchainClaimed)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidState, "A Metal surface with a live swapchain cannot be destroyed."));
+            }
+            visibility = std::move((*found)->viewVisibility);
+            if (!native_->surfaces.erase(surface))
+            {
+                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                           "The surface handle is not a live Metal CAMetalLayer."));
+            }
         }
-        auto* found = native_->surfaces.find(surface);
-        if (found == nullptr || *found == nullptr)
+        if (visibility != nullptr)
         {
-            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                       "The surface handle is not a live Metal CAMetalLayer."));
-        }
-        if ((*found)->swapchainClaimed)
-        {
-            return std::unexpected(metalSelectionError(ErrorCode::invalidState,
-                                                       "A Metal surface with a live swapchain cannot be destroyed."));
-        }
-        if ((*found)->viewVisibility != nullptr)
-        {
-            detachMetalViewVisibility(*(*found)->viewVisibility);
-        }
-        if (!native_->surfaces.erase(surface))
-        {
-            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                       "The surface handle is not a live Metal CAMetalLayer."));
+            detachMetalViewVisibility(*visibility);
         }
         return {};
     }
@@ -701,40 +823,44 @@ namespace rachis::metal
 
     Status MetalDevice::notifySurfaceHostCloseForTesting(SurfaceHandle surface)
     {
-        std::scoped_lock const lock(mutex_);
-        if (native_ == nullptr)
+        std::shared_ptr<MetalViewVisibility> visibility;
         {
-            return std::unexpected(
-                metalSelectionError(ErrorCode::invalidState, "Metal surface host close requires an active device."));
-        }
-        auto* found = native_->surfaces.find(surface);
-        if (found == nullptr || *found == nullptr)
-        {
-            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                       "The surface handle is not a live Metal CAMetalLayer."));
-        }
-        @autoreleasepool
-        {
-            native_->swapchains.forEach([&](SwapchainHandle, std::shared_ptr<MetalSwapchainRecord>& record) {
-                if (record != nullptr && record->surface == surface)
-                {
-                    discardMetalDrawableFetch(record->drawableFetch);
-                    if (record->acquired)
-                    {
-                        dropAcquiredSwapchainLease(*native_, *record);
-                        record->leaseDroppedByHostClose = true;
-                    }
-                }
-            });
-            if ((*found)->viewVisibility != nullptr)
+            std::scoped_lock const lock(mutex_);
+            if (native_ == nullptr)
             {
-                detachMetalViewVisibility(*(*found)->viewVisibility);
+                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                           "Metal surface host close requires an active device."));
             }
-            if (!native_->surfaces.erase(surface))
+            auto* found = native_->surfaces.find(surface);
+            if (found == nullptr || *found == nullptr)
             {
                 return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                            "The surface handle is not a live Metal CAMetalLayer."));
             }
+            @autoreleasepool
+            {
+                native_->swapchains.forEach([&](SwapchainHandle, std::shared_ptr<MetalSwapchainRecord>& record) {
+                    if (record != nullptr && record->surface == surface)
+                    {
+                        discardMetalDrawableFetch(record->drawableFetch);
+                        if (record->acquired)
+                        {
+                            dropAcquiredSwapchainLease(*native_, *record);
+                            record->leaseDroppedByHostClose = true;
+                        }
+                    }
+                });
+                visibility = std::move((*found)->viewVisibility);
+                if (!native_->surfaces.erase(surface))
+                {
+                    return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                               "The surface handle is not a live Metal CAMetalLayer."));
+                }
+            }
+        }
+        if (visibility != nullptr)
+        {
+            detachMetalViewVisibility(*visibility);
         }
         return {};
     }
@@ -1165,6 +1291,10 @@ namespace rachis::metal
         {
 #ifdef RACHIS_TESTING
             holdInjectedMetalDrawableAcquire();
+            if (test::injectedNilNextDrawable().load(std::memory_order_acquire))
+            {
+                return nil;
+            }
 #endif
             @autoreleasepool
             {
@@ -1178,10 +1308,10 @@ namespace rachis::metal
             fetch->startedNs = metalNowNs();
             const std::shared_ptr<MetalDrawableFetch> pending = fetch;
             dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INTERACTIVE, 0), ^{
+              bool discarded = false;
               @autoreleasepool
               {
                   id<CAMetalDrawable> drawable = nextMetalDrawable(layer);
-                  bool discarded = false;
                   {
                       std::scoped_lock const fetchLock(pending->mutex);
                       if (pending->orphaned)
@@ -1194,16 +1324,16 @@ namespace rachis::metal
                       }
                       pending->done = true;
                   }
-#ifdef RACHIS_TESTING
-                  if (discarded)
-                  {
-                      test::discardedOrphanDrawables().fetch_add(1, std::memory_order_relaxed);
-                  }
-#else
-                  static_cast<void>(discarded);
-#endif
                   drawable = nil;
               }
+#ifdef RACHIS_TESTING
+              if (discarded)
+              {
+                  test::discardedOrphanDrawables().fetch_add(1, std::memory_order_relaxed);
+              }
+#else
+              static_cast<void>(discarded);
+#endif
               pending->arrived.notify_all();
             });
             return fetch;
@@ -1475,6 +1605,15 @@ namespace rachis::metal
             return deadline.expiry(std::move(error));
         }
 
+        [[nodiscard]] Error metalVisibilityUnconfirmedError()
+        {
+            return metalSelectionError(
+                ErrorCode::notReady,
+                "CAMetalLayer has not returned a drawable and the main thread has not refreshed the NSView "
+                "visibility, so the surface may be hidden; acquire returned instead of waiting further while "
+                "the drawable request continues.");
+        }
+
     } // namespace
 
     Result<AcquiredSwapchainImage> MetalDevice::acquireNextImage(SwapchainHandle swapchain,
@@ -1563,10 +1702,9 @@ namespace rachis::metal
                                             : metalDrawableStarvationWait(*fetch, visibility.get(), poolFreedNs);
             lock.unlock();
             const auto waitOutcome =
-                deadline.timed() ? waitForMetalDrawableFetch(fetch, deadline, std::move(visibility))
-                                 : waitForMetalDrawableFetch(fetch,
-                                                             detail::AcquireDeadline(starvationWait, starvationWait),
-                                                             std::move(visibility));
+                deadline.timed() ? waitForMetalDrawableFetch(fetch, deadline, visibility)
+                                 : waitForMetalDrawableFetch(
+                                       fetch, detail::AcquireDeadline(starvationWait, starvationWait), visibility);
             auto active = requireActive();
             if (!deadline.relock(lock))
             {
@@ -1593,11 +1731,7 @@ namespace rachis::metal
                 }
                 if (waitOutcome == MetalDrawableWaitOutcome::visibilityUnconfirmed)
                 {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::notReady,
-                        "CAMetalLayer has not returned a drawable and the main thread has not refreshed the NSView "
-                        "visibility, so the surface may be hidden; acquire returned instead of waiting further while "
-                        "the drawable request continues."));
+                    return std::unexpected(metalVisibilityUnconfirmedError());
                 }
                 if (!deadline.timed())
                 {
@@ -1629,10 +1763,45 @@ namespace rachis::metal
                 return std::unexpected(
                     metalAcquireExpiry(deadline, "CAMetalLayer nextDrawable timed out or returned nil."));
             }
+            if (deadline.unbounded() && visibility != nullptr && ![NSThread isMainThread])
+            {
+                if (metalVisibilityRefreshStalled(*visibility))
+                {
+                    return std::unexpected(metalVisibilityUnconfirmedError());
+                }
+                pollMetalViewVisibility(visibility);
+            }
             ready = validateMetalSwapchainAcquirable(native_, swapchain);
             if (!ready)
             {
                 return std::unexpected(std::move(ready.error()));
+            }
+            if (deadline.unbounded())
+            {
+                lock.unlock();
+                std::this_thread::sleep_for(std::chrono::milliseconds(1));
+                active = requireActive();
+                if (!deadline.relock(lock))
+                {
+                    return std::unexpected(deadline.lockTimeout());
+                }
+                if (!active)
+                {
+                    return std::unexpected(std::move(active.error()));
+                }
+                if (auto current = validateMetalDrawableWaitOutcome(native_, *record, swapchain); !current)
+                {
+                    return std::unexpected(std::move(current.error()));
+                }
+                ready = validateMetalSwapchainAcquirable(native_, swapchain);
+                if (!ready)
+                {
+                    return std::unexpected(std::move(ready.error()));
+                }
+                if (visibility != nullptr && ![NSThread isMainThread] && metalVisibilityRefreshStalled(*visibility))
+                {
+                    return std::unexpected(metalVisibilityUnconfirmedError());
+                }
             }
         }
     }
@@ -2016,19 +2185,6 @@ namespace rachis::metal
         _visibility = std::move(visibility);
     }
     return self;
-}
-
-- (void)observeValueForKeyPath:(NSString*)keyPath
-                      ofObject:(id)object
-                        change:(NSDictionary<NSKeyValueChangeKey, id>*)change
-                       context:(void*)context
-{
-    if (context != metalViewHiddenContext)
-    {
-        [super observeValueForKeyPath:keyPath ofObject:object change:change context:context];
-        return;
-    }
-    rachis::metal::refreshMetalViewVisibility(_visibility.lock());
 }
 
 - (void)windowStateChanged:(NSNotification*)notification
