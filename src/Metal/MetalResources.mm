@@ -331,6 +331,12 @@ namespace rachis::metal
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidArgument, "The texture mip count exceeds its dimensions."));
             }
+            if (metalFormatFootprint(desc.format, TextureAspect::color).compressed &&
+                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported, "Block-compressed textures support copy and sampled usages only."));
+            }
             if (formatIsDepth(desc.format) != hasAny(desc.usage, TextureUsage::depthStencil))
             {
                 return std::unexpected(metalSelectionError(
@@ -341,12 +347,6 @@ namespace rachis::metal
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::unsupported, "Depth textures cannot be render-target, storage, or 3D resources."));
-            }
-            if (formatIsBc(desc.format) &&
-                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::unsupported, "Block-compressed textures support copy and sampled usages only."));
             }
             if (formatIsBc(desc.format) && ((desc.width % 4U) != 0 || (desc.height % 4U) != 0))
             {
@@ -717,7 +717,7 @@ namespace rachis::metal
                     ErrorCode::unsupported, "The texture view format does not support the requested usage."));
             }
             if ((desc.usage == TextureViewUsage::storage || desc.usage == TextureViewUsage::renderTarget) &&
-                (formatIsDepth(format) || formatIsBc(format)))
+                (formatIsDepth(format) || metalFormatFootprint(format, TextureAspect::color).compressed))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::unsupported, "Storage and render-target views require an uncompressed color format."));

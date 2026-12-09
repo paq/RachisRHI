@@ -3227,7 +3227,7 @@ namespace rachis::vulkan
             case Format::bc7RgbaUnormSrgb:
                 return true;
             default:
-                return false;
+                return detail::etc2OrAstcBlock(format).has_value();
             }
         }
 
@@ -3542,8 +3542,47 @@ namespace rachis::vulkan
                 return 2;
             case Format::unknown:
             case Format::d32Float:
+            case Format::d16Unorm:
             case Format::d24UnormS8Uint:
             case Format::d32FloatS8Uint:
+            case Format::etc2Rgb8Unorm:
+            case Format::etc2Rgb8UnormSrgb:
+            case Format::etc2Rgb8A1Unorm:
+            case Format::etc2Rgb8A1UnormSrgb:
+            case Format::etc2Rgba8Unorm:
+            case Format::etc2Rgba8UnormSrgb:
+            case Format::eacR11Unorm:
+            case Format::eacR11Snorm:
+            case Format::eacRg11Unorm:
+            case Format::eacRg11Snorm:
+            case Format::astc4x4Unorm:
+            case Format::astc4x4UnormSrgb:
+            case Format::astc5x4Unorm:
+            case Format::astc5x4UnormSrgb:
+            case Format::astc5x5Unorm:
+            case Format::astc5x5UnormSrgb:
+            case Format::astc6x5Unorm:
+            case Format::astc6x5UnormSrgb:
+            case Format::astc6x6Unorm:
+            case Format::astc6x6UnormSrgb:
+            case Format::astc8x5Unorm:
+            case Format::astc8x5UnormSrgb:
+            case Format::astc8x6Unorm:
+            case Format::astc8x6UnormSrgb:
+            case Format::astc8x8Unorm:
+            case Format::astc8x8UnormSrgb:
+            case Format::astc10x5Unorm:
+            case Format::astc10x5UnormSrgb:
+            case Format::astc10x6Unorm:
+            case Format::astc10x6UnormSrgb:
+            case Format::astc10x8Unorm:
+            case Format::astc10x8UnormSrgb:
+            case Format::astc10x10Unorm:
+            case Format::astc10x10UnormSrgb:
+            case Format::astc12x10Unorm:
+            case Format::astc12x10UnormSrgb:
+            case Format::astc12x12Unorm:
+            case Format::astc12x12UnormSrgb:
             case Format::bc1RgbaUnorm:
             case Format::bc1RgbaUnormSrgb:
             case Format::bc2RgbaUnorm:
@@ -3685,6 +3724,15 @@ namespace rachis::vulkan
 
         [[nodiscard]] Status validateFormatUsage(const TextureDesc& desc)
         {
+            if (isCompressedFormat(desc.format) &&
+                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "Block-compressed textures support copy and sampled usages only.",
+                });
+            }
             if (isDepthFormat(desc.format) != hasAny(desc.usage, TextureUsage::depthStencil))
             {
                 return std::unexpected(Error{
@@ -3700,15 +3748,6 @@ namespace rachis::vulkan
                     ErrorCode::unsupported,
                     0,
                     "Depth textures cannot be render-target, storage, or 3D resources.",
-                });
-            }
-            if (isCompressedFormat(desc.format) &&
-                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
-            {
-                return std::unexpected(Error{
-                    ErrorCode::unsupported,
-                    0,
-                    "Block-compressed textures support copy and sampled usages only.",
                 });
             }
             return {};

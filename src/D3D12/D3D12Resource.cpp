@@ -304,6 +304,19 @@ namespace rachis::d3d12
             return {};
         }
 
+        [[nodiscard]] Error missingTextureFormatError(Format format, std::string_view message)
+        {
+            if (detail::formatIsEtc2(format) || detail::formatIsAstc(format))
+            {
+                return Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "Direct3D 12 has no ETC2, EAC, or ASTC formats; check Device::queryFormatProperties first.",
+                };
+            }
+            return Error{ErrorCode::invalidArgument, 0, std::string{message}};
+        }
+
         [[nodiscard]] DXGI_FORMAT storageValidationFormat(const TextureDesc& desc, const format::Info& info) noexcept
         {
             const auto linearFormat = linearStorageViewFormat(desc.format);
@@ -2795,11 +2808,8 @@ namespace rachis::d3d12
         const auto info = format::info(desc.format);
         if (!info.has_value())
         {
-            return std::unexpected(Error{
-                ErrorCode::invalidArgument,
-                0,
-                "A placed texture requires a supported, non-unknown format.",
-            });
+            return std::unexpected(
+                missingTextureFormatError(desc.format, "A placed texture requires a supported, non-unknown format."));
         }
         auto valid = validateTextureAllocationDesc(*impl_->device,
                                                    desc,
@@ -2887,11 +2897,8 @@ namespace rachis::d3d12
         const auto info = format::info(desc.format);
         if (!info.has_value())
         {
-            return std::unexpected(Error{
-                ErrorCode::invalidArgument,
-                0,
-                "A texture requires a supported, non-unknown format.",
-            });
+            return std::unexpected(
+                missingTextureFormatError(desc.format, "A texture requires a supported, non-unknown format."));
         }
         auto valid = validateTextureAllocationDesc(*impl_->device,
                                                    desc,
@@ -2995,11 +3002,8 @@ namespace rachis::d3d12
         const auto info = format::info(desc.format);
         if (!info.has_value())
         {
-            return std::unexpected(Error{
-                ErrorCode::invalidArgument,
-                0,
-                "A texture requires a supported, non-unknown format.",
-            });
+            return std::unexpected(
+                missingTextureFormatError(desc.format, "A texture requires a supported, non-unknown format."));
         }
         auto valid = validateTextureAllocationDesc(*impl_->device,
                                                    desc,
@@ -3140,11 +3144,8 @@ namespace rachis::d3d12
         const auto info = format::info(desc.format);
         if (!info.has_value())
         {
-            return std::unexpected(Error{
-                ErrorCode::invalidArgument,
-                0,
-                "An imported texture requires a supported, non-unknown format.",
-            });
+            return std::unexpected(missingTextureFormatError(
+                desc.format, "An imported texture requires a supported, non-unknown format."));
         }
         auto valid = validateTextureDesc(*impl_->device, desc, *info, impl_->variableRateShadingTier2);
         if (!valid)

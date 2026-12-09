@@ -2697,6 +2697,7 @@ if(rachis_build_tests)
         tests/metal/resources/MetalCopiesContractTests.cpp
         tests/metal/resources/MetalTextureContractTests.cpp
         tests/portable/PortableBackendContractTests.cpp
+        tests/portable/PortableCompressedAndDepth16ContractTests.cpp
         tests/portable/PortableViewFormatContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
@@ -3013,6 +3014,7 @@ if(rachis_build_tests)
             tests/metal/resources/MetalCopiesContractTests.cpp
             tests/metal/resources/MetalTextureContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
+            tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
@@ -3184,6 +3186,7 @@ if(rachis_build_tests)
             tests/metal/shaders/MetalShaderCookingContractTests.cpp
             tests/metal/shaders/MetalShaderModuleContractTests.cpp
             tests/portable/PortableBackendContractTests.cpp
+            tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/vulkan/internals/VulkanCachingAndRetentionContractTests.cpp
@@ -3316,6 +3319,24 @@ if(rachis_build_tests)
                     REFLECT)
             endforeach()
         endif()
+        rachis_add_shader(RachisRHITests
+            NAME TexelLoad
+            SOURCE tests/shaders/TexelLoad.hlsl
+            ENTRY main
+            STAGE compute
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME DepthHalfVertex
+            SOURCE tests/shaders/DepthHalf.hlsl
+            ENTRY vertexMain
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME DepthHalfPixel
+            SOURCE tests/shaders/DepthHalf.hlsl
+            ENTRY pixelMain
+            STAGE pixel
+            REFLECT)
         rachis_add_shader(RachisRHITests
             NAME GeneratedBindingArray
             SOURCE tests/shaders/GeneratedBindingArray.hlsl

@@ -19,6 +19,7 @@
 #include "Internal/MetalMacosProfile.h"
 #include "Internal/MetalShaderBinding.h"
 #include "Internal/MetalShaderManifest.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/TimelinePointAccess.h"
 #include "Internal/VertexInputValidation.h"
 #include "Metal/MetalPresentationFeedback.h"
@@ -1260,6 +1261,10 @@ namespace rachis::metal
     [[nodiscard]] constexpr MetalFormatFootprint metalFormatFootprint(Format format, TextureAspect aspect) noexcept
     {
         MetalFormatFootprint footprint{};
+        if (const auto block = detail::etc2OrAstcBlock(format))
+        {
+            return MetalFormatFootprint{block->width, block->height, block->bytes, true};
+        }
         switch (format)
         {
         case Format::r8Uint:
@@ -1305,6 +1310,9 @@ namespace rachis::metal
         case Format::d32Float:
             footprint.bytesPerBlock = 4;
             break;
+        case Format::d16Unorm:
+            footprint.bytesPerBlock = 2;
+            break;
         case Format::d24UnormS8Uint:
         case Format::d32FloatS8Uint:
             footprint.bytesPerBlock = aspect == TextureAspect::stencil ? 1 : 4;
@@ -1349,11 +1357,11 @@ namespace rachis::metal
         switch (aspect)
         {
         case TextureAspect::depth:
-            return format == Format::d32Float || metalFormatHasStencil(format);
+            return detail::formatHasDepth(format);
         case TextureAspect::stencil:
             return metalFormatHasStencil(format);
         case TextureAspect::color:
-            return format != Format::d32Float && !metalFormatHasStencil(format);
+            return !detail::formatHasDepth(format);
         }
         return false;
     }
