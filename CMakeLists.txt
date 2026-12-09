@@ -149,6 +149,9 @@ set(rachis_fetched_dependencies)
 if(RACHIS_ENABLE_VULKAN)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisVulkanDependencies.cmake")
 endif()
+if(RACHIS_ENABLE_METAL)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisSpirvCross.cmake")
+endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisShaderCooking.cmake")
 set(rachis_shader_compiler_targets)
@@ -1743,7 +1746,9 @@ if(RACHIS_ENABLE_METAL)
         src/Metal/MetalQueries.mm
         src/Metal/MetalResources.mm
         src/Metal/MetalShaderManifest.mm
+        src/Metal/MetalSpirvTranslation.cpp
         src/Metal/MetalSwapchain.mm
+        $<TARGET_OBJECTS:RachisSpirvCross>
         "${rachis_rhi_metallib_dir}/RachisGenerateMipmaps2D.pnms.h"
         "${rachis_rhi_metallib_dir}/RachisGenerateMipmaps3D.pnms.h"
     )
@@ -1754,6 +1759,7 @@ if(RACHIS_ENABLE_METAL)
         PRIVATE
             "${rachis_rhi_source_dir}"
             "${rachis_rhi_metallib_dir}"
+            "$<BUILD_INTERFACE:$<TARGET_PROPERTY:RachisSpirvCross,INTERFACE_INCLUDE_DIRECTORIES>>"
     )
     if(TARGET RachisRHIMetalShaders)
         add_dependencies(RachisRHIMetal RachisRHIMetalShaders)
@@ -1763,6 +1769,7 @@ if(RACHIS_ENABLE_METAL)
             RACHIS_ENABLE_D3D12=0
             RACHIS_ENABLE_VULKAN=0
             RACHIS_ENABLE_METAL=1
+            ${rachis_spirv_cross_definitions}
     )
     target_compile_options(RachisRHIMetal PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(RachisRHIMetal
