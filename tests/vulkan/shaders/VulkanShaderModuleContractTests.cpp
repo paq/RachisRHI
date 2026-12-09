@@ -1,5 +1,6 @@
 #include "Rachis/Device.h"
 #include "RhiTestSupport.h"
+#include "ShaderInt64AtomicStorageBuffer.h"
 
 #ifdef _WINDOWS_
 #error Public Rachis headers must not include Windows.h.
@@ -9,6 +10,7 @@
 #error Public Rachis headers must not include Vulkan headers.
 #endif
 
+#include "Internal/ShaderInterfaceReflection.h"
 #include "Internal/VulkanShaders.h"
 
 #include <catch2/catch_test_macros.hpp>
@@ -145,6 +147,8 @@ namespace
     constexpr std::uint32_t spirvOpConstantComposite = 44;
     constexpr std::uint32_t spirvOpSpecConstantTrue = 48;
     constexpr std::uint32_t spirvOpSpecConstant = 50;
+    constexpr std::uint32_t spirvOpSpecConstantComposite = 51;
+    constexpr std::uint32_t spirvOpSpecConstantOp = 52;
     constexpr std::uint32_t spirvOpFunction = 54;
     constexpr std::uint32_t spirvOpFunctionEnd = 56;
     constexpr std::uint32_t spirvOpFunctionCall = 57;
@@ -153,11 +157,13 @@ namespace
     constexpr std::uint32_t spirvOpStore = 62;
     constexpr std::uint32_t spirvOpCopyMemory = 63;
     constexpr std::uint32_t spirvOpAccessChain = 65;
+    constexpr std::uint32_t spirvOpCopyObject = 83;
     constexpr std::uint32_t spirvOpDecorate = 71;
     constexpr std::uint32_t spirvOpMemberDecorate = 72;
     constexpr std::uint32_t spirvOpConvertFToU = 109;
     constexpr std::uint32_t spirvOpUConvert = 113;
     constexpr std::uint32_t spirvOpBitcast = 124;
+    constexpr std::uint32_t spirvOpIAdd = 128;
     constexpr std::uint32_t spirvOpFAdd = 129;
     constexpr std::uint32_t spirvOpSelect = 169;
     constexpr std::uint32_t spirvOpAtomicIAdd = 234;
@@ -382,6 +388,87 @@ namespace
         });
     }
 
+    enum class WorkgroupSizeBuiltIn : std::uint8_t
+    {
+        constant,
+        specialization,
+    };
+
+    [[nodiscard]] std::vector<std::byte> computeModuleWithWorkgroupSizeBuiltIn(WorkgroupSizeBuiltIn kind)
+    {
+        constexpr std::uint32_t mainId = 1;
+        constexpr std::uint32_t voidTypeId = 2;
+        constexpr std::uint32_t functionTypeId = 3;
+        constexpr std::uint32_t labelId = 4;
+        constexpr std::uint32_t uintTypeId = 5;
+        constexpr std::uint32_t uint3TypeId = 6;
+        constexpr std::uint32_t oneId = 7;
+        constexpr std::uint32_t widthId = 8;
+        constexpr std::uint32_t workgroupSizeId = 9;
+        constexpr std::uint32_t idBound = 10;
+        constexpr std::uint32_t spirvBuiltInWorkgroupSize = 25;
+        const std::vector<std::uint32_t> header{spirvMagicNumber, spirvVersion1_0, 0U, idBound, 0U};
+        const bool specialized = kind == WorkgroupSizeBuiltIn::specialization;
+        return joinSpirvBytes({
+            header,
+            spirvInstruction(spirvOpCapability, {spirvCapabilityShader}),
+            spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
+            spirvInstructionWithString(spirvOpEntryPoint, {spirvExecutionModelGlCompute, mainId}, "main"),
+            spirvInstruction(spirvOpExecutionMode, {mainId, spirvExecutionModeLocalSize, 32U, 1U, 1U}),
+            specialized ? spirvInstruction(spirvOpDecorate, {widthId, spirvDecorationSpecId, 0U})
+                        : std::vector<std::uint32_t>{},
+            spirvInstruction(spirvOpDecorate, {workgroupSizeId, spirvDecorationBuiltIn, spirvBuiltInWorkgroupSize}),
+            spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
+            spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
+            spirvInstruction(spirvOpTypeInt, {uintTypeId, 32U, 0U}),
+            spirvInstruction(spirvOpTypeVector, {uint3TypeId, uintTypeId, 3U}),
+            spirvInstruction(spirvOpConstant, {uintTypeId, oneId, 1U}),
+            spirvInstruction(specialized ? spirvOpSpecConstant : spirvOpConstant, {uintTypeId, widthId, 8U}),
+            spirvInstruction(specialized ? spirvOpSpecConstantComposite : spirvOpConstantComposite,
+                             {uint3TypeId, workgroupSizeId, widthId, oneId, oneId}),
+            emptyComputeFunction(voidTypeId, mainId, functionTypeId, labelId),
+        });
+    }
+
+    [[nodiscard]] std::vector<std::byte> computeModuleWithVectorWorkgroupSizeOperation()
+    {
+        constexpr std::uint32_t mainId = 1;
+        constexpr std::uint32_t voidTypeId = 2;
+        constexpr std::uint32_t functionTypeId = 3;
+        constexpr std::uint32_t labelId = 4;
+        constexpr std::uint32_t uintTypeId = 5;
+        constexpr std::uint32_t uint3TypeId = 6;
+        constexpr std::uint32_t zeroId = 7;
+        constexpr std::uint32_t oneId = 8;
+        constexpr std::uint32_t widthId = 9;
+        constexpr std::uint32_t baseId = 10;
+        constexpr std::uint32_t offsetId = 11;
+        constexpr std::uint32_t workgroupSizeId = 12;
+        constexpr std::uint32_t idBound = 13;
+        constexpr std::uint32_t spirvBuiltInWorkgroupSize = 25;
+        const std::vector<std::uint32_t> header{spirvMagicNumber, spirvVersion1_0, 0U, idBound, 0U};
+        return joinSpirvBytes({
+            header,
+            spirvInstruction(spirvOpCapability, {spirvCapabilityShader}),
+            spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
+            spirvInstructionWithString(spirvOpEntryPoint, {spirvExecutionModelGlCompute, mainId}, "main"),
+            spirvInstruction(spirvOpExecutionMode, {mainId, spirvExecutionModeLocalSize, 17U, 1U, 1U}),
+            spirvInstruction(spirvOpDecorate, {widthId, spirvDecorationSpecId, 0U}),
+            spirvInstruction(spirvOpDecorate, {workgroupSizeId, spirvDecorationBuiltIn, spirvBuiltInWorkgroupSize}),
+            spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
+            spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
+            spirvInstruction(spirvOpTypeInt, {uintTypeId, 32U, 0U}),
+            spirvInstruction(spirvOpTypeVector, {uint3TypeId, uintTypeId, 3U}),
+            spirvInstruction(spirvOpConstant, {uintTypeId, zeroId, 0U}),
+            spirvInstruction(spirvOpConstant, {uintTypeId, oneId, 1U}),
+            spirvInstruction(spirvOpSpecConstant, {uintTypeId, widthId, 16U}),
+            spirvInstruction(spirvOpSpecConstantComposite, {uint3TypeId, baseId, widthId, oneId, oneId}),
+            spirvInstruction(spirvOpConstantComposite, {uint3TypeId, offsetId, oneId, zeroId, zeroId}),
+            spirvInstruction(spirvOpSpecConstantOp, {uint3TypeId, workgroupSizeId, spirvOpIAdd, baseId, offsetId}),
+            emptyComputeFunction(voidTypeId, mainId, functionTypeId, labelId),
+        });
+    }
+
     struct GroupSharedInt64AtomicModule final
     {
         static constexpr std::uint32_t mainId = 1;
@@ -433,6 +520,45 @@ namespace
             spirvInstruction(spirvOpFunctionEnd, {}),
         });
     };
+
+    [[nodiscard]] std::vector<std::byte> int64AtomicsModuleWith32BitGroupSharedAtomic()
+    {
+        constexpr std::uint32_t mainId = 1;
+        constexpr std::uint32_t voidTypeId = 2;
+        constexpr std::uint32_t functionTypeId = 3;
+        constexpr std::uint32_t labelId = 4;
+        constexpr std::uint32_t uintTypeId = 5;
+        constexpr std::uint32_t workgroupPointerTypeId = 6;
+        constexpr std::uint32_t counterId = 7;
+        constexpr std::uint32_t scopeId = 8;
+        constexpr std::uint32_t semanticsId = 9;
+        constexpr std::uint32_t oneId = 10;
+        constexpr std::uint32_t atomicResultId = 11;
+        constexpr std::uint32_t idBound = 12;
+        const std::vector<std::uint32_t> header{spirvMagicNumber, spirvVersion1_0, 0U, idBound, 0U};
+        return joinSpirvBytes({
+            header,
+            spirvInstruction(spirvOpCapability, {spirvCapabilityShader}),
+            spirvInstruction(spirvOpCapability, {spirvCapabilityInt64}),
+            spirvInstruction(spirvOpCapability, {spirvCapabilityInt64Atomics}),
+            spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
+            spirvInstructionWithString(spirvOpEntryPoint, {spirvExecutionModelGlCompute, mainId}, "main"),
+            spirvInstruction(spirvOpExecutionMode, {mainId, spirvExecutionModeLocalSize, 1U, 1U, 1U}),
+            spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
+            spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
+            spirvInstruction(spirvOpTypeInt, {uintTypeId, 32U, 0U}),
+            spirvInstruction(spirvOpTypePointer, {workgroupPointerTypeId, spirvStorageClassWorkgroup, uintTypeId}),
+            spirvInstruction(spirvOpVariable, {workgroupPointerTypeId, counterId, spirvStorageClassWorkgroup}),
+            spirvInstruction(spirvOpConstant, {uintTypeId, scopeId, spirvScopeWorkgroup}),
+            spirvInstruction(spirvOpConstant, {uintTypeId, semanticsId, spirvMemorySemanticsRelaxed}),
+            spirvInstruction(spirvOpConstant, {uintTypeId, oneId, 1U}),
+            spirvInstruction(spirvOpFunction, {voidTypeId, mainId, spirvFunctionControlNone, functionTypeId}),
+            spirvInstruction(spirvOpLabel, {labelId}),
+            spirvInstruction(spirvOpAtomicIAdd, {uintTypeId, atomicResultId, counterId, scopeId, semanticsId, oneId}),
+            spirvInstruction(spirvOpReturn, {}),
+            spirvInstruction(spirvOpFunctionEnd, {}),
+        });
+    }
 
     struct VertexInputModule final
     {
@@ -988,6 +1114,136 @@ namespace
             bytecode, capabilities, stage, {.bindings = bindings, .workgroupSize = workgroupSize}, features);
     }
 
+    constexpr std::uint32_t spirvBuiltInDrawIndex = 4426;
+
+    enum class DrawIndexRead : std::uint8_t
+    {
+        none,
+        directVariable,
+        copiedPointer,
+        blockMember,
+        copiedMemberPointer,
+        otherBlockMember,
+        wholeBlock,
+    };
+
+    [[nodiscard]] constexpr bool readsThroughBlock(DrawIndexRead read) noexcept
+    {
+        return read == DrawIndexRead::blockMember || read == DrawIndexRead::copiedMemberPointer ||
+               read == DrawIndexRead::otherBlockMember || read == DrawIndexRead::wholeBlock;
+    }
+
+    [[nodiscard]] std::vector<std::byte> vertexModuleReadingDrawIndex(DrawIndexRead read)
+    {
+        constexpr std::uint32_t mainId = 1;
+        constexpr std::uint32_t voidTypeId = 2;
+        constexpr std::uint32_t functionTypeId = 3;
+        constexpr std::uint32_t labelId = 4;
+        constexpr std::uint32_t uintTypeId = 5;
+        constexpr std::uint32_t uintInputTypeId = 6;
+        constexpr std::uint32_t inputId = 7;
+        constexpr std::uint32_t blockTypeId = 8;
+        constexpr std::uint32_t blockInputTypeId = 9;
+        constexpr std::uint32_t memberZeroId = 10;
+        constexpr std::uint32_t memberOneId = 11;
+        constexpr std::uint32_t pointerId = 12;
+        constexpr std::uint32_t copyId = 13;
+        constexpr std::uint32_t loadedId = 14;
+        constexpr std::uint32_t idBound = 15;
+        const std::vector<std::uint32_t> header{spirvMagicNumber, spirvVersion1_3, 0U, idBound, 0U};
+        const bool block = readsThroughBlock(read);
+        std::vector<std::uint32_t> declarations;
+        if (block)
+        {
+            declarations = joinSpirvWords({
+                spirvInstruction(spirvOpMemberDecorate,
+                                 {blockTypeId, 0U, spirvDecorationBuiltIn, spirvBuiltInVertexIndex}),
+                spirvInstruction(spirvOpMemberDecorate,
+                                 {blockTypeId, 1U, spirvDecorationBuiltIn, spirvBuiltInDrawIndex}),
+                spirvInstruction(spirvOpDecorate, {blockTypeId, spirvDecorationBlock}),
+                spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
+                spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
+                spirvInstruction(spirvOpTypeInt, {uintTypeId, 32U, 0U}),
+                spirvInstruction(spirvOpTypePointer, {uintInputTypeId, spirvStorageClassInput, uintTypeId}),
+                spirvInstruction(spirvOpTypeStruct, {blockTypeId, uintTypeId, uintTypeId}),
+                spirvInstruction(spirvOpTypePointer, {blockInputTypeId, spirvStorageClassInput, blockTypeId}),
+                spirvInstruction(spirvOpVariable, {blockInputTypeId, inputId, spirvStorageClassInput}),
+                spirvInstruction(spirvOpConstant, {uintTypeId, memberZeroId, 0U}),
+                spirvInstruction(spirvOpConstant, {uintTypeId, memberOneId, 1U}),
+            });
+        }
+        else
+        {
+            declarations = joinSpirvWords({
+                spirvInstruction(spirvOpDecorate, {inputId, spirvDecorationBuiltIn, spirvBuiltInDrawIndex}),
+                spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
+                spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
+                spirvInstruction(spirvOpTypeInt, {uintTypeId, 32U, 0U}),
+                spirvInstruction(spirvOpTypePointer, {uintInputTypeId, spirvStorageClassInput, uintTypeId}),
+                spirvInstruction(spirvOpVariable, {uintInputTypeId, inputId, spirvStorageClassInput}),
+            });
+        }
+        std::vector<std::uint32_t> body;
+        switch (read)
+        {
+        case DrawIndexRead::none:
+            break;
+        case DrawIndexRead::directVariable:
+            body = spirvInstruction(spirvOpLoad, {uintTypeId, loadedId, inputId});
+            break;
+        case DrawIndexRead::copiedPointer:
+            body = joinSpirvWords({
+                spirvInstruction(spirvOpCopyObject, {uintInputTypeId, copyId, inputId}),
+                spirvInstruction(spirvOpLoad, {uintTypeId, loadedId, copyId}),
+            });
+            break;
+        case DrawIndexRead::blockMember:
+        case DrawIndexRead::otherBlockMember:
+            body = joinSpirvWords({
+                spirvInstruction(spirvOpAccessChain,
+                                 {uintInputTypeId,
+                                  pointerId,
+                                  inputId,
+                                  read == DrawIndexRead::blockMember ? memberOneId : memberZeroId}),
+                spirvInstruction(spirvOpLoad, {uintTypeId, loadedId, pointerId}),
+            });
+            break;
+        case DrawIndexRead::copiedMemberPointer:
+            body = joinSpirvWords({
+                spirvInstruction(spirvOpAccessChain, {uintInputTypeId, pointerId, inputId, memberOneId}),
+                spirvInstruction(spirvOpCopyObject, {uintInputTypeId, copyId, pointerId}),
+                spirvInstruction(spirvOpLoad, {uintTypeId, loadedId, copyId}),
+            });
+            break;
+        case DrawIndexRead::wholeBlock:
+            body = spirvInstruction(spirvOpLoad, {blockTypeId, loadedId, inputId});
+            break;
+        }
+        return joinSpirvBytes({
+            header,
+            spirvInstruction(spirvOpCapability, {spirvCapabilityShader}),
+            spirvInstruction(spirvOpCapability, {spirvCapabilityDrawParameters}),
+            spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
+            vertexEntryPoint(mainId, {inputId}),
+            declarations,
+            spirvInstruction(spirvOpFunction, {voidTypeId, mainId, spirvFunctionControlNone, functionTypeId}),
+            spirvInstruction(spirvOpLabel, {labelId}),
+            body,
+            spirvInstruction(spirvOpReturn, {}),
+            spirvInstruction(spirvOpFunctionEnd, {}),
+        });
+    }
+
+    [[nodiscard]] rachis::Result<rachis::ShaderModuleHandle> createDrawIndexVertex(std::span<const std::byte> bytecode,
+                                                                                   bool drawIndex)
+    {
+        return createWithoutDevice(bytecode,
+                                   rachis::DeviceCapabilities{},
+                                   rachis::ShaderStage::vertex,
+                                   {.drawIndex = drawIndex},
+                                   {.shaderDrawParameters = true});
+    }
+
     [[nodiscard]] rachis::Result<rachis::ShaderLibraryHandle> createLibraryWithoutDevice(
         std::span<const std::byte> bytecode, rachis::ShaderStage stage)
     {
@@ -1285,6 +1541,147 @@ TEST_CASE("Vulkan shader modules classify a group-shared 64-bit atomic after OpL
             CHECK(rejected.error().message == "Group-shared 64-bit integer atomics are not available on this device.");
         }
     }
+}
+
+TEST_CASE("Vulkan shader reflection gives the WorkgroupSize built-in precedence over LocalSize",
+          "[size:small][rhi][vulkan][shader][module][reflection]")
+{
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.limits.maxComputeWorkgroupSize = {1024, 1024, 64};
+    capabilities.limits.maxComputeWorkgroupInvocations = 1024;
+    const auto kind = GENERATE(WorkgroupSizeBuiltIn::constant, WorkgroupSizeBuiltIn::specialization);
+    CAPTURE(kind == WorkgroupSizeBuiltIn::specialization);
+    const auto bytecode = computeModuleWithWorkgroupSizeBuiltIn(kind);
+
+    auto fromExecutionMode = createWithoutDevice(
+        bytecode, capabilities, rachis::ShaderStage::compute, {.workgroupSize = rachis::ShaderWorkgroupSize{32, 1, 1}});
+    REQUIRE_FALSE(fromExecutionMode.has_value());
+    CHECK(fromExecutionMode.error().code == rachis::ErrorCode::invalidArgument);
+    CHECK(fromExecutionMode.error().message.find("workgroup size") != std::string::npos);
+
+    auto effective = createWithoutDevice(
+        bytecode, capabilities, rachis::ShaderStage::compute, {.workgroupSize = rachis::ShaderWorkgroupSize{8, 1, 1}});
+    if (!effective)
+    {
+        UNSCOPED_INFO(effective.error().message);
+    }
+    CHECK(effective.has_value());
+}
+
+TEST_CASE("Vulkan shader reflection evaluates a WorkgroupSize built-in computed by a vector OpSpecConstantOp",
+          "[size:small][rhi][vulkan][shader][module][reflection]")
+{
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.limits.maxComputeWorkgroupSize = {1024, 1024, 64};
+    capabilities.limits.maxComputeWorkgroupInvocations = 1024;
+    const auto bytecode = computeModuleWithVectorWorkgroupSizeOperation();
+
+    auto matching = createWithoutDevice(
+        bytecode, capabilities, rachis::ShaderStage::compute, {.workgroupSize = rachis::ShaderWorkgroupSize{17, 1, 1}});
+    if (!matching)
+    {
+        UNSCOPED_INFO(matching.error().message);
+    }
+    CHECK(matching.has_value());
+
+    auto mismatched = createWithoutDevice(
+        bytecode, capabilities, rachis::ShaderStage::compute, {.workgroupSize = rachis::ShaderWorkgroupSize{16, 1, 1}});
+    REQUIRE_FALSE(mismatched.has_value());
+    CHECK(mismatched.error().code == rachis::ErrorCode::invalidArgument);
+    CHECK(mismatched.error().message.find("workgroup size") != std::string::npos);
+}
+
+TEST_CASE("Vulkan shader modules need the descriptor-indexing features their array capabilities use",
+          "[size:small][rhi][vulkan][shader][module]")
+{
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.limits.maxComputeWorkgroupSize = {1024, 1024, 64};
+    capabilities.limits.maxComputeWorkgroupInvocations = 1024;
+    struct Case final
+    {
+        std::uint32_t capability = 0;
+        bool rachis::vulkan::VulkanShaderFeatureSupport::* feature = nullptr;
+    };
+    const std::array cases{
+        Case{5302, &rachis::vulkan::VulkanShaderFeatureSupport::runtimeDescriptorArray},
+        Case{5306, &rachis::vulkan::VulkanShaderFeatureSupport::uniformBufferArrayNonUniformIndexing},
+        Case{5307, &rachis::vulkan::VulkanShaderFeatureSupport::sampledImageArrayNonUniformIndexing},
+        Case{5308, &rachis::vulkan::VulkanShaderFeatureSupport::storageBufferArrayNonUniformIndexing},
+        Case{5309, &rachis::vulkan::VulkanShaderFeatureSupport::storageImageArrayNonUniformIndexing},
+    };
+    for (const auto& entry : cases)
+    {
+        CAPTURE(entry.capability);
+        const auto bytecode = computeModuleDeclaringCapability(entry.capability, "SPV_EXT_descriptor_indexing");
+        rachis::vulkan::VulkanShaderFeatureSupport features{};
+        const auto rejected = createWithoutDevice(bytecode, capabilities, features);
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+        features.*entry.feature = true;
+        const auto accepted = createWithoutDevice(bytecode, capabilities, features);
+        if (!accepted)
+        {
+            UNSCOPED_INFO(accepted.error().message);
+        }
+        CHECK(accepted.has_value());
+    }
+}
+
+TEST_CASE("Vulkan shader modules gate storage-buffer 64-bit atomics on shaderInt64AtomicStorageBuffer alone",
+          "[size:small][rhi][vulkan][shader][module]")
+{
+    const auto bytecode = rachis_shaders::ShaderInt64AtomicStorageBuffer(rachis::Backend::vulkan);
+    REQUIRE_FALSE(bytecode.empty());
+    const std::array bindings{rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 1}};
+    const rachis::ShaderInterfaceDesc shaderInterface{
+        .bindings = bindings,
+        .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1},
+    };
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.limits.maxComputeWorkgroupSize = {1024, 1024, 64};
+    capabilities.limits.maxComputeWorkgroupInvocations = 1024;
+    capabilities.shaderInt64 = true;
+
+    capabilities.shaderInt64AtomicGroupShared = true;
+    capabilities.shaderInt64AtomicTypedResource = true;
+    capabilities.shaderInt64AtomicStorageBuffer = false;
+    auto rejected = createWithoutDevice(bytecode, capabilities, rachis::ShaderStage::compute, shaderInterface);
+    REQUIRE_FALSE(rejected);
+    CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+    CHECK(rejected.error().message == "Storage-buffer 64-bit integer atomics are not available on this device.");
+
+    capabilities.shaderInt64AtomicGroupShared = false;
+    capabilities.shaderInt64AtomicTypedResource = false;
+    capabilities.shaderInt64AtomicStorageBuffer = true;
+    auto accepted = createWithoutDevice(bytecode, capabilities, rachis::ShaderStage::compute, shaderInterface);
+    if (!accepted)
+    {
+        UNSCOPED_INFO(accepted.error().message);
+    }
+    CHECK(accepted.has_value());
+}
+
+TEST_CASE("Vulkan shader modules declaring Int64Atomics need one 64-bit atomic feature, not one per 32-bit atomic",
+          "[size:small][rhi][vulkan][shader][module]")
+{
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.limits.maxComputeWorkgroupSize = {1024, 1024, 64};
+    capabilities.limits.maxComputeWorkgroupInvocations = 1024;
+    capabilities.shaderInt64 = true;
+    const auto bytecode = int64AtomicsModuleWith32BitGroupSharedAtomic();
+
+    auto rejected = createWithoutDevice(bytecode, capabilities);
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+    CHECK(rejected.error().message.find("Int64Atomics") != std::string::npos);
+
+    capabilities.shaderInt64AtomicStorageBuffer = true;
+    auto accepted = createWithoutDevice(bytecode, capabilities);
+    if (!accepted)
+    {
+        UNSCOPED_INFO(accepted.error().message);
+    }
+    CHECK(accepted.has_value());
 }
 
 TEST_CASE("Vulkan shader modules and libraries read SPIR-V bytecode at any byte alignment",
@@ -3115,4 +3512,43 @@ TEST_CASE("Vulkan shader modules reject SPIR-V cut before a function or ID that 
         CHECK(rejectsAsInvalidArgument(device, bytecode, "main", shaderInterface));
     }
     CHECK(device.diagnosticCounts().errors == 0);
+}
+
+TEST_CASE(
+    "Vulkan and the shader tool read the draw index from a loaded variable or block member, not an interface list",
+    "[size:small][rhi][vulkan][shader][module][draw-index]")
+{
+    using rachis::shader_tool::InterfaceStage;
+    struct Case final
+    {
+        const char* name = nullptr;
+        DrawIndexRead read = DrawIndexRead::none;
+        bool reads = false;
+    };
+    for (const auto& [name, read, reads] : std::array{
+             Case{"listed but never loaded", DrawIndexRead::none, false},
+             Case{"loaded variable", DrawIndexRead::directVariable, true},
+             Case{"load through a copied pointer", DrawIndexRead::copiedPointer, true},
+             Case{"loaded block member", DrawIndexRead::blockMember, true},
+             Case{"load through a copied member pointer", DrawIndexRead::copiedMemberPointer, true},
+             Case{"another member of the block", DrawIndexRead::otherBlockMember, false},
+             Case{"whole block load", DrawIndexRead::wholeBlock, true},
+         })
+    {
+        INFO(name);
+        const auto bytecode = vertexModuleReadingDrawIndex(read);
+        const auto reflected = rachis::shader_tool::spirvReadsDrawIndex(bytecode, "main", InterfaceStage::vertex);
+        REQUIRE(reflected.has_value());
+        CHECK(*reflected == reads);
+
+        auto matching = createDrawIndexVertex(bytecode, reads);
+        if (!matching)
+        {
+            UNSCOPED_INFO(matching.error().message);
+        }
+        CHECK(matching.has_value());
+        auto mismatched = createDrawIndexVertex(bytecode, !reads);
+        REQUIRE_FALSE(mismatched.has_value());
+        CHECK(mismatched.error().code == rachis::ErrorCode::invalidArgument);
+    }
 }

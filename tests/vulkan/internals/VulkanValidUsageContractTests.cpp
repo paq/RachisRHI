@@ -494,6 +494,14 @@ namespace
     thread_local std::uint32_t gHostAllocationsUntilFailure = 0;
     thread_local bool gHostAllocationFailureInjected = false;
 
+    template<typename Record>
+    void recordWithoutInjectedFailure(Record&& record)
+    {
+        const auto remaining = std::exchange(gHostAllocationsUntilFailure, 0U);
+        std::forward<Record>(record)();
+        gHostAllocationsUntilFailure = remaining;
+    }
+
 } // namespace
 
 void* operator new(std::size_t size)
@@ -575,6 +583,13 @@ namespace
         VkPipelineStageFlags2 dstStageMask = 0;
     };
 
+    struct RecordedImageLayoutUse final
+    {
+        VkCommandBuffer command = VK_NULL_HANDLE;
+        VkImage image = VK_NULL_HANDLE;
+        VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
+    };
+
     struct RecordedMemoryBarrier final
     {
         VkCommandBuffer command = VK_NULL_HANDLE;
@@ -621,6 +636,7 @@ namespace
         resolveImage,
         pushConstants,
         setDepthBias,
+        clearColorImage,
     };
 
     struct CommandOpEvent final
@@ -663,6 +679,9 @@ namespace
         std::size_t queryPoolNameLength = 0;
         VkResult fenceStatus = VK_SUCCESS;
         std::size_t fenceResets = 0;
+        std::size_t clearColorImages = 0;
+        std::vector<RecordedImageLayoutUse> clearColorLayouts;
+        std::vector<RecordedImageLayoutUse> copyImageDestinationLayouts;
     };
 
     thread_local MockVulkanDispatch* gMock = nullptr;
@@ -928,12 +947,30 @@ namespace
     VKAPI_ATTR void VKAPI_CALL mockCmdCopyImage(VkCommandBuffer commandBuffer,
                                                 VkImage,
                                                 VkImageLayout,
-                                                VkImage,
-                                                VkImageLayout,
+                                                VkImage dstImage,
+                                                VkImageLayout dstImageLayout,
                                                 std::uint32_t,
                                                 const VkImageCopy*)
     {
-        gMock->timelineEvents.push_back({.kind = CommandOpKind::copyImage, .command = commandBuffer});
+        recordWithoutInjectedFailure([&] {
+            gMock->timelineEvents.push_back({.kind = CommandOpKind::copyImage, .command = commandBuffer});
+            gMock->copyImageDestinationLayouts.push_back(
+                {.command = commandBuffer, .image = dstImage, .layout = dstImageLayout});
+        });
+    }
+
+    VKAPI_ATTR void VKAPI_CALL mockCmdClearColorImage(VkCommandBuffer commandBuffer,
+                                                      VkImage image,
+                                                      VkImageLayout imageLayout,
+                                                      const VkClearColorValue*,
+                                                      std::uint32_t,
+                                                      const VkImageSubresourceRange*)
+    {
+        ++gMock->clearColorImages;
+        recordWithoutInjectedFailure([&] {
+            gMock->clearColorLayouts.push_back({.command = commandBuffer, .image = image, .layout = imageLayout});
+            gMock->timelineEvents.push_back({.kind = CommandOpKind::clearColorImage, .command = commandBuffer});
+        });
     }
 
     VKAPI_ATTR void VKAPI_CALL mockCmdResolveImage(VkCommandBuffer commandBuffer,
@@ -1293,6 +1330,7 @@ namespace
         table.vkCmdPipelineBarrier2 = &mockCmdPipelineBarrier2;
         table.vkCmdCopyImage = &mockCmdCopyImage;
         table.vkCmdResolveImage = &mockCmdResolveImage;
+        table.vkCmdClearColorImage = &mockCmdClearColorImage;
         table.vkCreateImageView = &mockCreateImageView;
         table.vkDestroyImageView = &mockDestroyImageView;
         table.vkCmdBeginRendering = &mockCmdBeginRendering;
@@ -1674,7 +1712,7 @@ TEST_CASE("Vulkan copy queue uses a transfer-only family only when its image tra
     CHECK(laterUnitFamilies.transfer == 2);
 
     const std::array computeOnly{
-        mockQueueFamily(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_TRANSFER_BIT, {1, 1, 1}),
+        mockQueueFamily(VK_QUEUE_GRAPHICS_BIT | VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, {1, 1, 1}),
         mockQueueFamily(VK_QUEUE_COMPUTE_BIT | VK_QUEUE_TRANSFER_BIT, {1, 1, 1}),
         mockQueueFamily(VK_QUEUE_TRANSFER_BIT, {16, 16, 8}),
     };
@@ -3052,6 +3090,13 @@ namespace rachis::vulkan
         {
             return acceleration.recordBuildBarrier(command, queueType);
         }
+
+        static void recordInPlaceUpdateBarrier(const VulkanAccelerationManager& acceleration,
+                                               VkCommandBuffer command,
+                                               QueueType queueType) noexcept
+        {
+            acceleration.recordInPlaceUpdateBarrier(command, queueType);
+        }
     };
 
 } // namespace rachis::vulkan
@@ -3303,6 +3348,8 @@ TEST_CASE("Vulkan barriers drop pipeline stages the device has not enabled and r
         .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::storage,
     };
 
+    constexpr VkPipelineStageFlags2 computeNativeStages =
+        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_CLEAR_BIT;
     constexpr VkPipelineStageFlags2 coreNativeStages = VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT |
                                                        VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT |
                                                        VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
@@ -3344,6 +3391,18 @@ TEST_CASE("Vulkan barriers drop pipeline stages the device has not enabled and r
             .accessBefore = Access::renderTarget,
             .accessAfter = Access::shadingRateSource,
         },
+        rachis::GlobalBarrier{
+            .stagesBefore = PipelineStage::computeShader,
+            .stagesAfter = PipelineStage::all,
+            .accessBefore = Access::unorderedAccess,
+            .accessAfter = Access::predicate,
+        },
+        rachis::GlobalBarrier{
+            .stagesBefore = PipelineStage::all,
+            .stagesAfter = PipelineStage::vertexShader,
+            .accessBefore = Access::streamOutputWrite,
+            .accessAfter = Access::shaderResource,
+        },
     };
     const std::array optionalOnly{
         rachis::GlobalBarrier{
@@ -3368,6 +3427,12 @@ TEST_CASE("Vulkan barriers drop pipeline stages the device has not enabled and r
             .accessBefore = Access::accelerationStructureScratch,
             .accessAfter = Access::shaderResource,
         },
+        rachis::GlobalBarrier{
+            .stagesBefore = PipelineStage::all,
+            .stagesAfter = PipelineStage::computeShader,
+            .accessBefore = Access::accelerationStructureScratch,
+            .accessAfter = Access::shaderResource,
+        },
     };
 
     rachis::vulkan::VulkanResourceAllocator resources;
@@ -3382,10 +3447,14 @@ TEST_CASE("Vulkan barriers drop pipeline stages the device has not enabled and r
                                   nullptr)
                 .has_value());
     REQUIRE(mock.memoryBarriers.size() == 1);
-    CHECK(mock.memoryBarriers[0].srcStageMask == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(mock.memoryBarriers[0].srcStageMask == computeNativeStages);
+    CHECK(
+        mock.memoryBarriers[0].srcAccessMask ==
+        (VK_ACCESS_2_SHADER_STORAGE_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT | VK_ACCESS_2_TRANSFER_WRITE_BIT));
     CHECK(mock.memoryBarriers[0].dstStageMask == coreNativeStages);
+    CHECK(mock.memoryBarriers[0].dstAccessMask == VK_ACCESS_2_SHADER_READ_BIT);
     REQUIRE(mock.imageBarriers.size() == 1);
-    CHECK(mock.imageBarriers[0].srcStageMask == VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT);
+    CHECK(mock.imageBarriers[0].srcStageMask == computeNativeStages);
     CHECK(mock.imageBarriers[0].dstStageMask == coreNativeStages);
 
     for (const auto& barrier : optionalOnly)
@@ -3428,11 +3497,10 @@ TEST_CASE("Vulkan barriers drop pipeline stages the device has not enabled and r
                 .has_value());
     REQUIRE(mock.memoryBarriers.size() == 1);
     CHECK(mock.memoryBarriers[0].srcStageMask ==
-          (VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR));
+          (computeNativeStages | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR));
     CHECK(mock.memoryBarriers[0].dstStageMask == everyNativeStage);
     REQUIRE(mock.imageBarriers.size() == 1);
-    CHECK(mock.imageBarriers[0].srcStageMask ==
-          (VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT));
+    CHECK(mock.imageBarriers[0].srcStageMask == (computeNativeStages | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT));
     CHECK(mock.imageBarriers[0].dstStageMask == everyNativeStage);
     REQUIRE(
         fullResources.resourceBarriers(command, rachis::QueueType::graphics, {.globalBarriers = optionalOnly}, nullptr)
@@ -3541,7 +3609,7 @@ TEST_CASE("Vulkan barriers map vertex-buffer and acceleration-structure accesses
     gMock = nullptr;
 }
 
-TEST_CASE("Vulkan acceleration-structure build barriers wait in ray-tracing shaders only with ray-tracing pipelines",
+TEST_CASE("Vulkan acceleration-structure barriers cover every enabled shader stage that can trace the structure",
           "[size:small][rhi][vulkan][vuid][raytracing-mock]")
 {
     MockVulkanDispatch mock;
@@ -3549,9 +3617,17 @@ TEST_CASE("Vulkan acceleration-structure build barriers wait in ray-tracing shad
     const auto table = makeMockDeviceTable();
     const auto device = fakeHandle<VkDevice>(0x26);
     const auto command = fakeHandle<VkCommandBuffer>(0x7201);
-    constexpr VkPipelineStageFlags2 rayQueryStages = VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR |
-                                                     VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
-                                                     VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    constexpr VkPipelineStageFlags2 computeReaders =
+        VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
+    constexpr VkPipelineStageFlags2 coreGraphicsReaders =
+        computeReaders | VK_PIPELINE_STAGE_2_VERTEX_SHADER_BIT | VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
+    constexpr VkPipelineStageFlags2 everyGraphicsReader =
+        coreGraphicsReaders | VK_PIPELINE_STAGE_2_GEOMETRY_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_TESSELLATION_CONTROL_SHADER_BIT | VK_PIPELINE_STAGE_2_TESSELLATION_EVALUATION_SHADER_BIT |
+        VK_PIPELINE_STAGE_2_TASK_SHADER_BIT_EXT | VK_PIPELINE_STAGE_2_MESH_SHADER_BIT_EXT |
+        VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR;
+    constexpr VkAccessFlags2 structureAccess =
+        VK_ACCESS_2_ACCELERATION_STRUCTURE_READ_BIT_KHR | VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR;
 
     rachis::DeviceCapabilities rayQueryOnly{};
     rayQueryOnly.rayQuery = true;
@@ -3570,14 +3646,34 @@ TEST_CASE("Vulkan acceleration-structure build barriers wait in ray-tracing shad
     REQUIRE(rachis::vulkan::VulkanAccelerationTestAccess::recordBuildBarrier(
                 rayTracingAcceleration, command, rachis::QueueType::compute)
                 .has_value());
+    rachis::vulkan::VulkanAccelerationTestAccess::recordInPlaceUpdateBarrier(
+        rayQueryAcceleration, command, rachis::QueueType::graphics);
+    rachis::vulkan::VulkanAccelerationTestAccess::recordInPlaceUpdateBarrier(
+        rayTracingAcceleration, command, rachis::QueueType::graphics);
+    rachis::vulkan::VulkanAccelerationTestAccess::recordInPlaceUpdateBarrier(
+        rayTracingAcceleration, command, rachis::QueueType::compute);
 
-    REQUIRE(mock.memoryBarriers.size() == 3);
-    CHECK(mock.memoryBarriers[0].srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
-    CHECK(mock.memoryBarriers[0].dstStageMask == rayQueryStages);
-    CHECK(mock.memoryBarriers[1].dstStageMask == (rayQueryStages | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR));
-    CHECK(mock.memoryBarriers[2].dstStageMask ==
-          (VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT |
-           VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR));
+    REQUIRE(mock.memoryBarriers.size() == 6);
+    for (std::size_t index = 0; index < 3; ++index)
+    {
+        CAPTURE(index);
+        CHECK(mock.memoryBarriers[index].srcStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+        CHECK(mock.memoryBarriers[index].srcAccessMask == VK_ACCESS_2_ACCELERATION_STRUCTURE_WRITE_BIT_KHR);
+        CHECK(mock.memoryBarriers[index].dstAccessMask == structureAccess);
+    }
+    CHECK(mock.memoryBarriers[0].dstStageMask == coreGraphicsReaders);
+    CHECK(mock.memoryBarriers[1].dstStageMask == everyGraphicsReader);
+    CHECK(mock.memoryBarriers[2].dstStageMask == (computeReaders | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR));
+    for (std::size_t index = 3; index < 6; ++index)
+    {
+        CAPTURE(index);
+        CHECK(mock.memoryBarriers[index].srcAccessMask == VK_ACCESS_2_NONE);
+        CHECK(mock.memoryBarriers[index].dstStageMask == VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR);
+        CHECK(mock.memoryBarriers[index].dstAccessMask == structureAccess);
+    }
+    CHECK(mock.memoryBarriers[3].srcStageMask == coreGraphicsReaders);
+    CHECK(mock.memoryBarriers[4].srcStageMask == everyGraphicsReader);
+    CHECK(mock.memoryBarriers[5].srcStageMask == (computeReaders | VK_PIPELINE_STAGE_2_RAY_TRACING_SHADER_BIT_KHR));
     rayTracingAcceleration.shutdown();
     rayQueryAcceleration.shutdown();
     gMock = nullptr;
@@ -3845,6 +3941,7 @@ namespace
         std::uint32_t maxSets = 0;
         std::vector<VkDescriptorPoolSize> sizes;
         std::uint32_t liveSets = 0;
+        VkDescriptorPoolCreateFlags flags = 0;
     };
 
     struct RecordedImageDescriptorWrite final
@@ -3858,7 +3955,10 @@ namespace
         std::uintptr_t nextHandle = 0x9000;
         std::vector<MockDescriptorPool> pools;
         std::vector<std::vector<VkDescriptorSetLayoutBinding>> setLayouts;
+        std::vector<VkDescriptorSetLayoutCreateFlags> setLayoutFlags;
+        std::vector<std::vector<VkDescriptorBindingFlags>> setLayoutBindingFlags;
         std::vector<RecordedImageDescriptorWrite> imageWrites;
+        std::size_t descriptorWriteCount = 0;
         std::size_t pipelineLayoutCount = 0;
         std::vector<std::vector<VkPushConstantRange>> pipelineLayoutPushConstants;
         VkResult nextAllocateResult = VK_SUCCESS;
@@ -3883,6 +3983,7 @@ namespace
             .maxSets = pCreateInfo->maxSets,
             .sizes = {},
             .liveSets = 0,
+            .flags = pCreateInfo->flags,
         };
         for (std::uint32_t index = 0; index < pCreateInfo->poolSizeCount; ++index)
         {
@@ -3908,6 +4009,15 @@ namespace
             bindings.push_back(pCreateInfo->pBindings[index]);
         }
         gDescriptorMock->setLayouts.push_back(std::move(bindings));
+        gDescriptorMock->setLayoutFlags.push_back(pCreateInfo->flags);
+        std::vector<VkDescriptorBindingFlags> bindingFlags;
+        if (const auto* flagsInfo = static_cast<const VkDescriptorSetLayoutBindingFlagsCreateInfo*>(pCreateInfo->pNext);
+            flagsInfo != nullptr &&
+            flagsInfo->sType == VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO)
+        {
+            bindingFlags.assign(flagsInfo->pBindingFlags, flagsInfo->pBindingFlags + flagsInfo->bindingCount);
+        }
+        gDescriptorMock->setLayoutBindingFlags.push_back(std::move(bindingFlags));
         *pSetLayout = fakeHandle<VkDescriptorSetLayout>(gDescriptorMock->nextHandle++);
         return VK_SUCCESS;
     }
@@ -3957,6 +4067,7 @@ namespace
                                                         std::uint32_t,
                                                         const VkCopyDescriptorSet*)
     {
+        gDescriptorMock->descriptorWriteCount += descriptorWriteCount;
         for (std::uint32_t index = 0; index < descriptorWriteCount; ++index)
         {
             const auto& write = pDescriptorWrites[index];
@@ -4199,6 +4310,7 @@ TEST_CASE("Vulkan variable-count arrays and pipeline layouts stay within per-cla
     caps.partiallyBoundBindingArrays = true;
     caps.variableDescriptorCountBindingArrays = true;
     caps.limits.maxVariableResourceDescriptors = 31;
+    caps.limits.maxVariableBufferDescriptors = 31;
     caps.limits.maxVariableSamplerDescriptors = 16;
     const rachis::vulkan::VulkanDescriptorLimits limits{
         .maxPerStageDescriptorSamplers = 16,
@@ -4328,6 +4440,7 @@ TEST_CASE("Vulkan variable-count arrays and pipeline layouts stay within per-cla
 
     rachis::DeviceCapabilities wideCaps = caps;
     wideCaps.limits.maxVariableResourceDescriptors = 65'536;
+    wideCaps.limits.maxVariableBufferDescriptors = 65'536;
     rachis::vulkan::VulkanBindingManager uniformLimited;
     uniformLimited.initialize(device,
                               &table,
@@ -4362,6 +4475,163 @@ TEST_CASE("Vulkan variable-count arrays and pipeline layouts stay within per-cla
 
     REQUIRE(bindings.destroyBindingSet(*atCapacity).has_value());
     uniformLimited.shutdown();
+    bindings.shutdown();
+    gDescriptorMock = nullptr;
+}
+
+TEST_CASE("Vulkan descriptor quotas count only the shader stages the device enables",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    using rachis::ShaderStage;
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    const auto table = makeMockDescriptorTable();
+    const auto device = fakeHandle<VkDevice>(0x43);
+    const rachis::vulkan::VulkanDescriptorLimits limits{
+        .maxPerStageDescriptorStorageBuffers = 4,
+        .maxPerStageResources = 8,
+    };
+    const std::array vertexAndMesh{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, ShaderStage::vertex | ShaderStage::mesh, 3}};
+    const std::array pixelAndMesh{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, ShaderStage::pixel | ShaderStage::mesh, 3}};
+
+    for (const bool meshShaders : {false, true})
+    {
+        CAPTURE(meshShaders);
+        rachis::DeviceCapabilities caps{};
+        caps.meshShaders = meshShaders;
+        caps.taskShaders = meshShaders;
+        rachis::vulkan::VulkanBindingManager bindings;
+        bindings.initialize(device, &table, caps, nullptr, {}, limits);
+        const auto first = bindings.createBindingLayout({.entries = vertexAndMesh});
+        const auto second = bindings.createBindingLayout({.entries = pixelAndMesh});
+        REQUIRE(first.has_value());
+        REQUIRE(second.has_value());
+        const auto layout = bindings.createPipelineLayout({.bindingLayouts = std::array{*first, *second}});
+        CHECK(layout.has_value() == !meshShaders);
+        bindings.shutdown();
+    }
+    gDescriptorMock = nullptr;
+}
+
+TEST_CASE("Vulkan pipeline layouts count dynamic buffers against the dynamic per-set limits only",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    using rachis::BindingType;
+    using rachis::ShaderStage;
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    const auto table = makeMockDescriptorTable();
+    const auto device = fakeHandle<VkDevice>(0x44);
+    rachis::DeviceCapabilities caps{};
+    caps.partiallyBoundBindingArrays = true;
+    caps.updateAfterBindBindingArrays = true;
+    const rachis::vulkan::VulkanDescriptorLimits limits{
+        .maxPerStageDescriptorUniformBuffers = 5,
+        .maxPerStageDescriptorStorageBuffers = 5,
+        .maxDescriptorSetUniformBuffers = 4,
+        .maxDescriptorSetUniformBuffersDynamic = 1,
+        .maxDescriptorSetStorageBuffers = 4,
+        .maxDescriptorSetStorageBuffersDynamic = 1,
+    };
+    const rachis::vulkan::VulkanDescriptorLimits updateAfterBindLimits{
+        .maxPerStageDescriptorStorageBuffers = 5,
+        .maxDescriptorSetStorageBuffers = 4,
+        .maxDescriptorSetStorageBuffersDynamic = 1,
+    };
+    rachis::vulkan::VulkanBindingManager bindings;
+    bindings.initialize(device, &table, caps, nullptr, {}, limits, updateAfterBindLimits);
+    const auto create = [&](std::span<const rachis::BindingLayoutEntry> entries) {
+        auto layout = bindings.createBindingLayout({.entries = entries});
+        REQUIRE(layout.has_value());
+        return *layout;
+    };
+    const std::array staticUniforms{rachis::BindingLayoutEntry{0, BindingType::uniformBuffer, ShaderStage::compute, 4}};
+    const std::array dynamicUniform{
+        rachis::BindingLayoutEntry{0, BindingType::dynamicUniformBuffer, ShaderStage::compute, 1}};
+    const std::array updateAfterBindStorage{rachis::BindingLayoutEntry{
+        0, BindingType::storageBuffer, ShaderStage::compute, 4, rachis::BindingFlag::updateAfterBind}};
+    const std::array dynamicStorage{
+        rachis::BindingLayoutEntry{0, BindingType::dynamicStorageBuffer, ShaderStage::compute, 1}};
+    const std::array twoDynamicStorage{
+        rachis::BindingLayoutEntry{0, BindingType::dynamicStorageBuffer, ShaderStage::compute, 2}};
+    const std::array oneMoreStorage{rachis::BindingLayoutEntry{0, BindingType::storageBuffer, ShaderStage::compute, 1}};
+
+    CHECK(bindings.createPipelineLayout({.bindingLayouts = std::array{create(staticUniforms), create(dynamicUniform)}})
+              .has_value());
+    const auto updateAfterBind = create(updateAfterBindStorage);
+    CHECK(bindings.createPipelineLayout({.bindingLayouts = std::array{updateAfterBind, create(dynamicStorage)}})
+              .has_value());
+    CHECK_FALSE(
+        bindings.createPipelineLayout({.bindingLayouts = std::array{updateAfterBind, create(twoDynamicStorage)}})
+            .has_value());
+    CHECK_FALSE(bindings.createPipelineLayout({.bindingLayouts = std::array{updateAfterBind, create(oneMoreStorage)}})
+                    .has_value());
+    rachis::vulkan::VulkanDescriptorLimits stageLimited = limits;
+    stageLimited.maxPerStageDescriptorUniformBuffers = 4;
+    rachis::vulkan::VulkanBindingManager combined;
+    combined.initialize(device, &table, caps, nullptr, {}, stageLimited, updateAfterBindLimits);
+    const auto staticLayout = combined.createBindingLayout({.entries = staticUniforms});
+    const auto dynamicLayout = combined.createBindingLayout({.entries = dynamicUniform});
+    REQUIRE(staticLayout.has_value());
+    REQUIRE(dynamicLayout.has_value());
+    CHECK_FALSE(
+        combined.createPipelineLayout({.bindingLayouts = std::array{*staticLayout, *dynamicLayout}}).has_value());
+    combined.shutdown();
+    bindings.shutdown();
+    gDescriptorMock = nullptr;
+}
+
+TEST_CASE("Vulkan variable-count buffer arrays stay within the published buffer descriptor limit",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    const auto table = makeMockDescriptorTable();
+    const auto device = fakeHandle<VkDevice>(0x45);
+    rachis::DeviceCapabilities caps{};
+    caps.partiallyBoundBindingArrays = true;
+    caps.variableDescriptorCountBindingArrays = true;
+    caps.limits.maxVariableResourceDescriptors = 1'000;
+    caps.limits.maxVariableBufferDescriptors = 12;
+    caps.limits.maxVariableSamplerDescriptors = 16;
+    rachis::vulkan::VulkanResourceAllocator resources;
+    rachis::vulkan::VulkanBindingManager bindings;
+    bindings.initialize(device, &table, caps);
+
+    for (const auto type : {rachis::BindingType::uniformBuffer,
+                            rachis::BindingType::readOnlyStorageBuffer,
+                            rachis::BindingType::storageBuffer,
+                            rachis::BindingType::sampledTexture})
+    {
+        CAPTURE(static_cast<int>(type));
+        const bool buffer = type != rachis::BindingType::sampledTexture;
+        const std::array entries{rachis::BindingLayoutEntry{
+            .binding = 0,
+            .type = type,
+            .visibility = rachis::ShaderStage::compute,
+            .count = rachis::unboundedBindingCount,
+            .flags = rachis::BindingFlag::partiallyBound | rachis::BindingFlag::variableDescriptorCount,
+        }};
+        const auto layout = bindings.createBindingLayout({.entries = entries});
+        REQUIRE(layout.has_value());
+        REQUIRE_FALSE(mock.setLayouts.empty());
+        CHECK(mock.setLayouts.back().back().descriptorCount == (buffer ? 12U : 1'000U));
+        const std::array sizes{rachis::BindingPoolSize{type, 2'000}};
+        const auto pool = bindings.createBindingPool({.maxBindingSets = 2, .sizes = sizes});
+        REQUIRE(pool.has_value());
+        const auto beyond =
+            bindings.createBindingSet(resources, {.layout = *layout, .variableDescriptorCount = 13, .pool = *pool});
+        CHECK(beyond.has_value() == !buffer);
+        if (!beyond)
+        {
+            CHECK(beyond.error().code == rachis::ErrorCode::invalidArgument);
+        }
+        const auto atLimit =
+            bindings.createBindingSet(resources, {.layout = *layout, .variableDescriptorCount = 12, .pool = *pool});
+        CHECK(atLimit.has_value());
+    }
     bindings.shutdown();
     gDescriptorMock = nullptr;
 }
@@ -4612,7 +4882,7 @@ TEST_CASE("Vulkan texture descriptors name the native layout of every texture la
     gMock = nullptr;
 }
 
-TEST_CASE("Vulkan publishes variable-count limits that sampler, storage-buffer and texture arrays can reach",
+TEST_CASE("Vulkan publishes variable-count limits that sampler, buffer and texture arrays can reach",
           "[size:small][rhi][vulkan][vuid][bindings-mock]")
 {
     rachis::vulkan::VulkanPhysicalDeviceRecord record{};
@@ -4678,7 +4948,9 @@ TEST_CASE("Vulkan publishes variable-count limits that sampler, storage-buffer a
             REQUIRE_FALSE(mock.setLayouts.back().empty());
             return mock.setLayouts.back().back().descriptorCount;
         };
-        CHECK(declaredLength(rachis::BindingType::storageBuffer) == published.limits.maxVariableResourceDescriptors);
+        CHECK(declaredLength(rachis::BindingType::storageBuffer) == published.limits.maxVariableBufferDescriptors);
+        CHECK(declaredLength(rachis::BindingType::readOnlyStorageBuffer) ==
+              published.limits.maxVariableBufferDescriptors);
         CHECK(declaredLength(rachis::BindingType::sampledTexture) == published.limits.maxVariableResourceDescriptors);
         CHECK(declaredLength(rachis::BindingType::storageTexture) == published.limits.maxVariableResourceDescriptors);
         CHECK(declaredLength(rachis::BindingType::sampler) == published.limits.maxVariableSamplerDescriptors);
@@ -4705,6 +4977,372 @@ TEST_CASE("Vulkan publishes variable-count limits that sampler, storage-buffer a
     CHECK(withoutVariableCounts.limits.maxVariableBufferDescriptors == 0);
     CHECK(withoutVariableCounts.limits.maxVariableSamplerDescriptors == 0);
 }
+TEST_CASE("Vulkan publishes update-after-bind binding arrays with exactly the update-after-bind features they need",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    rachis::vulkan::VulkanPhysicalDeviceRecord record{};
+    record.runtimeDescriptorArray = true;
+    record.descriptorBindingPartiallyBound = true;
+    record.shaderStorageBufferArrayNonUniformIndexing = true;
+    record.shaderSampledImageArrayNonUniformIndexing = true;
+    record.shaderStorageImageArrayNonUniformIndexing = true;
+    record.descriptorBindingUpdateUnusedWhilePending = true;
+    record.descriptorBindingSampledImageUpdateAfterBind = true;
+    record.descriptorBindingStorageImageUpdateAfterBind = true;
+    record.descriptorBindingStorageBufferUpdateAfterBind = true;
+    const rachis::vulkan::VulkanInstanceTable instanceTable{};
+    CHECK(rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false).updateAfterBindBindingArrays);
+
+    const std::array requirements{
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::descriptorBindingPartiallyBound,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::descriptorBindingUpdateUnusedWhilePending,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::descriptorBindingSampledImageUpdateAfterBind,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::descriptorBindingStorageImageUpdateAfterBind,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::descriptorBindingStorageBufferUpdateAfterBind,
+    };
+    for (std::size_t index = 0; index < requirements.size(); ++index)
+    {
+        CAPTURE(index);
+        auto missing = record;
+        missing.*requirements[index] = false;
+        CHECK_FALSE(
+            rachis::vulkan::publishVulkanCapabilities(instanceTable, missing, false).updateAfterBindBindingArrays);
+    }
+
+    const std::array shaderIndexing{
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::runtimeDescriptorArray,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::shaderStorageBufferArrayNonUniformIndexing,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::shaderSampledImageArrayNonUniformIndexing,
+        &rachis::vulkan::VulkanPhysicalDeviceRecord::shaderStorageImageArrayNonUniformIndexing,
+    };
+    for (std::size_t index = 0; index < shaderIndexing.size(); ++index)
+    {
+        CAPTURE(index);
+        auto withoutIndexing = record;
+        withoutIndexing.*shaderIndexing[index] = false;
+        const auto published = rachis::vulkan::publishVulkanCapabilities(instanceTable, withoutIndexing, false);
+        CHECK(published.updateAfterBindBindingArrays);
+        CHECK_FALSE(published.partiallyBoundBindingArrays);
+    }
+}
+
+namespace
+{
+
+    thread_local VkSubgroupFeatureFlags gMockSubgroupOperations = 0;
+
+    VKAPI_ATTR void VKAPI_CALL mockGetSubgroupProperties2(VkPhysicalDevice physical,
+                                                          VkPhysicalDeviceProperties2* pProperties)
+    {
+        mockGetPhysicalDeviceProperties(physical, &pProperties->properties);
+        for (auto* next = static_cast<VkBaseOutStructure*>(pProperties->pNext); next != nullptr; next = next->pNext)
+        {
+            if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_PROPERTIES)
+            {
+                auto* v11 = reinterpret_cast<VkPhysicalDeviceVulkan11Properties*>(next);
+                v11->subgroupSize = 32;
+                v11->subgroupSupportedStages = VK_SHADER_STAGE_COMPUTE_BIT;
+                v11->subgroupSupportedOperations = gMockSubgroupOperations;
+            }
+            else if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES)
+            {
+                auto* v13 = reinterpret_cast<VkPhysicalDeviceVulkan13Properties*>(next);
+                v13->minSubgroupSize = 16;
+                v13->maxSubgroupSize = 64;
+                v13->maxComputeWorkgroupSubgroups = 64;
+                v13->requiredSubgroupSizeStages = VK_SHADER_STAGE_COMPUTE_BIT;
+            }
+        }
+    }
+
+    VKAPI_ATTR void VKAPI_CALL mockGetSubgroupSizeControlFeatures2(VkPhysicalDevice,
+                                                                   VkPhysicalDeviceFeatures2* pFeatures)
+    {
+        for (auto* next = static_cast<VkBaseOutStructure*>(pFeatures->pNext); next != nullptr; next = next->pNext)
+        {
+            if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES)
+            {
+                auto* v13 = reinterpret_cast<VkPhysicalDeviceVulkan13Features*>(next);
+                v13->subgroupSizeControl = VK_TRUE;
+                v13->computeFullSubgroups = VK_TRUE;
+            }
+        }
+    }
+
+} // namespace
+
+TEST_CASE("Vulkan publishes required compute subgroup sizes whether or not the device has subgroup arithmetic",
+          "[size:small][rhi][vulkan][vuid]")
+{
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    instanceTable.vkEnumeratePhysicalDevices = &mockEnumeratePhysicalDevices;
+    instanceTable.vkGetPhysicalDeviceProperties = &mockGetPhysicalDeviceProperties;
+    instanceTable.vkGetPhysicalDeviceProperties2 = &mockGetSubgroupProperties2;
+    instanceTable.vkGetPhysicalDeviceMemoryProperties = &mockGetPhysicalDeviceMemoryProperties;
+    instanceTable.vkGetPhysicalDeviceFeatures2 = &mockGetSubgroupSizeControlFeatures2;
+    instanceTable.vkEnumerateDeviceExtensionProperties = &mockEnumerateDeviceExtensionProperties;
+    instanceTable.vkGetPhysicalDeviceQueueFamilyProperties = &mockGetPhysicalDeviceQueueFamilyProperties;
+    const auto publish = [&](VkSubgroupFeatureFlags operations) {
+        gMockSubgroupOperations = operations;
+        auto records = rachis::vulkan::discoverVulkanPhysicalDevices(
+            fakeHandle<VkInstance>(0x13), instanceTable, rachis::VulkanInstanceReport{.apiMajor = 1, .apiMinor = 3});
+        gMockSubgroupOperations = 0;
+        REQUIRE(records.has_value());
+        REQUIRE(records->size() == 1);
+        return rachis::vulkan::publishVulkanCapabilities(instanceTable, records->front(), false);
+    };
+
+    for (const VkSubgroupFeatureFlags operations :
+         {VkSubgroupFeatureFlags{VK_SUBGROUP_FEATURE_BASIC_BIT},
+          VkSubgroupFeatureFlags{VK_SUBGROUP_FEATURE_BASIC_BIT | VK_SUBGROUP_FEATURE_ARITHMETIC_BIT}})
+    {
+        CAPTURE(operations);
+        const auto capabilities = publish(operations);
+        CHECK(capabilities.subgroupOperations == ((operations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0));
+        CHECK(capabilities.subgroup.requiredSizeStages == rachis::ShaderStage::compute);
+        CHECK(capabilities.subgroup.minSize == 16);
+        CHECK(capabilities.subgroup.maxSize == 64);
+    }
+}
+
+TEST_CASE("Vulkan update-after-bind sets come from an update-after-bind pool and change in place while bound",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    const auto table = makeMockDescriptorTable();
+    rachis::DeviceCapabilities caps{};
+    caps.partiallyBoundBindingArrays = true;
+    caps.updateAfterBindBindingArrays = true;
+    rachis::vulkan::VulkanResourceAllocator resources;
+    rachis::vulkan::VulkanBindingManager bindings;
+    bindings.initialize(fakeHandle<VkDevice>(0x44), &table, caps);
+
+    const std::array defaultEntries{
+        rachis::BindingLayoutEntry{0,
+                                   rachis::BindingType::sampledTexture,
+                                   rachis::ShaderStage::compute,
+                                   8,
+                                   rachis::BindingFlag::partiallyBound},
+    };
+    REQUIRE(bindings.createBindingLayout({.entries = defaultEntries}).has_value());
+    CHECK(mock.setLayoutFlags.back() == 0);
+    REQUIRE(mock.setLayoutBindingFlags.back().size() == 1);
+    CHECK(mock.setLayoutBindingFlags.back()[0] == VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
+
+    const std::array entries{
+        rachis::BindingLayoutEntry{0,
+                                   rachis::BindingType::storageBuffer,
+                                   rachis::ShaderStage::compute,
+                                   1,
+                                   rachis::BindingFlag::partiallyBound},
+        rachis::BindingLayoutEntry{1,
+                                   rachis::BindingType::sampledTexture,
+                                   rachis::ShaderStage::compute,
+                                   8,
+                                   rachis::BindingFlag::partiallyBound | rachis::BindingFlag::updateAfterBind},
+    };
+    const auto layout = bindings.createBindingLayout({.entries = entries});
+    REQUIRE(layout.has_value());
+    CHECK(mock.setLayoutFlags.back() == VK_DESCRIPTOR_SET_LAYOUT_CREATE_UPDATE_AFTER_BIND_POOL_BIT);
+    REQUIRE(mock.setLayoutBindingFlags.back().size() == 2);
+    CHECK(mock.setLayoutBindingFlags.back()[0] == VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT);
+    CHECK(mock.setLayoutBindingFlags.back()[1] ==
+          (VK_DESCRIPTOR_BINDING_PARTIALLY_BOUND_BIT | VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT |
+           VK_DESCRIPTOR_BINDING_UPDATE_UNUSED_WHILE_PENDING_BIT));
+
+    const std::array sizes{
+        rachis::BindingPoolSize{rachis::BindingType::storageBuffer, 4},
+        rachis::BindingPoolSize{rachis::BindingType::sampledTexture, 32},
+    };
+    const auto pool = bindings.createBindingPool({.maxBindingSets = 2, .sizes = sizes});
+    REQUIRE(pool.has_value());
+    REQUIRE(mock.pools.size() == 1);
+    CHECK(mock.pools[0].flags == VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT);
+
+    const auto set = bindings.createBindingSet(resources, {.layout = *layout, .pool = *pool});
+    REQUIRE(set.has_value());
+    REQUIRE(mock.pools.size() == 2);
+    CHECK(mock.pools[1].flags ==
+          (VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT | VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT));
+    CHECK(mock.pools[1].maxSets == mock.pools[0].maxSets);
+    REQUIRE(mock.pools[1].sizes.size() == mock.pools[0].sizes.size());
+    for (std::size_t index = 0; index < mock.pools[0].sizes.size(); ++index)
+    {
+        CHECK(mock.pools[1].sizes[index].type == mock.pools[0].sizes[index].type);
+        CHECK(mock.pools[1].sizes[index].descriptorCount == mock.pools[0].sizes[index].descriptorCount);
+    }
+    CHECK(mock.pools[0].liveSets == 0);
+    CHECK(mock.pools[1].liveSets == 1);
+
+    auto bound = bindings.retainBindingSetForCommand(*set, true);
+    REQUIRE(bound.has_value());
+    const auto boundDescriptorSet = bound->descriptorSet;
+    const auto beforeInPlace = bindings.statistics();
+    const std::array clearUpdateAfterBind{
+        rachis::BindingWrite{.binding = 1, .arrayElement = 5, .resource = std::monostate{}},
+    };
+    REQUIRE(bindings.updateBindingSet(resources, *set, clearUpdateAfterBind).has_value());
+    const auto afterInPlace = bindings.statistics();
+    CHECK(afterInPlace.resourceDescriptorsPrepared - beforeInPlace.resourceDescriptorsPrepared == 1);
+    CHECK(afterInPlace.resourceTablePublishCount - beforeInPlace.resourceTablePublishCount == 1);
+    CHECK(afterInPlace.resourceDescriptorsPublished - beforeInPlace.resourceDescriptorsPublished == 1);
+    CHECK(mock.pools[1].liveSets == 1);
+    auto inPlace = bindings.nativeBindingSet(*set);
+    REQUIRE(inPlace.has_value());
+    CHECK(inPlace->descriptorSet == boundDescriptorSet);
+
+    const std::array clearFixed{rachis::BindingWrite{.binding = 0, .resource = std::monostate{}}};
+    REQUIRE(bindings.updateBindingSet(resources, *set, clearFixed).has_value());
+    const auto afterVersioned = bindings.statistics();
+    CHECK(afterVersioned.resourceDescriptorsPublished - afterInPlace.resourceDescriptorsPublished == 9);
+    CHECK(mock.pools[1].liveSets == 2);
+    auto versioned = bindings.nativeBindingSet(*set);
+    REQUIRE(versioned.has_value());
+    CHECK(versioned->descriptorSet != boundDescriptorSet);
+    bound->commandUse.reset();
+    bound->owner.reset();
+    inPlace->owner.reset();
+    CHECK(mock.pools[1].liveSets == 1);
+
+    const auto secondSet = bindings.createBindingSet(resources, {.layout = *layout, .pool = *pool});
+    REQUIRE(secondSet.has_value());
+    CHECK(mock.pools.size() == 2);
+    CHECK(mock.pools[1].liveSets == 2);
+    versioned->owner.reset();
+    REQUIRE(bindings.destroyBindingSet(*secondSet).has_value());
+    REQUIRE(bindings.destroyBindingSet(*set).has_value());
+    CHECK(mock.pools[1].liveSets == 0);
+
+    const std::array withDynamic{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::dynamicUniformBuffer, rachis::ShaderStage::compute, 1},
+        entries[1],
+    };
+    const auto dynamicLayout = bindings.createBindingLayout({.entries = withDynamic});
+    REQUIRE_FALSE(dynamicLayout.has_value());
+    CHECK(dynamicLayout.error().code == rachis::ErrorCode::invalidArgument);
+    const std::array samplerEntries{rachis::BindingLayoutEntry{
+        0, rachis::BindingType::sampler, rachis::ShaderStage::compute, 4, rachis::BindingFlag::updateAfterBind}};
+    const auto samplerLayout = bindings.createBindingLayout({.entries = samplerEntries});
+    REQUIRE_FALSE(samplerLayout.has_value());
+    CHECK(samplerLayout.error().code == rachis::ErrorCode::invalidArgument);
+
+    rachis::vulkan::VulkanBindingManager withoutSupport;
+    caps.updateAfterBindBindingArrays = false;
+    withoutSupport.initialize(fakeHandle<VkDevice>(0x45), &table, caps);
+    const auto unsupported = withoutSupport.createBindingLayout({.entries = entries});
+    REQUIRE_FALSE(unsupported.has_value());
+    CHECK(unsupported.error().code == rachis::ErrorCode::unsupported);
+
+    withoutSupport.shutdown();
+    bindings.shutdown();
+    gDescriptorMock = nullptr;
+}
+
+TEST_CASE("Vulkan pipeline layouts hold update-after-bind sets to the update-after-bind descriptor limits",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    const auto table = makeMockDescriptorTable();
+    rachis::DeviceCapabilities caps{};
+    caps.partiallyBoundBindingArrays = true;
+    caps.updateAfterBindBindingArrays = true;
+    const rachis::vulkan::VulkanDescriptorLimits regular{
+        .maxPerStageDescriptorSampledImages = 16,
+        .maxPerStageResources = 64,
+        .maxDescriptorSetSampledImages = 64,
+    };
+    const rachis::vulkan::VulkanDescriptorLimits updateAfterBind{
+        .maxPerStageDescriptorSampledImages = 96,
+        .maxPerStageResources = 1024,
+        .maxDescriptorSetSampledImages = 1024,
+    };
+    rachis::vulkan::VulkanBindingManager bindings;
+    bindings.initialize(fakeHandle<VkDevice>(0x46), &table, caps, nullptr, {}, regular, updateAfterBind);
+
+    const auto textures = [&](std::uint32_t count, rachis::BindingFlag flags) {
+        const std::array entries{rachis::BindingLayoutEntry{
+            0, rachis::BindingType::sampledTexture, rachis::ShaderStage::compute, count, flags}};
+        auto layout = bindings.createBindingLayout({.entries = entries});
+        REQUIRE(layout.has_value());
+        return *layout;
+    };
+    const auto pipelineLayout = [&](std::initializer_list<rachis::BindingLayoutHandle> layouts) {
+        const std::vector<rachis::BindingLayoutHandle> sets(layouts);
+        return bindings.createPipelineLayout({.bindingLayouts = sets});
+    };
+    const auto updateAfterBindFlags = rachis::BindingFlag::partiallyBound | rachis::BindingFlag::updateAfterBind;
+
+    CHECK(pipelineLayout({textures(64, updateAfterBindFlags)}).has_value());
+    const auto overRegular = pipelineLayout({textures(32, rachis::BindingFlag::partiallyBound)});
+    REQUIRE_FALSE(overRegular.has_value());
+    CHECK(overRegular.error().code == rachis::ErrorCode::unsupported);
+    CHECK(pipelineLayout({textures(80, updateAfterBindFlags), textures(16, rachis::BindingFlag::none)}).has_value());
+    const auto overUpdateAfterBind =
+        pipelineLayout({textures(90, updateAfterBindFlags), textures(16, rachis::BindingFlag::none)});
+    REQUIRE_FALSE(overUpdateAfterBind.has_value());
+    CHECK(overUpdateAfterBind.error().code == rachis::ErrorCode::unsupported);
+    const auto overRegularBesideUpdateAfterBind =
+        pipelineLayout({textures(8, updateAfterBindFlags), textures(17, rachis::BindingFlag::none)});
+    REQUIRE_FALSE(overRegularBesideUpdateAfterBind.has_value());
+    CHECK(overRegularBesideUpdateAfterBind.error().code == rachis::ErrorCode::unsupported);
+
+    bindings.shutdown();
+    gDescriptorMock = nullptr;
+}
+
+TEST_CASE("Vulkan pipeline layouts with update-after-bind sets hold dynamic buffers to the larger dynamic limit",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    const auto table = makeMockDescriptorTable();
+    rachis::DeviceCapabilities caps{};
+    caps.partiallyBoundBindingArrays = true;
+    caps.updateAfterBindBindingArrays = true;
+    const rachis::vulkan::VulkanDescriptorLimits regular{
+        .maxDescriptorSetUniformBuffersDynamic = 2,
+        .maxDescriptorSetStorageBuffersDynamic = 2,
+    };
+    const rachis::vulkan::VulkanDescriptorLimits noUpdateAfterBindDynamic{
+        .maxDescriptorSetUniformBuffersDynamic = 0,
+        .maxDescriptorSetStorageBuffersDynamic = 0,
+    };
+    const rachis::vulkan::VulkanDescriptorLimits largerUpdateAfterBindDynamic{
+        .maxDescriptorSetUniformBuffersDynamic = 8,
+        .maxDescriptorSetStorageBuffersDynamic = 8,
+    };
+    const auto updateAfterBindFlags = rachis::BindingFlag::partiallyBound | rachis::BindingFlag::updateAfterBind;
+
+    const auto check = [&](const rachis::vulkan::VulkanDescriptorLimits& updateAfterBind,
+                           rachis::BindingType type,
+                           std::uint32_t count) {
+        rachis::vulkan::VulkanBindingManager bindings;
+        bindings.initialize(fakeHandle<VkDevice>(0x47), &table, caps, nullptr, {}, regular, updateAfterBind);
+        const std::array dynamicEntries{rachis::BindingLayoutEntry{0, type, rachis::ShaderStage::compute, count}};
+        auto dynamicLayout = bindings.createBindingLayout({.entries = dynamicEntries});
+        REQUIRE(dynamicLayout.has_value());
+        const std::array textureEntries{rachis::BindingLayoutEntry{
+            0, rachis::BindingType::sampledTexture, rachis::ShaderStage::compute, 4, updateAfterBindFlags}};
+        auto textureLayout = bindings.createBindingLayout({.entries = textureEntries});
+        REQUIRE(textureLayout.has_value());
+        const std::array sets{*dynamicLayout, *textureLayout};
+        auto created = bindings.createPipelineLayout({.bindingLayouts = sets});
+        bindings.shutdown();
+        return created.has_value() ? std::optional<rachis::ErrorCode>{} : std::optional{created.error().code};
+    };
+
+    for (const auto type : {rachis::BindingType::dynamicUniformBuffer, rachis::BindingType::dynamicStorageBuffer})
+    {
+        INFO("binding type " << static_cast<int>(type));
+        CHECK_FALSE(check(noUpdateAfterBindDynamic, type, 2).has_value());
+        CHECK(check(noUpdateAfterBindDynamic, type, 3) == rachis::ErrorCode::unsupported);
+        CHECK_FALSE(check(largerUpdateAfterBindDynamic, type, 2).has_value());
+        CHECK(check(largerUpdateAfterBindDynamic, type, 3) == rachis::ErrorCode::unsupported);
+    }
+    gDescriptorMock = nullptr;
+}
 
 namespace
 {
@@ -4727,6 +5365,8 @@ namespace
             return {rachis::PipelineStage::pixelShader, rachis::Access::shaderResource};
         case rachis::TextureLayout::unorderedAccess:
             return {rachis::PipelineStage::computeShader, rachis::Access::unorderedAccess};
+        case rachis::TextureLayout::renderTarget:
+            return {rachis::PipelineStage::renderTarget, rachis::Access::renderTarget};
         default:
             return {};
         }
@@ -4800,7 +5440,7 @@ TEST_CASE("Vulkan texture barriers must name the current layout of every subreso
     REQUIRE(texture.has_value());
     REQUIRE(other.has_value());
     REQUIRE(shared.has_value());
-    resources.markTextureSharedForTesting(*shared);
+    resources.markTextureSharedForTesting(*shared, true);
 
     const auto record = [&](auto& commandBuffer, const rachis::TextureBarrier& barrier) {
         auto& native = static_cast<rachis::vulkan::VulkanCommandBuffer&>(*commandBuffer);
@@ -4916,7 +5556,7 @@ TEST_CASE("Vulkan texture barriers must name the current layout of every subreso
         REQUIRE(queueManager.submit(discardBatch, {}).has_value());
     }
 
-    SECTION("a shared texture's layout on entry is unknown, so only the record-time check applies")
+    SECTION("a shared texture's entry layout is unknown until a submitted barrier establishes it")
     {
         auto entry = acquire();
         REQUIRE(accepts(entry, layoutBarrier(*shared, TextureLayout::copyDestination, TextureLayout::shaderResource)));
@@ -4930,7 +5570,32 @@ TEST_CASE("Vulkan texture barriers must name the current layout of every subreso
         REQUIRE_FALSE(wrong.has_value());
         CHECK(wrong.error().code == rachis::ErrorCode::invalidState);
         std::array insideBatch{std::move(inside)};
-        REQUIRE(queueManager.submit(insideBatch, {}).has_value());
+        const auto rejected = queueManager.submit(insideBatch, {});
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().code == rachis::ErrorCode::invalidState);
+        CHECK(rejected.error().message.find("leaves it in shaderResource") != std::string::npos);
+
+        auto known = acquire();
+        REQUIRE(accepts(known, layoutBarrier(*shared, TextureLayout::shaderResource, TextureLayout::copySource)));
+        std::array knownBatch{std::move(known)};
+        REQUIRE(queueManager.submit(knownBatch, {}).has_value());
+    }
+
+    SECTION("a shared texture keeps the entry layout its first submitted barrier established")
+    {
+        resources.markTextureSharedForTesting(*other, false);
+        auto entry = acquire();
+        REQUIRE(accepts(entry, layoutBarrier(*other, TextureLayout::undefined, TextureLayout::common)));
+        std::array entryBatch{std::move(entry)};
+        REQUIRE(queueManager.submit(entryBatch, {}).has_value());
+
+        auto wrongEntry = acquire();
+        REQUIRE(accepts(wrongEntry, layoutBarrier(*other, TextureLayout::shaderResource, TextureLayout::copySource)));
+        std::array wrongBatch{std::move(wrongEntry)};
+        const auto rejected = queueManager.submit(wrongBatch, {});
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().code == rachis::ErrorCode::invalidState);
+        CHECK(rejected.error().message.find("leaves it in common") != std::string::npos);
     }
 
     SECTION("portable layouts that share a Vulkan layout are still told apart")
@@ -4983,6 +5648,684 @@ TEST_CASE("Vulkan texture barriers must name the current layout of every subreso
     }
 
     queueManager.shutdown();
+    commands.shutdown();
+    resources.shutdown();
+    gMock = nullptr;
+}
+
+namespace
+{
+
+    struct MockStorageClearFixture final
+    {
+        MockVulkanDispatch mock;
+        VolkDeviceTable table = makeMockDeviceTable();
+        rachis::vulkan::VulkanInstanceTable instanceTable{};
+        rachis::vulkan::VulkanResourceAllocator resources;
+        rachis::vulkan::VulkanCommandAllocator commands;
+        rachis::vulkan::VulkanQueueManager queueManager;
+        rachis::CommandPoolHandle pool{};
+        rachis::TextureHandle texture{};
+        rachis::TextureHandle other{};
+        rachis::TextureHandle copySource{};
+        rachis::TextureViewHandle view{};
+
+        MockStorageClearFixture()
+        {
+            gMock = &mock;
+            instanceTable.vkGetPhysicalDeviceFormatProperties = &mockGetPhysicalDeviceFormatProperties;
+            instanceTable.vkGetPhysicalDeviceImageFormatProperties = &mockGetPhysicalDeviceImageFormatProperties;
+            const auto physical = fakeHandle<VkPhysicalDevice>(0x13);
+            const auto device = fakeHandle<VkDevice>(0x24);
+            const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+            const rachis::vulkan::VulkanQueueHandles queueHandles{
+                .graphics = fakeHandle<VkQueue>(0x34),
+                .compute = fakeHandle<VkQueue>(0x34),
+                .copy = fakeHandle<VkQueue>(0x34),
+                .families = families,
+            };
+            resources.initializeDispatchForTesting(device, &table, &instanceTable, physical, families);
+            constexpr std::uint64_t kDeviceToken = 0xABC4;
+            commands.initialize(device, &table, queueHandles, kDeviceToken, &resources);
+            REQUIRE(queueManager.initialize(device, &table, queueHandles, kDeviceToken).has_value());
+            auto created =
+                commands.createCommandPool({.queueType = rachis::QueueType::graphics, .maxCommandBuffers = 1024});
+            REQUIRE(created.has_value());
+            pool = *created;
+            auto adopted = resources.adoptSwapchainImage(
+                fakeHandle<VkImage>(0x7101),
+                {
+                    .width = 8,
+                    .height = 8,
+                    .depthOrArrayLayers = 2,
+                    .format = rachis::Format::rgba8Unorm,
+                    .usage = rachis::TextureUsage::copyDestination | rachis::TextureUsage::storage |
+                             rachis::TextureUsage::sampled | rachis::TextureUsage::renderTarget,
+                });
+            REQUIRE(adopted.has_value());
+            texture = *adopted;
+            auto unrelated = resources.adoptSwapchainImage(fakeHandle<VkImage>(0x7102),
+                                                           {.width = 4,
+                                                            .height = 4,
+                                                            .format = rachis::Format::rgba8Unorm,
+                                                            .usage = rachis::TextureUsage::storage});
+            REQUIRE(unrelated.has_value());
+            other = *unrelated;
+            auto source = resources.adoptSwapchainImage(fakeHandle<VkImage>(0x7103),
+                                                        {.width = 8,
+                                                         .height = 8,
+                                                         .format = rachis::Format::rgba8Unorm,
+                                                         .usage = rachis::TextureUsage::copySource});
+            REQUIRE(source.has_value());
+            copySource = *source;
+            auto storage = resources.createTextureView({
+                .texture = texture,
+                .usage = rachis::TextureViewUsage::storage,
+                .dimension = rachis::TextureViewDimension::texture2DArray,
+            });
+            REQUIRE(storage.has_value());
+            view = *storage;
+        }
+
+        MockStorageClearFixture(const MockStorageClearFixture&) = delete;
+        MockStorageClearFixture& operator=(const MockStorageClearFixture&) = delete;
+        MockStorageClearFixture(MockStorageClearFixture&&) = delete;
+        MockStorageClearFixture& operator=(MockStorageClearFixture&&) = delete;
+
+        ~MockStorageClearFixture()
+        {
+            queueManager.shutdown();
+            commands.shutdown();
+            resources.shutdown();
+            gMock = nullptr;
+        }
+
+        [[nodiscard]] auto acquire()
+        {
+            auto acquired = commands.acquireCommandBuffer(pool);
+            REQUIRE(acquired.has_value());
+            return std::move(*acquired);
+        }
+
+        [[nodiscard]] static VkCommandBuffer native(const auto& commandBuffer) noexcept
+        {
+            return static_cast<rachis::vulkan::VulkanCommandBuffer&>(*commandBuffer).native();
+        }
+
+        [[nodiscard]] bool transition(const auto& commandBuffer,
+                                      rachis::TextureLayout before,
+                                      rachis::TextureLayout after,
+                                      rachis::TextureHandle target = {})
+        {
+            return resources
+                .textureBarrier(native(commandBuffer),
+                                rachis::QueueType::graphics,
+                                layoutBarrier(target.isValid() ? target : texture, before, after))
+                .has_value();
+        }
+
+        [[nodiscard]] rachis::Status clear(const auto& commandBuffer)
+        {
+            return resources.clearStorageTexture(native(commandBuffer),
+                                                 view,
+                                                 rachis::StorageTextureClearValue{
+                                                     .type = rachis::StorageTextureClearType::float32,
+                                                     .float32 = {1.0F, 0.5F, 0.25F, 1.0F},
+                                                 },
+                                                 nullptr);
+        }
+
+        [[nodiscard]] rachis::Status copyIntoLayerZero(const auto& commandBuffer)
+        {
+            const std::array regions{
+                rachis::TextureCopyRegion{
+                    .extent = {.width = 8, .height = 8, .depth = 1},
+                },
+            };
+            return resources.copyTextureRegions(native(commandBuffer), copySource, texture, regions);
+        }
+
+        template<typename CommandBuffer>
+        [[nodiscard]] bool submit(CommandBuffer commandBuffer)
+        {
+            std::array batch{std::move(commandBuffer)};
+            return queueManager.submit(batch, {}).has_value();
+        }
+    };
+
+} // namespace
+
+TEST_CASE("Vulkan storage clears that fail to allocate leave no layout requirements in the command buffer",
+          "[size:small][rhi][vulkan][vuid][layouts-mock][fill-and-clear]")
+{
+    using rachis::TextureLayout;
+    MockStorageClearFixture fixture;
+    {
+        auto initial = fixture.acquire();
+        REQUIRE(fixture.transition(initial, TextureLayout::undefined, TextureLayout::unorderedAccess));
+        REQUIRE(fixture.submit(std::move(initial)));
+    }
+
+    bool recorded = false;
+    std::uint32_t injectedFailures = 0;
+    for (std::uint32_t failAt = 1; failAt < 256 && !recorded; ++failAt)
+    {
+        auto failed = fixture.acquire();
+        auto followed = fixture.acquire();
+        REQUIRE(fixture.transition(failed, TextureLayout::undefined, TextureLayout::unorderedAccess, fixture.other));
+        const auto clearsBefore = fixture.mock.clearColorImages;
+        gHostAllocationsUntilFailure = failAt;
+        bool threw = false;
+        try
+        {
+            static_cast<void>(fixture.clear(failed));
+        }
+        catch (const std::bad_alloc&)
+        {
+            threw = true;
+        }
+        gHostAllocationsUntilFailure = 0;
+        const bool injected = std::exchange(gHostAllocationFailureInjected, false);
+        if (!injected)
+        {
+            CHECK_FALSE(threw);
+            CHECK(fixture.mock.clearColorImages == clearsBefore + 1);
+            REQUIRE(fixture.submit(std::move(failed)));
+            recorded = true;
+            continue;
+        }
+        REQUIRE(threw);
+        ++injectedFailures;
+        CHECK(fixture.mock.clearColorImages == clearsBefore);
+
+        REQUIRE(fixture.transition(failed, TextureLayout::undefined, TextureLayout::unorderedAccess));
+        REQUIRE(fixture.transition(followed, TextureLayout::unorderedAccess, TextureLayout::shaderResource));
+        REQUIRE(fixture.submit(std::move(followed)));
+        CHECK(fixture.submit(std::move(failed)));
+    }
+    CHECK(recorded);
+    CHECK(injectedFailures > 1);
+}
+
+TEST_CASE("Vulkan storage clears and copies in one command buffer agree on the subresource's native layout",
+          "[size:small][rhi][vulkan][vuid][layouts-mock][fill-and-clear]")
+{
+    using rachis::TextureLayout;
+    MockStorageClearFixture fixture;
+    const auto image = fakeHandle<VkImage>(0x7101);
+    {
+        auto initial = fixture.acquire();
+        REQUIRE(fixture.transition(initial, TextureLayout::undefined, TextureLayout::copyDestination));
+        REQUIRE(fixture.transition(initial, TextureLayout::undefined, TextureLayout::copySource, fixture.copySource));
+        REQUIRE(fixture.submit(std::move(initial)));
+    }
+
+    SECTION("a clear after a copy moves the copied subresource to the clear's layout inside the command buffer")
+    {
+        auto copied = fixture.acquire();
+        const auto native = MockStorageClearFixture::native(copied);
+        REQUIRE(fixture.copyIntoLayerZero(copied).has_value());
+        REQUIRE(fixture.mock.copyImageDestinationLayouts.size() == 1);
+        CHECK(fixture.mock.copyImageDestinationLayouts[0].layout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        const auto barriersBefore = fixture.mock.imageBarriers.size();
+        REQUIRE(fixture.clear(copied).has_value());
+        REQUIRE(fixture.mock.imageBarriers.size() == barriersBefore + 1);
+        const auto& moved = fixture.mock.imageBarriers.back();
+        CHECK(moved.command == native);
+        CHECK(moved.image == image);
+        CHECK(moved.baseArrayLayer == 0);
+        CHECK(moved.oldLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+        CHECK(moved.newLayout == VK_IMAGE_LAYOUT_GENERAL);
+        REQUIRE(fixture.mock.clearColorLayouts.size() == 1);
+        CHECK(fixture.mock.clearColorLayouts[0].layout == VK_IMAGE_LAYOUT_GENERAL);
+        REQUIRE_FALSE(fixture.mock.timelineEvents.empty());
+        CHECK(fixture.mock.timelineEvents.back().kind == CommandOpKind::clearColorImage);
+        CHECK(fixture.mock.timelineEvents[fixture.mock.timelineEvents.size() - 2].kind == CommandOpKind::imageBarrier);
+
+        auto toStorage = fixture.acquire();
+        REQUIRE(fixture.transition(toStorage, TextureLayout::copyDestination, TextureLayout::unorderedAccess));
+        fixture.mock.imageBarriers.clear();
+        std::array ordered{std::move(toStorage), std::move(copied)};
+        REQUIRE(fixture.queueManager.submit(ordered, {}).has_value());
+        REQUIRE(fixture.mock.lastSubmittedCommands.size() == 3);
+        CHECK(fixture.mock.lastSubmittedCommands[2] == native);
+        const auto bridge = fixture.mock.lastSubmittedCommands[1];
+        const auto bridged = std::ranges::count_if(
+            fixture.mock.imageBarriers, [&](const RecordedImageBarrier& barrier) { return barrier.command == bridge; });
+        CHECK(bridged == 1);
+        const auto preBridge = std::ranges::find_if(
+            fixture.mock.imageBarriers, [&](const RecordedImageBarrier& barrier) { return barrier.command == bridge; });
+        REQUIRE(preBridge != fixture.mock.imageBarriers.end());
+        CHECK(preBridge->baseArrayLayer == 0);
+        CHECK(preBridge->oldLayout == VK_IMAGE_LAYOUT_GENERAL);
+        CHECK(preBridge->newLayout == VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL);
+
+        auto after = fixture.acquire();
+        REQUIRE(fixture.transition(after, TextureLayout::unorderedAccess, TextureLayout::shaderResource));
+        REQUIRE(fixture.submit(std::move(after)));
+        CHECK(fixture.mock.lastSubmittedCommands.size() == 1);
+    }
+
+    SECTION("a copy after a clear uses the layout the clear established for the command buffer")
+    {
+        auto cleared = fixture.acquire();
+        REQUIRE(fixture.clear(cleared).has_value());
+        REQUIRE(fixture.copyIntoLayerZero(cleared).has_value());
+        REQUIRE(fixture.mock.copyImageDestinationLayouts.size() == 1);
+        CHECK(fixture.mock.copyImageDestinationLayouts[0].layout == VK_IMAGE_LAYOUT_GENERAL);
+
+        auto toStorage = fixture.acquire();
+        REQUIRE(fixture.transition(toStorage, TextureLayout::copyDestination, TextureLayout::unorderedAccess));
+        std::array ordered{std::move(toStorage), std::move(cleared)};
+        REQUIRE(fixture.queueManager.submit(ordered, {}).has_value());
+        CHECK(fixture.mock.lastSubmittedCommands.size() == 2);
+    }
+}
+
+TEST_CASE("Vulkan storage clears check the entry layout of shared textures whose layout is known",
+          "[size:small][rhi][vulkan][vuid][layouts-mock][fill-and-clear]")
+{
+    using rachis::TextureLayout;
+    MockStorageClearFixture fixture;
+    {
+        auto initial = fixture.acquire();
+        REQUIRE(fixture.transition(initial, TextureLayout::undefined, TextureLayout::common));
+        REQUIRE(fixture.submit(std::move(initial)));
+    }
+
+    SECTION("a shared texture that a submitted barrier left in common")
+    {
+        fixture.resources.markTextureSharedForTesting(fixture.texture, false);
+        auto cleared = fixture.acquire();
+        REQUIRE(fixture.clear(cleared).has_value());
+        std::array batch{std::move(cleared)};
+        const auto rejected = fixture.queueManager.submit(batch, {});
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().code == rachis::ErrorCode::invalidState);
+        CHECK(rejected.error().message.find("leaves it in common") != std::string::npos);
+    }
+
+    SECTION("a shared texture that no submitted barrier has transitioned yet")
+    {
+        fixture.resources.markTextureSharedForTesting(fixture.texture, true);
+        auto cleared = fixture.acquire();
+        REQUIRE(fixture.clear(cleared).has_value());
+        REQUIRE(fixture.submit(std::move(cleared)));
+
+        auto established = fixture.acquire();
+        REQUIRE(fixture.transition(established, TextureLayout::unorderedAccess, TextureLayout::shaderResource));
+        REQUIRE(fixture.submit(std::move(established)));
+        auto wrong = fixture.acquire();
+        REQUIRE(fixture.clear(wrong).has_value());
+        CHECK_FALSE(fixture.submit(std::move(wrong)));
+    }
+}
+
+TEST_CASE("Vulkan storage clears leave a first use to submission, where earlier command buffers of the batch count",
+          "[size:small][rhi][vulkan][vuid][layouts-mock][fill-and-clear]")
+{
+    using rachis::TextureLayout;
+    MockStorageClearFixture fixture;
+    {
+        auto initial = fixture.acquire();
+        REQUIRE(fixture.transition(initial, TextureLayout::undefined, TextureLayout::renderTarget));
+        REQUIRE(fixture.submit(std::move(initial)));
+    }
+
+    auto transition = fixture.acquire();
+    auto cleared = fixture.acquire();
+    REQUIRE(fixture.transition(transition, TextureLayout::renderTarget, TextureLayout::unorderedAccess));
+    const auto recorded = fixture.clear(cleared);
+    REQUIRE(recorded.has_value());
+    std::array ordered{std::move(transition), std::move(cleared)};
+    REQUIRE(fixture.queueManager.submit(ordered, {}).has_value());
+    CHECK(fixture.mock.clearColorImages == 1);
+
+    auto toRenderTarget = fixture.acquire();
+    REQUIRE(fixture.transition(toRenderTarget, TextureLayout::unorderedAccess, TextureLayout::renderTarget));
+    REQUIRE(fixture.submit(std::move(toRenderTarget)));
+    auto alone = fixture.acquire();
+    REQUIRE(fixture.clear(alone).has_value());
+    std::array unordered{std::move(alone)};
+    const auto rejected = fixture.queueManager.submit(unordered, {});
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code == rachis::ErrorCode::invalidState);
+
+    auto inside = fixture.acquire();
+    REQUIRE(fixture.transition(inside, TextureLayout::renderTarget, TextureLayout::shaderResource));
+    const auto conflicting = fixture.clear(inside);
+    REQUIRE_FALSE(conflicting.has_value());
+    CHECK(conflicting.error().code == rachis::ErrorCode::invalidState);
+    REQUIRE(fixture.transition(inside, TextureLayout::shaderResource, TextureLayout::unorderedAccess));
+    REQUIRE(fixture.clear(inside).has_value());
+    CHECK(fixture.submit(std::move(inside)));
+    CHECK(fixture.mock.clearColorImages == 3);
+}
+
+namespace
+{
+
+    VKAPI_ATTR VkResult VKAPI_CALL mockCreateAccelerationStructure(VkDevice,
+                                                                   const VkAccelerationStructureCreateInfoKHR*,
+                                                                   const VkAllocationCallbacks*,
+                                                                   VkAccelerationStructureKHR* structure)
+    {
+        *structure = fakeHandle<VkAccelerationStructureKHR>(gMock->nextHandle++);
+        return VK_SUCCESS;
+    }
+
+    VKAPI_ATTR void VKAPI_CALL mockGetZeroScratchBuildSizes(VkDevice,
+                                                            VkAccelerationStructureBuildTypeKHR,
+                                                            const VkAccelerationStructureBuildGeometryInfoKHR*,
+                                                            const std::uint32_t*,
+                                                            VkAccelerationStructureBuildSizesInfoKHR* sizes)
+    {
+        sizes->accelerationStructureSize = 4096;
+        sizes->buildScratchSize = 0;
+        sizes->updateScratchSize = 0;
+    }
+
+    VKAPI_ATTR void VKAPI_CALL
+    mockCmdBuildAccelerationStructures(VkCommandBuffer,
+                                       std::uint32_t,
+                                       const VkAccelerationStructureBuildGeometryInfoKHR*,
+                                       const VkAccelerationStructureBuildRangeInfoKHR* const*)
+    {
+    }
+
+} // namespace
+
+TEST_CASE("Vulkan buffers for acceleration-structure build inputs get 16-byte aligned device addresses",
+          "[size:small][rhi][vulkan][vuid][raytracing-mock]")
+{
+    using rachis::BufferUsage;
+    constexpr VkDeviceSize sbtAlignment = 64;
+    constexpr VkDeviceSize scratchAlignment = 128;
+    const auto alignment = [](BufferUsage usage) {
+        return rachis::vulkan::bufferAddressAlignment(usage, sbtAlignment, scratchAlignment);
+    };
+    CHECK(alignment(BufferUsage::accelerationStructureBuildInput) == 16);
+    CHECK(alignment(BufferUsage::accelerationStructureBuildInput | BufferUsage::storage) == 16);
+    CHECK(alignment(BufferUsage::accelerationStructureBuildInput | BufferUsage::shaderBindingTable) == sbtAlignment);
+    CHECK(alignment(BufferUsage::accelerationStructureScratch) == scratchAlignment);
+    CHECK(alignment(BufferUsage::shaderBindingTable) == sbtAlignment);
+    CHECK(alignment(BufferUsage::storage) == 1);
+}
+
+TEST_CASE("Vulkan indirect-argument buffers get device addresses aligned for their records",
+          "[size:small][rhi][vulkan][vuid][indirect]")
+{
+    using rachis::BufferUsage;
+    const auto alignment = [](BufferUsage usage) { return rachis::vulkan::bufferAddressAlignment(usage, 64, 128); };
+    CHECK(alignment(BufferUsage::indirect) == rachis::indirectArgumentAlignment);
+    CHECK(alignment(BufferUsage::storage | BufferUsage::indirect) == rachis::indirectArgumentAlignment);
+    CHECK(alignment(BufferUsage::indirect | BufferUsage::accelerationStructureBuildInput) == 16);
+}
+
+TEST_CASE("Vulkan acceleration-structure size queries accept a driver that needs no build scratch",
+          "[size:small][rhi][vulkan][vuid][raytracing-mock]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    auto table = makeMockDeviceTable();
+    table.vkCreateAccelerationStructureKHR = &mockCreateAccelerationStructure;
+    table.vkGetAccelerationStructureBuildSizesKHR = &mockGetZeroScratchBuildSizes;
+    table.vkCmdBuildAccelerationStructuresKHR = &mockCmdBuildAccelerationStructures;
+    const auto physical = fakeHandle<VkPhysicalDevice>(0x16);
+    const auto device = fakeHandle<VkDevice>(0x28);
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(device, &table, nullptr, physical, {});
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.rayQuery = true;
+    rachis::vulkan::VulkanAccelerationManager acceleration;
+    acceleration.initialize(device, &table, &resources, &capabilities, 256);
+
+    const auto sizes = acceleration.queryTopLevelBuildSizes({
+        .instanceCount = 1,
+        .flags = rachis::AccelerationStructureBuildFlag::allowUpdate,
+    });
+    REQUIRE(sizes.has_value());
+    CHECK(sizes->accelerationStructureSize == 4096);
+    CHECK(sizes->buildScratchSize == 0);
+    CHECK(sizes->updateScratchSize == 0);
+
+    acceleration.shutdown();
+    resources.shutdown();
+    gMock = nullptr;
+}
+
+TEST_CASE("Vulkan coalesces paired packed depth-stencil barriers when separateDepthStencilLayouts is disabled",
+          "[size:small][rhi][vulkan][vuid][layouts-mock]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    const auto table = makeMockDeviceTable();
+
+    rachis::vulkan::VulkanInstanceTable instanceTable{};
+    const auto physical = fakeHandle<VkPhysicalDevice>(0x17);
+    const auto device = fakeHandle<VkDevice>(0x29);
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    const rachis::vulkan::VulkanQueueHandles queueHandles{
+        .graphics = fakeHandle<VkQueue>(0x39),
+        .compute = fakeHandle<VkQueue>(0x39),
+        .copy = fakeHandle<VkQueue>(0x39),
+        .families = families,
+    };
+
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(device, &table, &instanceTable, physical, families);
+    resources.enableSeparateDepthStencilLayouts(false);
+
+    rachis::vulkan::VulkanCommandAllocator commands;
+    commands.initialize(device, &table, queueHandles, 0xABC9, &resources);
+    const auto cmdPool = commands.createCommandPool({.queueType = rachis::QueueType::graphics, .maxCommandBuffers = 2});
+    REQUIRE(cmdPool.has_value());
+
+    const auto ds = resources.adoptSwapchainImage(
+        fakeHandle<VkImage>(0x6090),
+        {
+            .width = 8,
+            .height = 8,
+            .format = rachis::Format::d32FloatS8Uint,
+            .usage = rachis::TextureUsage::depthStencil | rachis::TextureUsage::copySource,
+        });
+    REQUIRE(ds.has_value());
+
+    {
+        auto cb = commands.acquireCommandBuffer(*cmdPool);
+        REQUIRE(cb.has_value());
+        auto& vkCb = static_cast<rachis::vulkan::VulkanCommandBuffer&>(**cb);
+
+        mock.imageBarriers.clear();
+        const rachis::TextureBarrier depthToWrite{
+            .texture = *ds,
+            .stagesAfter = rachis::PipelineStage::depthStencil,
+            .accessAfter = rachis::Access::depthStencilWrite,
+            .layoutAfter = rachis::TextureLayout::depthStencilWrite,
+            .subresources = {.aspect = rachis::TextureAspect::depth},
+        };
+        const auto singleDepth = resources.textureBarrier(vkCb.native(), rachis::QueueType::graphics, depthToWrite);
+        REQUIRE_FALSE(singleDepth.has_value());
+        CHECK(singleDepth.error().code == rachis::ErrorCode::unsupported);
+        CHECK(mock.imageBarriers.empty());
+
+        auto stencilToWrite = depthToWrite;
+        stencilToWrite.subresources.aspect = rachis::TextureAspect::stencil;
+        const auto singleStencil = resources.textureBarrier(vkCb.native(), rachis::QueueType::graphics, stencilToWrite);
+        REQUIRE_FALSE(singleStencil.has_value());
+        CHECK(singleStencil.error().code == rachis::ErrorCode::unsupported);
+        CHECK(mock.imageBarriers.empty());
+
+        auto mismatchedStencil = stencilToWrite;
+        mismatchedStencil.stagesAfter = rachis::PipelineStage::copy;
+        mismatchedStencil.accessAfter = rachis::Access::copySource;
+        mismatchedStencil.layoutAfter = rachis::TextureLayout::copySource;
+        const std::array mismatched{depthToWrite, mismatchedStencil};
+        const auto mismatchResult =
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = mismatched});
+        REQUIRE_FALSE(mismatchResult.has_value());
+        CHECK(mismatchResult.error().code == rachis::ErrorCode::unsupported);
+        CHECK(mock.imageBarriers.empty());
+
+        const std::array pairedToWrite{depthToWrite, stencilToWrite};
+        REQUIRE(
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = pairedToWrite})
+                .has_value());
+        REQUIRE(mock.imageBarriers.size() == 1);
+        CHECK(mock.imageBarriers[0].aspectMask ==
+              static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+        CHECK(mock.imageBarriers[0].oldLayout == VK_IMAGE_LAYOUT_UNDEFINED);
+        CHECK(mock.imageBarriers[0].newLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        const auto trackedDepth = resources.nativeTexture(*ds, vkCb.native(), {.aspect = rachis::TextureAspect::depth});
+        const auto trackedStencil =
+            resources.nativeTexture(*ds, vkCb.native(), {.aspect = rachis::TextureAspect::stencil});
+        REQUIRE(trackedDepth.has_value());
+        REQUIRE(trackedStencil.has_value());
+        CHECK(trackedDepth->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(trackedStencil->layout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+
+        const rachis::TextureBarrier badEntryDepth{
+            .texture = *ds,
+            .stagesBefore = rachis::PipelineStage::copy,
+            .stagesAfter = rachis::PipelineStage::copy,
+            .accessBefore = rachis::Access::copySource,
+            .accessAfter = rachis::Access::copySource,
+            .layoutBefore = rachis::TextureLayout::copySource,
+            .layoutAfter = rachis::TextureLayout::copySource,
+            .subresources = {.aspect = rachis::TextureAspect::depth},
+        };
+        auto badEntryStencil = badEntryDepth;
+        badEntryStencil.subresources.aspect = rachis::TextureAspect::stencil;
+        const std::array badEntry{badEntryDepth, badEntryStencil};
+        const auto badEntryResult =
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = badEntry});
+        REQUIRE_FALSE(badEntryResult.has_value());
+        CHECK(badEntryResult.error().code == rachis::ErrorCode::invalidState);
+
+        mock.imageBarriers.clear();
+        const rachis::TextureBarrier depthToCopy{
+            .texture = *ds,
+            .stagesBefore = rachis::PipelineStage::depthStencil,
+            .stagesAfter = rachis::PipelineStage::copy,
+            .accessBefore = rachis::Access::depthStencilWrite,
+            .accessAfter = rachis::Access::copySource,
+            .layoutBefore = rachis::TextureLayout::depthStencilWrite,
+            .layoutAfter = rachis::TextureLayout::copySource,
+            .subresources = {.aspect = rachis::TextureAspect::depth},
+        };
+        auto stencilToCopy = depthToCopy;
+        stencilToCopy.subresources.aspect = rachis::TextureAspect::stencil;
+        const std::array pairedToCopy{depthToCopy, stencilToCopy};
+        REQUIRE(
+            resources.resourceBarriers(vkCb.native(), rachis::QueueType::graphics, {.textureBarriers = pairedToCopy})
+                .has_value());
+        REQUIRE(mock.imageBarriers.size() == 1);
+        CHECK(mock.imageBarriers[0].aspectMask ==
+              static_cast<VkImageAspectFlags>(VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT));
+        CHECK(mock.imageBarriers[0].oldLayout == VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
+        CHECK(mock.imageBarriers[0].newLayout == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL);
+    }
+
+    commands.shutdown();
+    resources.shutdown();
+    gMock = nullptr;
+}
+
+TEST_CASE("Vulkan depth-stencil format properties require usable resolve modes and reflect separateStencilMaskRef",
+          "[size:small][rhi][vulkan][vuid]")
+{
+    rachis::vulkan::VulkanPhysicalDeviceRecord record{};
+    record.depthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    record.stencilResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+
+    rachis::FormatProperties depthOnly{};
+    depthOnly.features = rachis::FormatFeature::depthStencilAttachment;
+    depthOnly.sampleCounts = rachis::SampleCountMask::x1 | rachis::SampleCountMask::x4;
+    rachis::vulkan::applyVulkanDepthStencilResolveProperties(depthOnly, rachis::Format::d32Float, record);
+    CHECK_FALSE(rachis::hasAny(depthOnly.features, rachis::FormatFeature::multisampleResolve));
+    CHECK(depthOnly.depthResolveModes == rachis::ResolveModeMask::none);
+    CHECK(depthOnly.stencilResolveModes == rachis::ResolveModeMask::none);
+
+    record.depthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT | VK_RESOLVE_MODE_MIN_BIT;
+    rachis::vulkan::applyVulkanDepthStencilResolveProperties(depthOnly, rachis::Format::d32Float, record);
+    CHECK(rachis::hasAny(depthOnly.features, rachis::FormatFeature::multisampleResolve));
+    CHECK(depthOnly.depthResolveModes == rachis::ResolveModeMask::minimum);
+    CHECK(depthOnly.stencilResolveModes == rachis::ResolveModeMask::none);
+
+    rachis::FormatProperties packed{};
+    packed.features = rachis::FormatFeature::depthStencilAttachment;
+    packed.sampleCounts = rachis::SampleCountMask::x1 | rachis::SampleCountMask::x4;
+    record.depthResolveModes = VK_RESOLVE_MODE_SAMPLE_ZERO_BIT;
+    record.stencilResolveModes = VK_RESOLVE_MODE_MAX_BIT;
+    rachis::vulkan::applyVulkanDepthStencilResolveProperties(packed, rachis::Format::d32FloatS8Uint, record);
+    CHECK(rachis::hasAny(packed.features, rachis::FormatFeature::multisampleResolve));
+    CHECK(packed.depthResolveModes == rachis::ResolveModeMask::none);
+    CHECK(packed.stencilResolveModes == rachis::ResolveModeMask::maximum);
+
+    const rachis::vulkan::VulkanInstanceTable instanceTable{};
+    CHECK(rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false)
+              .independentFrontAndBackStencilReference);
+    record.separateStencilMaskRef = false;
+    CHECK_FALSE(rachis::vulkan::publishVulkanCapabilities(instanceTable, record, false)
+                    .independentFrontAndBackStencilReference);
+}
+
+TEST_CASE("Vulkan endConditionalExecution returns unsupported when VK_EXT_conditional_rendering is unavailable",
+          "[size:small][rhi][vulkan][vuid]")
+{
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    auto table = makeMockDeviceTable();
+
+    const auto physical = fakeHandle<VkPhysicalDevice>(0x18);
+    const auto device = fakeHandle<VkDevice>(0x2A);
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
+    const rachis::vulkan::VulkanQueueHandles queueHandles{
+        .graphics = fakeHandle<VkQueue>(0x3A),
+        .compute = fakeHandle<VkQueue>(0x3A),
+        .copy = fakeHandle<VkQueue>(0x3A),
+        .families = families,
+    };
+
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(device, &table, nullptr, physical, families);
+    rachis::vulkan::VulkanCommandAllocator commands;
+    commands.initialize(device, &table, queueHandles, 0xABCA, &resources);
+    const auto cmdPool = commands.createCommandPool({.queueType = rachis::QueueType::graphics, .maxCommandBuffers = 1});
+    REQUIRE(cmdPool.has_value());
+
+    rachis::DeviceCapabilities caps{};
+    caps.conditionalExecution = false;
+    rachis::vulkan::VulkanGraphicsEncoder graphics;
+    graphics.initialize(device, &table, &caps, &resources, nullptr, nullptr);
+
+    {
+        auto cb = commands.acquireCommandBuffer(*cmdPool);
+        REQUIRE(cb.has_value());
+        auto& vkCb = static_cast<rachis::vulkan::VulkanCommandBuffer&>(**cb);
+
+        const auto unsupported = graphics.endConditionalExecution(vkCb);
+        REQUIRE_FALSE(unsupported.has_value());
+        CHECK(unsupported.error().code == rachis::ErrorCode::unsupported);
+
+        caps.conditionalExecution = true;
+        struct ConditionalDispatch final
+        {
+            static VKAPI_ATTR void VKAPI_CALL begin(VkCommandBuffer, const VkConditionalRenderingBeginInfoEXT*)
+            {
+            }
+            static VKAPI_ATTR void VKAPI_CALL end(VkCommandBuffer)
+            {
+            }
+        };
+        table.vkCmdBeginConditionalRenderingEXT = &ConditionalDispatch::begin;
+        table.vkCmdEndConditionalRenderingEXT = &ConditionalDispatch::end;
+        const auto noScope = graphics.endConditionalExecution(vkCb);
+        REQUIRE_FALSE(noScope.has_value());
+        CHECK(noScope.error().code == rachis::ErrorCode::invalidState);
+    }
+
     commands.shutdown();
     resources.shutdown();
     gMock = nullptr;

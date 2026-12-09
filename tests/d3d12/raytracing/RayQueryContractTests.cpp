@@ -54,6 +54,17 @@ namespace
         static_cast<void>(std::fputc('\n', stderr));
     }
 
+    void skipWithoutHardwareAdapter(const rachis::Error& error)
+    {
+        const auto classification = rachis::test::classifyDeviceCreateError(error.code);
+        if (classification == rachis::test::DeviceCreateClassification::adapterNotFound ||
+            classification == rachis::test::DeviceCreateClassification::backendUnavailable)
+        {
+            SKIP("No D3D12 hardware adapter is available: " << error.message);
+        }
+        FAIL("Creating the D3D12 hardware device failed: " << error.message);
+    }
+
     [[nodiscard]] std::vector<std::byte> loadShader()
     {
         std::ifstream stream(RACHIS_TEST_RAY_QUERY_SHADER_PATH, std::ios::binary | std::ios::ate);
@@ -100,6 +111,24 @@ namespace
         CHECK(barrier.syncAfter == (allShadingSync | buildSync | accelerationStructureCopySync | postbuildInfoSync));
         CHECK(barrier.accessBefore == (accelerationStructureWriteAccess | unorderedAccess));
         CHECK(barrier.accessAfter == (accelerationStructureReadAccess | unorderedAccess));
+    }
+
+    void checkAccelerationStructureInPlaceUpdateBarrier(const char* operation, bool expected)
+    {
+        INFO(operation);
+        auto& recorded = rachis::d3d12::test::lastAccelerationStructureInPlaceUpdateBarrier();
+        REQUIRE(recorded.has_value() == expected);
+        if (!expected)
+        {
+            return;
+        }
+        const auto barrier = *recorded;
+        recorded.reset();
+        CHECK(barrier.syncBefore == (allShadingSync | buildSync | accelerationStructureCopySync | postbuildInfoSync));
+        CHECK(barrier.syncAfter == buildSync);
+        CHECK(barrier.accessBefore == accelerationStructureReadAccess);
+        CHECK(barrier.accessAfter == accelerationStructureWriteAccess);
+        CHECK_FALSE(barrier.legacyUnorderedAccess);
     }
 
     void checkAccelerationStructureCopyBarrier(const char* operation)
@@ -677,7 +706,7 @@ TEST_CASE("BLAS triangle vertex strides must be multiples of the vertex componen
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     requireTriangleVertexStridesAlignedToComponentSize(device);
@@ -694,7 +723,7 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     const auto capabilities = *device.capabilities();
@@ -987,15 +1016,19 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
                 .has_value());
     CHECK(rachis::d3d12::test::accelerationStructureRecordCount().load(std::memory_order_relaxed) ==
           recordsBeforeRejectedTlasBuild + 1);
-    auto retainedBottomLevelInPlaceUpdate =
-        device.updateBottomLevelAccelerationStructureInPlace(*command,
-                                                             {
-                                                                 .target = *bottomLevel,
-                                                                 .input = bottomInput,
-                                                                 .scratch = *scratch,
-                                                             });
-    REQUIRE_FALSE(retainedBottomLevelInPlaceUpdate.has_value());
-    CHECK(retainedBottomLevelInPlaceUpdate.error().code == rachis::ErrorCode::invalidState);
+    {
+        auto foreignCommand = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+        REQUIRE(foreignCommand.has_value());
+        auto retainedBottomLevelInPlaceUpdate =
+            device.updateBottomLevelAccelerationStructureInPlace(*foreignCommand,
+                                                                 {
+                                                                     .target = *bottomLevel,
+                                                                     .input = bottomInput,
+                                                                     .scratch = *scratch,
+                                                                 });
+        REQUIRE_FALSE(retainedBottomLevelInPlaceUpdate.has_value());
+        CHECK(retainedBottomLevelInPlaceUpdate.error().code == rachis::ErrorCode::invalidState);
+    }
     REQUIRE(device
                 .updateTopLevelAccelerationStructureInPlace(*command,
                                                             {
@@ -1211,16 +1244,20 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
                                                          .label = "Ray-query binding set",
                                                      });
     REQUIRE(bindingSet.has_value());
-    auto retainedTopLevelInPlaceUpdate =
-        device.updateTopLevelAccelerationStructureInPlace(*command,
-                                                          {
-                                                              .target = *updatedTopLevel,
-                                                              .instances = updatedInstances,
-                                                              .flags = topBuildFlags,
-                                                              .scratch = *scratch,
-                                                          });
-    REQUIRE_FALSE(retainedTopLevelInPlaceUpdate.has_value());
-    CHECK(retainedTopLevelInPlaceUpdate.error().code == rachis::ErrorCode::invalidState);
+    {
+        auto foreignCommand = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+        REQUIRE(foreignCommand.has_value());
+        auto retainedTopLevelInPlaceUpdate =
+            device.updateTopLevelAccelerationStructureInPlace(*foreignCommand,
+                                                              {
+                                                                  .target = *updatedTopLevel,
+                                                                  .instances = updatedInstances,
+                                                                  .flags = topBuildFlags,
+                                                                  .scratch = *scratch,
+                                                              });
+        REQUIRE_FALSE(retainedTopLevelInPlaceUpdate.has_value());
+        CHECK(retainedTopLevelInPlaceUpdate.error().code == rachis::ErrorCode::invalidState);
+    }
     REQUIRE(device
                 .bufferBarrier(*command,
                                {
@@ -1409,6 +1446,13 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
     REQUIRE(importedTopStorage.has_value());
     REQUIRE(oversizedImportStorage.has_value());
     REQUIRE(wrongTypeImportStorage.has_value());
+    auto bottomArchiveTopStorage = device.createBuffer({
+        .size = archiveInfo[0].deserializedSize,
+        .usage = rachis::BufferUsage::accelerationStructureStorage,
+        .memoryType = rachis::MemoryType::deviceLocal,
+        .label = "BLAS-archive TLAS import storage",
+    });
+    REQUIRE(bottomArchiveTopStorage.has_value());
     auto importedBottomLevel = device.createAccelerationStructure({
         .type = rachis::AccelerationStructureType::bottomLevel,
         .storage = *importedBottomStorage,
@@ -1433,6 +1477,12 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
     REQUIRE(importedTopLevel.has_value());
     REQUIRE(oversizedImport.has_value());
     REQUIRE(wrongTypeImport.has_value());
+    auto bottomArchiveTopImport = device.createAccelerationStructure({
+        .type = rachis::AccelerationStructureType::topLevel,
+        .storage = *bottomArchiveTopStorage,
+        .label = "BLAS-archive TLAS import",
+    });
+    REQUIRE(bottomArchiveTopImport.has_value());
 
     auto importedOutput = device.createBuffer({
         .size = 2 * sizeof(std::uint32_t),
@@ -1510,6 +1560,13 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
                                                                         });
     REQUIRE_FALSE(wrongDestinationType.has_value());
     CHECK(wrongDestinationType.error().code == rachis::ErrorCode::invalidArgument);
+    auto bottomArchiveAsTop = device.deserializeAccelerationStructure(*importCommand,
+                                                                      {
+                                                                          .destination = *bottomArchiveTopImport,
+                                                                          .archive = archives[0],
+                                                                      });
+    REQUIRE_FALSE(bottomArchiveAsTop.has_value());
+    CHECK(bottomArchiveAsTop.error().code == rachis::ErrorCode::invalidArgument);
     REQUIRE(device
                 .deserializeAccelerationStructure(*importCommand,
                                                   {
@@ -1568,10 +1625,12 @@ TEST_CASE("inline ray query traverses retained BLAS and TLAS versions", "[size:m
     REQUIRE(device.destroyAccelerationStructure(*importedTopLevel).has_value());
     REQUIRE(device.destroyAccelerationStructure(*oversizedImport).has_value());
     REQUIRE(device.destroyAccelerationStructure(*wrongTypeImport).has_value());
+    REQUIRE(device.destroyAccelerationStructure(*bottomArchiveTopImport).has_value());
     REQUIRE(device.destroyBuffer(*importedBottomStorage).has_value());
     REQUIRE(device.destroyBuffer(*importedTopStorage).has_value());
     REQUIRE(device.destroyBuffer(*oversizedImportStorage).has_value());
     REQUIRE(device.destroyBuffer(*wrongTypeImportStorage).has_value());
+    REQUIRE(device.destroyBuffer(*bottomArchiveTopStorage).has_value());
     REQUIRE(device.destroyBuffer(*importedOutput).has_value());
     REQUIRE(device.destroyBindingSet(*importedBindingSet).has_value());
     auto importSubmitted = device.submit(std::move(*importCommand));
@@ -1822,7 +1881,7 @@ TEST_CASE("in-place acceleration-structure refits and serialization barriers sta
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     const auto capabilities = *device.capabilities();
@@ -2206,15 +2265,14 @@ TEST_CASE("in-place acceleration-structure refits and serialization barriers sta
         REQUIRE_FALSE(tlasBlockedByBoundSet.has_value());
         CHECK(tlasBlockedByBoundSet.error().code == rachis::ErrorCode::invalidState);
 
-        auto sameRecordingBlockedAfterBind =
+        auto sameRecordingAfterBind =
             device.updateBottomLevelAccelerationStructureInPlace(*holdingCommand,
                                                                  {
                                                                      .target = *bottomLevel,
                                                                      .input = finalBottomInput,
                                                                      .scratch = *scratch,
                                                                  });
-        REQUIRE_FALSE(sameRecordingBlockedAfterBind.has_value());
-        CHECK(sameRecordingBlockedAfterBind.error().code == rachis::ErrorCode::invalidState);
+        CHECK(sameRecordingAfterBind.has_value());
 
         REQUIRE(device.resetCommandBuffer(*holdingCommand).has_value());
         REQUIRE(device
@@ -2520,7 +2578,7 @@ TEST_CASE("discarded command recordings roll back unsubmitted acceleration-struc
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     const auto capabilities = *device.capabilities();
@@ -2805,7 +2863,7 @@ TEST_CASE("in-place acceleration-structure updates exclude consumers in other re
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     const auto capabilities = *device.capabilities();
@@ -3129,7 +3187,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     const auto capabilities = rachis::test::requireCapabilities(device);
@@ -3254,6 +3312,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
         },
     };
     rachis::d3d12::test::lastAccelerationStructureGlobalBarrier().reset();
+    rachis::d3d12::test::lastAccelerationStructureInPlaceUpdateBarrier().reset();
 
     auto buildCommand = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
     REQUIRE(buildCommand.has_value());
@@ -3266,6 +3325,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
                                                        })
                 .has_value());
     checkAccelerationStructureBuildBarrier("BLAS build");
+    checkAccelerationStructureInPlaceUpdateBarrier("BLAS build", false);
     REQUIRE(device
                 .updateBottomLevelAccelerationStructureInPlace(*buildCommand,
                                                                {
@@ -3275,6 +3335,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
                                                                })
                 .has_value());
     checkAccelerationStructureBuildBarrier("BLAS in-place update");
+    checkAccelerationStructureInPlaceUpdateBarrier("BLAS in-place update", true);
     REQUIRE(device
                 .updateBottomLevelAccelerationStructure(*buildCommand,
                                                         {
@@ -3285,6 +3346,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
                                                         })
                 .has_value());
     checkAccelerationStructureBuildBarrier("BLAS update");
+    checkAccelerationStructureInPlaceUpdateBarrier("BLAS update", false);
     REQUIRE(device
                 .buildTopLevelAccelerationStructure(*buildCommand,
                                                     {
@@ -3295,6 +3357,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
                                                     })
                 .has_value());
     checkAccelerationStructureBuildBarrier("TLAS build");
+    checkAccelerationStructureInPlaceUpdateBarrier("TLAS build", false);
     REQUIRE(device
                 .updateTopLevelAccelerationStructureInPlace(*buildCommand,
                                                             {
@@ -3305,6 +3368,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
                                                             })
                 .has_value());
     checkAccelerationStructureBuildBarrier("TLAS in-place update");
+    checkAccelerationStructureInPlaceUpdateBarrier("TLAS in-place update", true);
     REQUIRE(device
                 .updateTopLevelAccelerationStructure(*buildCommand,
                                                      {
@@ -3316,6 +3380,7 @@ TEST_CASE("enhanced acceleration-structure barriers order postbuild queries and 
                                                      })
                 .has_value());
     checkAccelerationStructureBuildBarrier("TLAS update");
+    checkAccelerationStructureInPlaceUpdateBarrier("TLAS update", false);
     REQUIRE(device.writeAccelerationStructureCompactedSize(*buildCommand, *compactionPool, 0, bottomLevel).has_value());
     REQUIRE(device.writeAccelerationStructureSerializationInfo(*buildCommand, *serializationPool, 0, bottomLevel)
                 .has_value());
@@ -3470,7 +3535,7 @@ TEST_CASE("same-list postbuild queries of a large compactable BLAS match fenced 
     });
     if (!created)
     {
-        SKIP("No D3D12 hardware device is available.");
+        skipWithoutHardwareAdapter(created.error());
     }
     auto device = std::move(*created);
     if (!rachis::test::requireCapabilities(device).rayTracing)

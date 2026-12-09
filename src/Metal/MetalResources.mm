@@ -542,12 +542,19 @@ namespace rachis::metal
         {
             if (aspect == rachis::TextureAspect::stencil)
             {
-                return textureFormat == rachis::Format::d24UnormS8Uint ? MTLPixelFormatX24_Stencil8
-                                                                       : MTLPixelFormatStencil8;
+                switch (textureFormat)
+                {
+                case rachis::Format::d24UnormS8Uint:
+                    return MTLPixelFormatX24_Stencil8;
+                case rachis::Format::d32FloatS8Uint:
+                    return MTLPixelFormatX32_Stencil8;
+                default:
+                    return MTLPixelFormatStencil8;
+                }
             }
-            if (aspect == rachis::TextureAspect::depth && textureFormat == rachis::Format::d24UnormS8Uint)
+            if (aspect == rachis::TextureAspect::depth && metalFormatHasStencil(textureFormat))
             {
-                return MTLPixelFormatDepth24Unorm_Stencil8;
+                return metalPixelFormat(textureFormat);
             }
             return metalPixelFormat(viewFormat);
         }
@@ -720,7 +727,7 @@ namespace rachis::metal
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidArgument, "A depth-stencil view requires a depth format."));
             }
-            if ((desc.aspect == TextureAspect::stencil && textureDesc.format != Format::d24UnormS8Uint) ||
+            if ((desc.aspect == TextureAspect::stencil && !metalFormatHasStencil(textureDesc.format)) ||
                 (desc.aspect == TextureAspect::depth && !formatIsDepth(textureDesc.format)) ||
                 (desc.aspect == TextureAspect::color && formatIsDepth(textureDesc.format)))
             {
@@ -2093,6 +2100,7 @@ namespace rachis::metal
             MetalTextureViewRecord record{};
             record.owner = std::make_shared<MetalTextureOwner>();
             record.owner->texture = view;
+            record.owner->parent = texture->owner;
             record.parent = texture->owner;
             record.view = view;
             record.texture = desc.texture;

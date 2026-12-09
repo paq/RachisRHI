@@ -1,6 +1,7 @@
 #include "D3D12/D3D12PipelineInternal.h"
 
 #include "Internal/PortableValidation.h"
+#include "Internal/TextureFormatRules.h"
 
 namespace rachis::d3d12
 {
@@ -219,10 +220,20 @@ namespace rachis::d3d12
                     .internal = true,
                 },
             };
+            std::array<InPlacePublicationReference, maxBindingSets> inPlacePublications{};
+            std::size_t inPlaceResidencyCount = 0;
+            for (const auto& set : prepared->activeSets())
+            {
+                if (set.inPlacePublication != nullptr)
+                {
+                    inPlacePublications[inPlaceResidencyCount++] = set.inPlacePublication;
+                }
+            }
             return queues.retainCommandDependencies(commandBuffer,
                                                     dependencies,
                                                     prepared->swapchainImageLeases.span(),
-                                                    prepared->sparseMappingDependencies.span());
+                                                    prepared->sparseMappingDependencies.span(),
+                                                    std::span{inPlacePublications}.first(inPlaceResidencyCount));
         }
 
     } // namespace pipeline_detail
@@ -387,7 +398,8 @@ namespace rachis::d3d12
                                                      detail::BackendCommandBuffer& commandBuffer,
                                                      ID3D12GraphicsCommandList& commandList,
                                                      ID3D12CommandSignature* signature,
-                                                     const ResolvedIndirectCommand& command)
+                                                     const ResolvedIndirectCommand& command,
+                                                     std::uint32_t drawIndexRootParameter = invalidRootParameter)
         {
             auto retained = retainIndirectBufferDependencies(queues, commandBuffer, command.arguments, command.count);
             if (!retained)
@@ -401,6 +413,26 @@ namespace rachis::d3d12
                                         command.layout.argumentOffset,
                                         command.count.has_value() ? command.count->resource : nullptr,
                                         command.count.has_value() ? command.layout.countOffset : 0);
+            if (drawIndexRootParameter != invalidRootParameter)
+            {
+                commandList.SetGraphicsRoot32BitConstant(drawIndexRootParameter, 0, 0);
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status validateDrawIndexPrefix(const GraphicsPipelineRecord& pipeline,
+                                                     bool drawIndexPrefix,
+                                                     std::uint32_t maxCommandCount)
+        {
+            if (!drawIndexPrefix && maxCommandCount > 1 && pipeline.readsDrawIndex)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The bound pipeline reads the draw index, so an indirect call with more than one record needs "
+                    "drawIndexPrefix.",
+                });
+            }
             return {};
         }
 
@@ -808,7 +840,7 @@ namespace rachis::d3d12
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil attachment operations require the portable d24UnormS8Uint format.",
+                    "Stencil attachment operations require a depth-stencil format with a stencil plane.",
                 });
             }
             if (attachment.stencilClearValue > std::numeric_limits<std::uint8_t>::max())
@@ -888,8 +920,7 @@ namespace rachis::d3d12
             }
             auto& rendering = *prepared.record;
             rendering.depthStencilFormat = attachmentFormat(*view);
-            if (rendering.depthStencilFormat != Format::d32Float &&
-                rendering.depthStencilFormat != Format::d24UnormS8Uint)
+            if (!detail::formatHasDepth(rendering.depthStencilFormat))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -897,7 +928,7 @@ namespace rachis::d3d12
                     "A rendering depth-stencil attachment has an unsupported format.",
                 });
             }
-            const bool hasStencil = rendering.depthStencilFormat == Format::d24UnormS8Uint;
+            const bool hasStencil = detail::formatHasStencil(rendering.depthStencilFormat);
             auto validStencilOperations = validateStencilOperationsForFormat(attachment, hasStencil);
             if (!validStencilOperations)
             {
@@ -1656,12 +1687,12 @@ namespace rachis::d3d12
         }
         if (hasAny(aspects, DepthStencilClearAspect::stencil))
         {
-            if (rendering->depthStencilFormat != Format::d24UnormS8Uint)
+            if (!detail::formatHasStencil(rendering->depthStencilFormat))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil clears require the portable d24UnormS8Uint format.",
+                    "Stencil clears require a depth-stencil format with a stencil plane.",
                 });
             }
             if (stencil > std::numeric_limits<std::uint8_t>::max())
@@ -1771,6 +1802,10 @@ namespace rachis::d3d12
         ID3D12DescriptorHeap* const nativeHeaps[]{heaps.resources, heaps.samplers};
         (*commandList)->SetDescriptorHeaps(static_cast<UINT>(std::size(nativeHeaps)), nativeHeaps);
         (*commandList)->SetGraphicsRootSignature(record->layout->rootSignature.Get());
+        if (record->layout->drawIndexRootParameter != invalidRootParameter)
+        {
+            (*commandList)->SetGraphicsRoot32BitConstant(record->layout->drawIndexRootParameter, 0, 0);
+        }
         (*commandList)->SetPipelineState(record->pipelineState.Get());
         if (commandList1 != nullptr)
         {
@@ -2608,10 +2643,16 @@ namespace rachis::d3d12
             });
         }
 
-        constexpr std::uint32_t recordSize = sizeof(DispatchIndirectArguments);
+        if (auto prefix = validateDrawIndexPrefix(*pipeline, desc.drawIndexPrefix, desc.maxDispatchCount); !prefix)
+        {
+            return prefix;
+        }
+
+        const std::uint32_t recordSize =
+            sizeof(DispatchIndirectArguments) + (desc.drawIndexPrefix ? drawIndexPrefixSize : 0U);
         constexpr IndirectCommandErrorMessages errorMessages{
-            .invalidLayout =
-                "Indirect mesh dispatch requires an argument buffer, aligned offsets, and an aligned 12-byte record.",
+            .invalidLayout = "Indirect mesh dispatch requires an argument buffer, aligned offsets, and an aligned "
+                             "record-sized stride.",
             .invalidArgumentBuffer =
                 "The mesh-dispatch argument buffer requires indirect usage and an in-bounds offset.",
             .argumentSpanOverflow = "The indirect mesh-dispatch argument span overflows.",
@@ -2635,12 +2676,22 @@ namespace rachis::d3d12
         {
             return {};
         }
-        auto signature = impl_->indirectMeshSignature(command->layout.stride);
+        const auto drawIndexRootParameter =
+            desc.drawIndexPrefix ? pipeline->layout->drawIndexRootParameter : invalidRootParameter;
+        auto signature = drawIndexRootParameter != invalidRootParameter
+                             ? impl_->drawIndexSignature(
+                                   *pipeline->layout, DrawIndexCommandKind::dispatchMesh, command->layout.stride)
+                             : impl_->indirectMeshSignature(command->layout.stride);
         if (!signature)
         {
             return std::unexpected(std::move(signature.error()));
         }
-        return recordIndirectExecution(queues, commandBuffer, **commandList, signature->Get(), *command);
+        if (desc.drawIndexPrefix && drawIndexRootParameter == invalidRootParameter)
+        {
+            command->layout.argumentOffset += drawIndexPrefixSize;
+        }
+        return recordIndirectExecution(
+            queues, commandBuffer, **commandList, signature->Get(), *command, drawIndexRootParameter);
     }
 
     Status PipelineManager::drawIndirect(QueueManager& queues,
@@ -2678,7 +2729,14 @@ namespace rachis::d3d12
             });
         }
 
-        const std::uint32_t recordSize = indexed ? sizeof(DrawIndexedIndirectArguments) : sizeof(DrawIndirectArguments);
+        if (auto prefix = validateDrawIndexPrefix(*pipeline, desc.drawIndexPrefix, desc.maxDrawCount); !prefix)
+        {
+            return prefix;
+        }
+
+        const std::uint32_t recordSize =
+            (indexed ? sizeof(DrawIndexedIndirectArguments) : sizeof(DrawIndirectArguments)) +
+            (desc.drawIndexPrefix ? drawIndexPrefixSize : 0U);
         constexpr IndirectCommandErrorMessages errorMessages{
             .invalidLayout =
                 "Indirect draw requires an argument buffer, aligned offsets, and a record-sized aligned stride.",
@@ -2704,12 +2762,24 @@ namespace rachis::d3d12
         {
             return {};
         }
-        auto signature = impl_->indirectSignature(indexed, command->layout.stride);
+        const auto drawIndexRootParameter =
+            desc.drawIndexPrefix ? pipeline->layout->drawIndexRootParameter : invalidRootParameter;
+        auto signature =
+            drawIndexRootParameter != invalidRootParameter
+                ? impl_->drawIndexSignature(*pipeline->layout,
+                                            indexed ? DrawIndexCommandKind::drawIndexed : DrawIndexCommandKind::draw,
+                                            command->layout.stride)
+                : impl_->indirectSignature(indexed, command->layout.stride);
         if (!signature)
         {
             return std::unexpected(std::move(signature.error()));
         }
-        return recordIndirectExecution(queues, commandBuffer, **commandList, signature->Get(), *command);
+        if (desc.drawIndexPrefix && drawIndexRootParameter == invalidRootParameter)
+        {
+            command->layout.argumentOffset += drawIndexPrefixSize;
+        }
+        return recordIndirectExecution(
+            queues, commandBuffer, **commandList, signature->Get(), *command, drawIndexRootParameter);
     }
 
 } // namespace rachis::d3d12

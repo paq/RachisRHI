@@ -12,6 +12,7 @@
 #include <condition_variable>
 #include <cstdint>
 #include <deque>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -41,6 +42,7 @@ namespace rachis::vulkan
         bool usesBlendConstants = false;
         bool dynamicDepthBias = false;
         bool depthBoundsTest = false;
+        bool readsDrawIndex = false;
         std::uint32_t sampleCount = 1;
         std::uint32_t viewMask = 0;
         Format depthStencilFormat = Format::unknown;
@@ -278,6 +280,8 @@ namespace rachis::vulkan
             std::string label = {};
             PipelineCacheKey cacheKey = {};
             PipelineCachePolicy cachePolicy = PipelineCachePolicy::populate;
+            std::uint32_t requiredSubgroupSize = 0;
+            std::uint32_t workgroupInvocations = 0;
         };
 
         struct PreparedGraphicsCompilation final
@@ -329,10 +333,12 @@ namespace rachis::vulkan
         [[nodiscard]] Result<std::shared_ptr<CacheRecord>> findCacheRecord(PipelineCacheHandle pipelineCache) const;
         [[nodiscard]] Result<LockedPipelineCache> lockCacheAndConsumeEntry(ResolvedCache& cache);
         [[nodiscard]] bool isolatesShaderModules(const VulkanNativePipelineLayout& layout) const noexcept;
+        [[nodiscard]] Status validateRequiredSubgroupSize(const PreparedComputeCompilation& prepared) const;
         [[nodiscard]] Result<VkPipeline> createNativeComputePipeline(
             const VulkanShaderManager::NativeShaderModule& shader,
             VkPipelineLayout pipelineLayout,
-            VkPipelineCache nativeCache) const;
+            VkPipelineCache nativeCache,
+            std::uint32_t requiredSubgroupSize) const;
         [[nodiscard]] std::shared_ptr<PipelineKeepAlive> makePipelineKeepAlive(
             VkPipeline pipeline, const std::shared_ptr<void>& layoutOwner) const;
         [[nodiscard]] Result<std::shared_ptr<PipelineKeepAlive>> adoptComputePipeline(
@@ -375,13 +381,16 @@ namespace rachis::vulkan
         [[nodiscard]] Result<PipelineHandle> publishGraphicsPipeline(
             const PreparedGraphicsCompilation& prepared,
             const std::shared_ptr<PipelineKeepAlive>& keepAlive,
-            std::vector<std::uint32_t> vertexStrides);
+            std::vector<std::uint32_t> vertexStrides,
+            bool readsDrawIndex);
 
         VkDevice device_ = VK_NULL_HANDLE;
         const VolkDeviceTable* table_ = nullptr;
         const VulkanInstanceTable* instanceTable_ = nullptr;
         VkPhysicalDevice physical_ = VK_NULL_HANDLE;
         DeviceCapabilities capabilities_{};
+        std::uint32_t maxComputeWorkgroupSubgroups_ = 0;
+        std::uint32_t maxFragmentCombinedOutputResources_ = std::numeric_limits<std::uint32_t>::max();
         bool depthBiasClampSupported_ = true;
         bool maintenance5_ = false;
         VulkanMultiviewStageSupport multiviewStages_{};

@@ -3,6 +3,7 @@
 #include "Common/HandleTable.h"
 #include "D3D12/D3D12Descriptor.h"
 #include "D3D12/D3D12Format.h"
+#include "Internal/TextureFormatRules.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -33,6 +34,12 @@ namespace rachis::d3d12
             return format::view(value);
         }
 
+        [[nodiscard]] constexpr DXGI_FORMAT sampledFormat(Format value) noexcept
+        {
+            const auto metadata = format::info(value);
+            return metadata ? metadata->sampled : DXGI_FORMAT_UNKNOWN;
+        }
+
         [[nodiscard]] constexpr DXGI_FORMAT nativeViewFormat(Format format,
                                                              TextureViewUsage usage,
                                                              TextureAspect aspect) noexcept
@@ -43,30 +50,34 @@ namespace rachis::d3d12
             }
             if (usage == TextureViewUsage::depthStencil)
             {
-                if (aspect != TextureAspect::depth)
-                {
-                    return DXGI_FORMAT_UNKNOWN;
-                }
-                return format == Format::d32Float ? DXGI_FORMAT_D32_FLOAT : DXGI_FORMAT_D24_UNORM_S8_UINT;
+                return aspect == TextureAspect::depth ? d3d12::format::view(format) : DXGI_FORMAT_UNKNOWN;
             }
             if (usage != TextureViewUsage::sampled)
             {
                 return DXGI_FORMAT_UNKNOWN;
             }
-            if (format == Format::d32Float)
-            {
-                return aspect == TextureAspect::depth ? DXGI_FORMAT_R32_FLOAT : DXGI_FORMAT_UNKNOWN;
-            }
             if (aspect == TextureAspect::depth)
             {
-                return DXGI_FORMAT_R24_UNORM_X8_TYPELESS;
+                return sampledFormat(format);
             }
-            return aspect == TextureAspect::stencil ? DXGI_FORMAT_X24_TYPELESS_G8_UINT : DXGI_FORMAT_UNKNOWN;
+            if (aspect != TextureAspect::stencil)
+            {
+                return DXGI_FORMAT_UNKNOWN;
+            }
+            switch (format)
+            {
+            case Format::d24UnormS8Uint:
+                return DXGI_FORMAT_X24_TYPELESS_G8_UINT;
+            case Format::d32FloatS8Uint:
+                return DXGI_FORMAT_X32_TYPELESS_G8X24_UINT;
+            default:
+                return DXGI_FORMAT_UNKNOWN;
+            }
         }
 
         [[nodiscard]] constexpr std::uint32_t planeSlice(Format format, TextureAspect aspect) noexcept
         {
-            return format == Format::d24UnormS8Uint && aspect == TextureAspect::stencil ? 1U : 0U;
+            return detail::formatHasStencil(format) && aspect == TextureAspect::stencil ? 1U : 0U;
         }
 
         [[nodiscard]] constexpr bool validComponentSwizzle(ComponentSwizzle swizzle) noexcept

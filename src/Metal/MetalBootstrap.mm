@@ -253,9 +253,9 @@ namespace rachis::metal
             capabilities.limits.maxVertexAttributes = rachis::maxVertexAttributes;
             capabilities.limits.maxBindingSets = rachis::maxBindingSets;
             capabilities.limits.maxPushConstantBytes = rachis::maxPushConstantBytes;
-            capabilities.limits.maxVariableResourceDescriptors = metalMaxTextureArguments;
-            capabilities.limits.maxVariableBufferDescriptors = metalMaxBufferArguments;
-            capabilities.limits.maxVariableSamplerDescriptors = metalMaxSamplerArguments;
+            capabilities.limits.maxVariableResourceDescriptors = metalMaxArgumentBufferResources;
+            capabilities.limits.maxVariableBufferDescriptors = metalMaxArgumentBufferResources;
+            capabilities.limits.maxVariableSamplerDescriptors = metalArgumentBufferSamplerLimit(device);
             capabilities.vertexInput.supportedFormats = (std::uint64_t{1} << rachis::vertexFormatCount) - 1U;
             capabilities.vertexInput.maxBufferStride = 2048;
             capabilities.vertexInput.maxAttributeOffset = 2048;
@@ -267,7 +267,7 @@ namespace rachis::metal
             capabilities.shaderInt16 = true;
             capabilities.shaderInt64 = true;
             capabilities.subgroupOperations = true;
-            capabilities.subgroup = {.minSize = 32, .maxSize = 32};
+            capabilities.subgroup = {.minSize = 32, .maxSize = 32, .requiredSizeStages = rachis::ShaderStage::compute};
             capabilities.partiallyBoundBindingArrays = true;
             capabilities.variableDescriptorCountBindingArrays = true;
             capabilities.enhancedBarriers = true;
@@ -281,7 +281,29 @@ namespace rachis::metal
             capabilities.indirectDispatch = true;
             capabilities.indirectDraws = true;
             capabilities.indirectDrawBaseInstance = true;
+            capabilities.multiDrawIndirect = true;
+            capabilities.drawIndirectCount = true;
+            capabilities.multiDispatchIndirect = true;
+            capabilities.dispatchIndirectCount = true;
+            capabilities.updateAfterBindBindingArrays = true;
+            capabilities.shaderDrawIndex = true;
             capabilities.primitiveRestart = true;
+            if ([device supportsFamily:MTLGPUFamilyApple9])
+            {
+                const auto invocations = static_cast<std::uint32_t>(threadgroup.width);
+                capabilities.meshShaders = true;
+                capabilities.taskShaders = true;
+                capabilities.meshShader = {
+                    .maxTaskWorkgroupInvocations = invocations,
+                    .maxTaskPayloadBytes = metalMaxMeshPayloadBytes,
+                    .maxMeshWorkgroupInvocations = invocations,
+                    .maxMeshOutputVertices = metalMaxMeshOutputVertices,
+                    .maxMeshOutputPrimitives = metalMaxMeshOutputPrimitives,
+                    .maxMeshOutputMemoryBytes = metalMaxMeshOutputMemoryBytes,
+                    .maxWorkgroupCount = {65535, 65535, 65535},
+                    .maxTotalWorkgroups = metalMaxMeshGridThreadgroups,
+                };
+            }
             return capabilities;
         }
 
@@ -664,7 +686,7 @@ namespace rachis::metal
 
         [[nodiscard]] std::vector<FormatProperties> probeAllFormats(id<MTLDevice> selected)
         {
-            std::vector<FormatProperties> formats(static_cast<std::size_t>(Format::bc6hRgbSfloat) + 1);
+            std::vector<FormatProperties> formats(static_cast<std::size_t>(Format::d32FloatS8Uint) + 1);
             for (std::size_t i = 0; i < formats.size(); ++i)
             {
                 formats[i] = probeFormat(selected, static_cast<Format>(i));

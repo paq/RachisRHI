@@ -1,5 +1,6 @@
 #include "D3D12/D3D12DxilSignature.h"
 #include "D3D12/D3D12PipelineInternal.h"
+#include "Internal/TextureFormatRules.h"
 
 namespace rachis::d3d12
 {
@@ -591,7 +592,16 @@ namespace rachis::d3d12
             record.vertexInputLocations = std::move(*vertexInputLocations);
             record.workgroupSize = desc.workgroupSize;
             record.shaderRecordConstants = desc.shaderRecordConstants;
+            record.drawIndex = desc.drawIndex;
             return record;
+        }
+
+        [[nodiscard]] Status validateDrawIndexBytecode(std::span<const std::byte> bytecode,
+                                                       std::string_view entryPoint,
+                                                       bool declared)
+        {
+            return dxil::validateDrawIndexDeclaration(
+                bytecode, drawIndexRegister, drawIndexRegisterSpace, declared, entryPoint);
         }
 
         [[nodiscard]] Status validateVertexInterface(const ShaderModuleRecord& shader,
@@ -666,6 +676,16 @@ namespace rachis::d3d12
         {
             return D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_STATIC_KEEPING_BUFFER_BOUNDS_CHECKS |
                    D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+        }
+
+        [[nodiscard]] constexpr D3D12_DESCRIPTOR_RANGE_FLAGS resourceRangeFlags(
+            const BindingLayoutEntry& entry) noexcept
+        {
+            if (hasAny(entry.flags, BindingFlag::updateAfterBind))
+            {
+                return D3D12_DESCRIPTOR_RANGE_FLAG_DESCRIPTORS_VOLATILE | D3D12_DESCRIPTOR_RANGE_FLAG_DATA_VOLATILE;
+            }
+            return resourceRangeFlags();
         }
 
         [[nodiscard]] constexpr DXGI_FORMAT nativeFormat(Format value) noexcept
@@ -1234,7 +1254,8 @@ namespace rachis::d3d12
         }
 
         [[nodiscard]] RootSignaturePlan planLayoutRootSignature(std::span<const NativeBindingLayout> layouts,
-                                                                std::uint32_t pushConstantSize)
+                                                                std::uint32_t pushConstantSize,
+                                                                bool drawIndex)
         {
             std::array<std::vector<RootSignatureSlotEntryInput>, maxBindingSets> planEntries;
             std::array<RootSignatureSlotInput, maxBindingSets> planSlots{};
@@ -1250,8 +1271,8 @@ namespace rachis::d3d12
                 }
                 planSlots[setIndex] = RootSignatureSlotInput{.entries = planEntries[setIndex]};
             }
-            return planRootSignature(std::span<const RootSignatureSlotInput>{planSlots.data(), layouts.size()},
-                                     pushConstantSize);
+            return planRootSignature(
+                std::span<const RootSignatureSlotInput>{planSlots.data(), layouts.size()}, pushConstantSize, drawIndex);
         }
 
         struct DescriptorTable final
@@ -1309,7 +1330,8 @@ namespace rachis::d3d12
                 }
                 else if (!isDynamic)
                 {
-                    ranges.resources[setIndex].add(entry, setIndex, entry.descriptorOffset, resourceRangeFlags());
+                    ranges.resources[setIndex].add(
+                        entry, setIndex, entry.descriptorOffset, resourceRangeFlags(entry.entry));
                 }
                 else
                 {
@@ -1340,6 +1362,20 @@ namespace rachis::d3d12
                         .ShaderRegister = pushConstantRegister,
                         .RegisterSpace = pushConstantRegisterSpace,
                         .Num32BitValues = static_cast<UINT>(pushConstantSize / sizeof(std::uint32_t)),
+                    },
+                .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
+            };
+        }
+
+        [[nodiscard]] constexpr D3D12_ROOT_PARAMETER1 nativeDrawIndexParameter() noexcept
+        {
+            return {
+                .ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
+                .Constants =
+                    {
+                        .ShaderRegister = drawIndexRegister,
+                        .RegisterSpace = drawIndexRegisterSpace,
+                        .Num32BitValues = 1,
                     },
                 .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL,
             };
@@ -1398,6 +1434,7 @@ namespace rachis::d3d12
             std::vector<D3D12_ROOT_PARAMETER1> parameters;
             std::vector<NativePipelineLayoutSlot> slots;
             std::uint32_t pushConstantRootParameter = invalidRootParameter;
+            std::uint32_t drawIndexRootParameter = invalidRootParameter;
         };
 
         [[nodiscard]] RootParameterLayout buildRootParameters(std::span<const NativeBindingLayout> layouts,
@@ -1413,6 +1450,11 @@ namespace rachis::d3d12
             {
                 result.pushConstantRootParameter = static_cast<std::uint32_t>(result.parameters.size());
                 result.parameters.push_back(nativePushConstantParameter(pushConstantSize));
+            }
+            if (rootPlan.drawIndexDwords != 0)
+            {
+                result.drawIndexRootParameter = static_cast<std::uint32_t>(result.parameters.size());
+                result.parameters.push_back(nativeDrawIndexParameter());
             }
             for (const auto& promoted : rootPlan.promotedRootDescriptors)
             {
@@ -1492,7 +1534,7 @@ namespace rachis::d3d12
                 return std::unexpected(std::move(pushConstantSize.error()));
             }
             const bool hasRayTracingStage = hasRayTracingVisibility(layouts, desc.pushConstantRanges);
-            const auto rootPlan = planLayoutRootSignature(layouts, *pushConstantSize);
+            const auto rootPlan = planLayoutRootSignature(layouts, *pushConstantSize, desc.drawIndex);
             const auto tableRanges = buildDescriptorTableRanges(layouts, rootPlan);
 
             auto record = std::make_shared<PipelineLayoutRecord>();
@@ -1502,6 +1544,7 @@ namespace rachis::d3d12
             auto rootParameters =
                 buildRootParameters(layouts, rootPlan, tableRanges, *pushConstantSize, hasRayTracingStage);
             record->pushConstantRootParameter = rootParameters.pushConstantRootParameter;
+            record->drawIndexRootParameter = rootParameters.drawIndexRootParameter;
             record->slots = std::move(rootParameters.slots);
 
             auto serialized = serializeRootSignature(rootParameters.parameters);
@@ -1580,6 +1623,14 @@ namespace rachis::d3d12
                     ErrorCode::validationError,
                     0,
                     "The pipeline layout's stage-visible push constants do not exactly match the shader interface.",
+                });
+            }
+            if (shaderInterface.drawIndex && layout.drawIndexRootParameter == invalidRootParameter)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::validationError,
+                    0,
+                    "The shader reads the draw index, but the pipeline layout does not reserve it.",
                 });
             }
             return {};
@@ -2140,6 +2191,60 @@ namespace rachis::d3d12
         return signature;
     }
 
+    Result<ComPtr<ID3D12CommandSignature>> PipelineManager::Impl::drawIndexSignature(PipelineLayoutRecord& layout,
+                                                                                     DrawIndexCommandKind kind,
+                                                                                     std::uint32_t stride)
+    {
+        const auto key = (static_cast<std::uint64_t>(stride) << 2U) | static_cast<std::uint64_t>(kind);
+        const std::scoped_lock lock(layout.drawIndexSignatureMutex);
+        if (const auto found = layout.drawIndexSignatures.find(key); found != layout.drawIndexSignatures.end())
+        {
+            return found->second;
+        }
+
+        const D3D12_INDIRECT_ARGUMENT_TYPE commandType =
+            kind == DrawIndexCommandKind::draw          ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW
+            : kind == DrawIndexCommandKind::drawIndexed ? D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED
+                                                        : D3D12_INDIRECT_ARGUMENT_TYPE_DISPATCH_MESH;
+        std::array<D3D12_INDIRECT_ARGUMENT_DESC, 2> arguments{};
+        arguments[0].Type = D3D12_INDIRECT_ARGUMENT_TYPE_CONSTANT;
+        arguments[0].Constant = {
+            .RootParameterIndex = layout.drawIndexRootParameter,
+            .DestOffsetIn32BitValues = 0,
+            .Num32BitValuesToSet = 1,
+        };
+        arguments[1].Type = commandType;
+        const D3D12_COMMAND_SIGNATURE_DESC desc{
+            .ByteStride = stride,
+            .NumArgumentDescs = static_cast<UINT>(arguments.size()),
+            .pArgumentDescs = arguments.data(),
+            .NodeMask = 0,
+        };
+        ComPtr<ID3D12CommandSignature> signature;
+        const HRESULT result =
+            device->CreateCommandSignature(&desc, layout.rootSignature.Get(), IID_PPV_ARGS(&signature));
+        if (FAILED(result))
+        {
+            return std::unexpected(
+                nativeError(result == E_OUTOFMEMORY ? ErrorCode::outOfMemory : ErrorCode::nativeFailure,
+                            result,
+                            "ID3D12Device::CreateCommandSignature(draw index)"));
+        }
+        try
+        {
+            layout.drawIndexSignatures.emplace(key, signature);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{
+                ErrorCode::outOfMemory,
+                0,
+                "Failed to cache the draw-index command signature.",
+            });
+        }
+        return signature;
+    }
+
     Result<std::shared_ptr<PipelineCacheRecord>> PipelineManager::Impl::pipelineCache(PipelineCacheHandle cache,
                                                                                       PipelineCacheKey key)
     {
@@ -2202,7 +2307,8 @@ namespace rachis::d3d12
                                        std::uint32_t maxFramebufferLayers,
                                        std::uint32_t maxMultiviewViewCount,
                                        bool rayTracing,
-                                       const RayTracingCapabilities& rayTracingCapabilities)
+                                       const RayTracingCapabilities& rayTracingCapabilities,
+                                       const SubgroupCapabilities& subgroup)
     {
         impl_->device = &device;
         impl_->maxComputeWorkgroupInvocations = maxComputeWorkgroupInvocations;
@@ -2228,6 +2334,7 @@ namespace rachis::d3d12
         impl_->maxMultiviewViewCount = maxMultiviewViewCount;
         impl_->rayTracing = rayTracing;
         impl_->rayTracingCapabilities = rayTracingCapabilities;
+        impl_->subgroup = subgroup;
         if (rayTracing && FAILED(device.QueryInterface(IID_PPV_ARGS(&impl_->rayTracingDevice))))
         {
             return std::unexpected(Error{
@@ -2352,6 +2459,12 @@ namespace rachis::d3d12
 
         if (!hasLibrary)
         {
+            if (auto drawIndex =
+                    validateDrawIndexBytecode(desc.bytecode, desc.entryPoint, record->shaderInterface.drawIndex);
+                !drawIndex)
+            {
+                return std::unexpected(std::move(drawIndex.error()));
+            }
             record->directBytecode.assign(desc.bytecode.begin(), desc.bytecode.end());
             record->bytecode = &record->directBytecode;
             const std::scoped_lock lock(impl_->mutex);
@@ -2381,6 +2494,12 @@ namespace rachis::d3d12
                 "The shader library does not contain the requested stage, entry point, and specialization values.",
             });
         }
+        if (auto drawIndex =
+                validateDrawIndexBytecode(foundEntry->bytecode, desc.entryPoint, record->shaderInterface.drawIndex);
+            !drawIndex)
+        {
+            return std::unexpected(std::move(drawIndex.error()));
+        }
         record->bytecode = &foundEntry->bytecode;
         record->library = *foundLibrary;
         return impl_->shaderModules.emplace(std::move(record));
@@ -2407,6 +2526,7 @@ namespace rachis::d3d12
             .vertexInputLocations = shaderInterface.vertexInputLocations,
             .workgroupSize = shaderInterface.workgroupSize,
             .shaderRecordConstants = shaderInterface.shaderRecordConstants,
+            .drawIndex = shaderInterface.drawIndex,
         };
         return snapshot;
     }
@@ -2650,6 +2770,21 @@ namespace rachis::d3d12
             };
         }
 
+        [[nodiscard]] Status validateComputeWaveSize(const ShaderModuleRecord& shader,
+                                                     std::uint32_t requiredSubgroupSize,
+                                                     const SubgroupCapabilities& subgroup)
+        {
+            std::optional<dxil::ThreadGroupSize> interfaceWorkgroup;
+            if (const auto& workgroup = shader.shaderInterface.workgroupSize; workgroup.has_value())
+            {
+                interfaceWorkgroup = dxil::ThreadGroupSize{.x = workgroup->x, .y = workgroup->y, .z = workgroup->z};
+            }
+            return dxil::validateComputeWaveSize(*shader.bytecode,
+                                                 requiredSubgroupSize,
+                                                 interfaceWorkgroup,
+                                                 {.minimum = subgroup.minSize, .maximum = subgroup.maxSize});
+        }
+
         [[nodiscard]] Result<ComPtr<ID3D12PipelineState>> createNativeComputePipeline(
             ID3D12Device& device, const D3D12_COMPUTE_PIPELINE_STATE_DESC& nativeDesc)
         {
@@ -2839,6 +2974,11 @@ namespace rachis::d3d12
         if (!interfaceValidation)
         {
             return std::unexpected(std::move(interfaceValidation.error()));
+        }
+        if (auto waveSize = validateComputeWaveSize(*resolved->shader, desc.requiredSubgroupSize, impl_->subgroup);
+            !waveSize)
+        {
+            return std::unexpected(std::move(waveSize.error()));
         }
         auto cache = impl_->pipelineCache(desc.cache, desc.cacheKey);
         if (!cache)
@@ -3450,6 +3590,11 @@ namespace rachis::d3d12
             record->dynamicDepthBias = desc.dynamicDepthBiasEnabled;
             record->depthBoundsTest = desc.depthStencil.depthBoundsTestEnabled;
             record->stencilEnabled = desc.depthStencil.stencilTestEnabled;
+            record->readsDrawIndex = std::ranges::any_of(
+                std::array{record->vertexShader.get(), record->taskShader.get(), record->meshShader.get()},
+                [](const ShaderModuleRecord* shader) {
+                    return shader != nullptr && shader->shaderInterface.drawIndex;
+                });
             record->label = desc.label;
             return record;
         }
@@ -3635,8 +3780,7 @@ namespace rachis::d3d12
                                                        const DepthStencilState& depthStencil,
                                                        std::uint32_t sampleCount)
         {
-            if (depthStencil.format != Format::unknown && depthStencil.format != Format::d32Float &&
-                depthStencil.format != Format::d24UnormS8Uint)
+            if (depthStencil.format != Format::unknown && !detail::formatHasDepth(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -3663,12 +3807,12 @@ namespace rachis::d3d12
                     "testing.",
                 });
             }
-            if (depthStencil.stencilTestEnabled && depthStencil.format != Format::d24UnormS8Uint)
+            if (depthStencil.stencilTestEnabled && !detail::formatHasStencil(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Stencil testing requires the portable d24UnormS8Uint depth-stencil format.",
+                    "Stencil testing requires a depth-stencil format with a stencil plane.",
                 });
             }
             return {};

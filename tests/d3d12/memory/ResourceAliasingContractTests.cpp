@@ -423,7 +423,8 @@ TEST_CASE("aliasable placed resources require explicit ordered activation",
 TEST_CASE("depth placed texture alias activation covers every format aspect before a depth pass",
           "[size:medium][rhi][memory][aliasing][warp]")
 {
-    const auto format = GENERATE(rachis::Format::d32Float, rachis::Format::d24UnormS8Uint);
+    const auto format =
+        GENERATE(rachis::Format::d32Float, rachis::Format::d24UnormS8Uint, rachis::Format::d32FloatS8Uint);
     CAPTURE(static_cast<int>(format));
     auto created = rachis::createDevice(rachis::DeviceDesc{
         .adapterPreference = rachis::AdapterPreference::warp,
@@ -439,7 +440,7 @@ TEST_CASE("depth placed texture alias activation covers every format aspect befo
     auto device = std::move(*created);
     REQUIRE(rachis::test::requireCapabilities(device).enhancedBarriers);
 
-    const bool stencil = format == rachis::Format::d24UnormS8Uint;
+    const bool stencil = format == rachis::Format::d24UnormS8Uint || format == rachis::Format::d32FloatS8Uint;
     const std::array formatAspects{rachis::TextureAspect::depth, rachis::TextureAspect::stencil};
     const auto aspects = std::span(formatAspects).first(stencil ? 2U : 1U);
     const rachis::TextureDesc depthDesc{

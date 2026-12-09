@@ -149,6 +149,7 @@ namespace rachis::vulkan
             std::vector<std::uint32_t> vertexInputLocations;
             std::optional<ShaderWorkgroupSize> workgroupSize;
             std::optional<ShaderRecordConstantRange> shaderRecordConstants;
+            bool drawIndex = false;
         };
 
         [[nodiscard]] constexpr bool isValidInterfaceBinding(const ShaderBindingRequirement& binding) noexcept
@@ -350,6 +351,7 @@ namespace rachis::vulkan
             record.vertexInputLocations = std::move(*vertexInputLocations);
             record.workgroupSize = desc.workgroupSize;
             record.shaderRecordConstants = desc.shaderRecordConstants;
+            record.drawIndex = desc.drawIndex;
             return record;
         }
 
@@ -407,6 +409,7 @@ namespace rachis::vulkan
         constexpr std::uint32_t spirvOpVectorShuffle = 79;
         constexpr std::uint32_t spirvOpCompositeExtract = 81;
         constexpr std::uint32_t spirvOpCompositeInsert = 82;
+        constexpr std::uint32_t spirvOpCopyObject = 83;
         constexpr std::uint32_t spirvOpImageSampleImplicitLod = 87;
         constexpr std::uint32_t spirvOpImageSampleExplicitLod = 88;
         constexpr std::uint32_t spirvOpImageSampleDrefImplicitLod = 89;
@@ -574,6 +577,8 @@ namespace rachis::vulkan
         constexpr std::uint32_t spirvDecorationOffset = 35;
         constexpr std::uint32_t spirvDecorationPerVertexKHR = 5285;
         constexpr std::uint32_t spirvBuiltInPointSize = 1;
+        constexpr std::uint32_t spirvBuiltInDrawIndex = 4426;
+        constexpr std::uint32_t spirvBuiltInWorkgroupSize = 25;
         constexpr std::uint32_t spirvStorageClassUniformConstant = 0;
         constexpr std::uint32_t spirvStorageClassInput = 1;
         constexpr std::uint32_t spirvStorageClassUniform = 2;
@@ -597,6 +602,11 @@ namespace rachis::vulkan
         constexpr std::uint32_t spirvCapabilityMinLod = 42;
         constexpr std::uint32_t spirvCapabilityMultiViewport = 57;
         constexpr std::uint32_t spirvCapabilityGroupNonUniform = 61;
+        constexpr std::uint32_t spirvCapabilityRuntimeDescriptorArray = 5302;
+        constexpr std::uint32_t spirvCapabilityUniformBufferArrayNonUniformIndexing = 5306;
+        constexpr std::uint32_t spirvCapabilitySampledImageArrayNonUniformIndexing = 5307;
+        constexpr std::uint32_t spirvCapabilityStorageBufferArrayNonUniformIndexing = 5308;
+        constexpr std::uint32_t spirvCapabilityStorageImageArrayNonUniformIndexing = 5309;
         constexpr std::uint32_t spirvCapabilityGroupNonUniformArithmetic = 63;
         constexpr std::uint32_t spirvCapabilityDrawParameters = 4427;
         constexpr std::uint32_t spirvCapabilityStorageBuffer16BitAccess = 4433;
@@ -662,6 +672,7 @@ namespace rachis::vulkan
             std::uint32_t storageArrayStride = 0;
             bool writesPointSize = false;
             bool writableStorage = false;
+            bool readsDrawIndex = false;
             std::vector<detail::StageInterfaceVariable> stageOutputs = {};
             std::vector<detail::StageInterfaceVariable> stageInputs = {};
         };
@@ -710,6 +721,7 @@ namespace rachis::vulkan
             std::vector<std::uint32_t> callees;
             std::vector<std::uint32_t> referencedIds;
             std::vector<std::uint32_t> writtenPointers;
+            std::vector<std::uint32_t> readPointers;
         };
 
         constexpr std::size_t spirvHeaderWordCount = 5;
@@ -1020,6 +1032,7 @@ namespace rachis::vulkan
             std::unordered_map<std::uint32_t, std::uint32_t> scalars;
             std::unordered_map<std::uint32_t, std::vector<std::uint32_t>> composites;
             std::unordered_map<std::uint32_t, std::uint32_t> valueTypeIds;
+            std::uint32_t nextSyntheticId = 0x8000'0000U;
         };
 
         void recordSpecConstantOpDependencies(
@@ -1178,19 +1191,16 @@ namespace rachis::vulkan
             return copy;
         }
 
-        void evaluateSpecConstantCompositeInsert(
-            const SpecConstantOpRecord& specOp,
-            std::unordered_map<std::uint32_t, std::vector<std::uint32_t>>& compositeConstants)
+        void evaluateSpecConstantCompositeInsert(const SpecConstantOpRecord& specOp, SpirvConstantTable& constants)
         {
-            std::uint32_t nextSyntheticId = 0x8000'0000U + static_cast<std::uint32_t>(compositeConstants.size());
             const auto objectId = specOp.operands[0];
             const auto compositeId = specOp.operands[1];
             const auto indexPath = std::span<const std::uint32_t>(specOp.operands).subspan(2);
-            auto updated =
-                cloneCompositeWithInsertedObject(compositeConstants, compositeId, indexPath, objectId, nextSyntheticId);
+            auto updated = cloneCompositeWithInsertedObject(
+                constants.composites, compositeId, indexPath, objectId, constants.nextSyntheticId);
             if (updated.has_value())
             {
-                compositeConstants[specOp.resultId] = std::move(*updated);
+                constants.composites[specOp.resultId] = std::move(*updated);
             }
         }
 
@@ -1403,6 +1413,80 @@ namespace rachis::vulkan
             }
         }
 
+        [[nodiscard]] std::optional<std::uint32_t> evaluateScalarSpecConstantOp(
+            std::uint32_t innerOpcode,
+            std::span<const std::uint32_t> operandIds,
+            std::uint32_t resultMask,
+            const std::unordered_map<std::uint32_t, TypeInfo>& types,
+            const SpirvConstantTable& constants)
+        {
+            if (operandIds.size() == 1)
+            {
+                const auto operand = findScalarConstant(constants.scalars, operandIds[0]);
+                if (!operand.has_value())
+                {
+                    return std::nullopt;
+                }
+                const auto operandBytes = constantByteWidth(types, constants.valueTypeIds, operandIds[0]);
+                return evaluateUnarySpecConstantOp(innerOpcode, *operand, operandBytes, resultMask);
+            }
+            if (operandIds.size() == 2)
+            {
+                const auto lhs = findScalarConstant(constants.scalars, operandIds[0]);
+                const auto rhs = findScalarConstant(constants.scalars, operandIds[1]);
+                if (lhs.has_value() && rhs.has_value())
+                {
+                    return evaluateBinarySpecConstantOp(innerOpcode, *lhs, *rhs, resultMask);
+                }
+            }
+            return std::nullopt;
+        }
+
+        void evaluateVectorSpecConstantOp(const SpecConstantOpRecord& specOp,
+                                          std::uint32_t componentTypeId,
+                                          const std::unordered_map<std::uint32_t, TypeInfo>& types,
+                                          SpirvConstantTable& constants)
+        {
+            const auto& operands = specOp.operands;
+            if (operands.empty() || operands.size() > 2)
+            {
+                return;
+            }
+            std::array<std::vector<std::uint32_t>, 2> components;
+            for (std::size_t index = 0; index < operands.size(); ++index)
+            {
+                const auto composite = constants.composites.find(operands[index]);
+                if (composite == constants.composites.end())
+                {
+                    return;
+                }
+                components[index] = composite->second;
+            }
+            if (operands.size() == 2 && components[0].size() != components[1].size())
+            {
+                return;
+            }
+            const auto resultMask = scalarWidthMask(scalarByteWidth(types, componentTypeId));
+            std::vector<std::uint32_t> result;
+            result.reserve(components[0].size());
+            for (std::size_t component = 0; component < components[0].size(); ++component)
+            {
+                const std::array operandIds{components[0][component],
+                                            operands.size() == 2 ? components[1][component] : 0U};
+                const auto value = evaluateScalarSpecConstantOp(
+                    specOp.innerOpcode, std::span(operandIds).first(operands.size()), resultMask, types, constants);
+                if (!value.has_value())
+                {
+                    return;
+                }
+                const auto id = constants.nextSyntheticId++;
+                constants.scalars[id] = *value;
+                constants.valueTypeIds[id] = componentTypeId;
+                result.push_back(id);
+            }
+            constants.composites[specOp.resultId] = std::move(result);
+        }
+
         void evaluateSpecConstantOp(const SpecConstantOpRecord& specOp,
                                     const std::unordered_map<std::uint32_t, TypeInfo>& types,
                                     SpirvConstantTable& constants)
@@ -1416,7 +1500,7 @@ namespace rachis::vulkan
             }
             if (innerOpcode == spirvOpCompositeInsert && operands.size() >= 3)
             {
-                evaluateSpecConstantCompositeInsert(specOp, constants.composites);
+                evaluateSpecConstantCompositeInsert(specOp, constants);
                 return;
             }
             if (innerOpcode == spirvOpCompositeExtract && operands.size() >= 2)
@@ -1430,26 +1514,15 @@ namespace rachis::vulkan
                 return;
             }
 
+            if (const auto resultType = types.find(specOp.resultTypeId);
+                resultType != types.end() && resultType->second.kind == TypeInfo::Kind::vector)
+            {
+                evaluateVectorSpecConstantOp(specOp, resultType->second.element, types, constants);
+                return;
+            }
             const auto resultMask = scalarWidthMask(scalarByteWidth(types, specOp.resultTypeId));
-            std::optional<std::uint32_t> resolved;
-            if (operands.size() == 1)
-            {
-                if (const auto operand = findScalarConstant(constants.scalars, operands[0]); operand.has_value())
-                {
-                    const auto operandBytes = constantByteWidth(types, constants.valueTypeIds, operands[0]);
-                    resolved = evaluateUnarySpecConstantOp(innerOpcode, *operand, operandBytes, resultMask);
-                }
-            }
-            else if (operands.size() == 2)
-            {
-                const auto lhs = findScalarConstant(constants.scalars, operands[0]);
-                const auto rhs = findScalarConstant(constants.scalars, operands[1]);
-                if (lhs.has_value() && rhs.has_value())
-                {
-                    resolved = evaluateBinarySpecConstantOp(innerOpcode, *lhs, *rhs, resultMask);
-                }
-            }
-            if (resolved.has_value())
+            if (const auto resolved = evaluateScalarSpecConstantOp(innerOpcode, operands, resultMask, types, constants);
+                resolved.has_value())
             {
                 constants.scalars[specOp.resultId] = *resolved;
             }
@@ -1486,6 +1559,9 @@ namespace rachis::vulkan
             std::unordered_map<std::uint32_t, std::unordered_set<std::uint32_t>> rowMajorMembers;
             std::unordered_set<std::uint32_t> pointSizeVariables;
             std::unordered_map<std::uint32_t, std::uint32_t> pointSizeMembers;
+            std::unordered_set<std::uint32_t> drawIndexVariables;
+            std::unordered_set<std::uint32_t> workgroupSizeConstants;
+            std::unordered_map<std::uint32_t, std::uint32_t> drawIndexMembers;
         };
 
         struct SpirvVariableTable final
@@ -1673,6 +1749,14 @@ namespace rachis::vulkan
                 {
                     decorations.pointSizeVariables.insert(target);
                 }
+                if (hasLiteral && instruction.words[3] == spirvBuiltInDrawIndex)
+                {
+                    decorations.drawIndexVariables.insert(target);
+                }
+                if (hasLiteral && instruction.words[3] == spirvBuiltInWorkgroupSize)
+                {
+                    decorations.workgroupSizeConstants.insert(target);
+                }
             }
             else if (decoration == spirvDecorationPerVertexKHR)
             {
@@ -1739,6 +1823,11 @@ namespace rachis::vulkan
                      instruction.words[4] == spirvBuiltInPointSize)
             {
                 decorations.pointSizeMembers[structId] = member;
+            }
+            else if (decoration == spirvDecorationBuiltIn && hasLiteral &&
+                     instruction.words[4] == spirvBuiltInDrawIndex)
+            {
+                decorations.drawIndexMembers[structId] = member;
             }
         }
 
@@ -2251,18 +2340,31 @@ namespace rachis::vulkan
             const auto wordCount = instruction.wordCount;
             switch (instruction.opcode)
             {
+            case spirvOpLoad:
+                if (wordCount >= 4)
+                {
+                    function.readPointers.push_back(words[3]);
+                }
+                return;
             case spirvOpStore:
+                if (wordCount >= 3)
+                {
+                    function.writtenPointers.push_back(words[1]);
+                }
+                return;
             case spirvOpCopyMemory:
             case spirvOpCopyMemorySized:
                 if (wordCount >= 3)
                 {
                     function.writtenPointers.push_back(words[1]);
+                    function.readPointers.push_back(words[2]);
                 }
                 return;
             case spirvOpFunctionCall:
                 for (std::uint32_t i = 4; i < wordCount; ++i)
                 {
                     function.writtenPointers.push_back(words[i]);
+                    function.readPointers.push_back(words[i]);
                 }
                 return;
             case spirvOpAccessChain:
@@ -2273,6 +2375,12 @@ namespace rachis::vulkan
                         .base = words[3],
                         .firstIndex = wordCount >= 5 ? std::optional<std::uint32_t>{words[4]} : std::nullopt,
                     };
+                }
+                return;
+            case spirvOpCopyObject:
+                if (wordCount >= 4)
+                {
+                    accessChains[words[2]] = SpirvAccessChain{.base = words[3]};
                 }
                 return;
             default:
@@ -2408,14 +2516,62 @@ namespace rachis::vulkan
             resolveArrayLengths(module.types, module.constants.scalars);
         }
 
+        [[nodiscard]] Result<std::optional<ShaderWorkgroupSize>> resolveWorkgroupSizeBuiltIn(const SpirvModule& module)
+        {
+            std::optional<ShaderWorkgroupSize> workgroup;
+            for (const auto id : module.decorations.workgroupSizeConstants)
+            {
+                const auto composite = module.constants.composites.find(id);
+                if (composite == module.constants.composites.end() || composite->second.size() != 3)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "The SPIR-V WorkgroupSize built-in is not a constant three-component vector.",
+                    });
+                }
+                std::array<std::uint32_t, 3> components{};
+                for (std::size_t axis = 0; axis < components.size(); ++axis)
+                {
+                    const auto value = module.constants.scalars.find(composite->second[axis]);
+                    if (value == module.constants.scalars.end())
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::invalidArgument,
+                            0,
+                            "The SPIR-V WorkgroupSize built-in references an unresolved constant.",
+                        });
+                    }
+                    components[axis] = value->second;
+                }
+                workgroup = ShaderWorkgroupSize{components[0], components[1], components[2]};
+            }
+            return workgroup;
+        }
+
         [[nodiscard]] Result<std::optional<ShaderWorkgroupSize>> resolveWorkgroupSize(const SpirvModule& module)
         {
             const auto entryPointId = *module.entryPoint.functionId;
             const auto& constants = module.constants.scalars;
             const auto& constantIdsByEntry = module.localSizes.constantIdsByEntry;
             const auto& literalByEntry = module.localSizes.literalByEntry;
+            auto builtIn = resolveWorkgroupSizeBuiltIn(module);
+            if (!builtIn)
+            {
+                return std::unexpected(std::move(builtIn.error()));
+            }
             std::optional<ShaderWorkgroupSize> workgroup;
-            if (const auto sizeIdsIt = constantIdsByEntry.find(entryPointId); sizeIdsIt != constantIdsByEntry.end())
+            if (module.entryPoint.stage != ShaderStage::compute && module.entryPoint.stage != ShaderStage::task &&
+                module.entryPoint.stage != ShaderStage::mesh)
+            {
+                builtIn->reset();
+            }
+            if (builtIn->has_value())
+            {
+                workgroup = *builtIn;
+            }
+            else if (const auto sizeIdsIt = constantIdsByEntry.find(entryPointId);
+                     sizeIdsIt != constantIdsByEntry.end())
             {
                 const auto& ids = sizeIdsIt->second;
                 const auto xIt = constants.find(ids[0]);
@@ -2518,9 +2674,20 @@ namespace rachis::vulkan
         {
             std::unordered_set<std::uint32_t> usedIds;
             bool writesPointSize = false;
+            bool readsDrawIndex = false;
         };
 
-        [[nodiscard]] bool pointerWritesPointSize(const SpirvModule& module, std::uint32_t pointer)
+        struct BuiltInVariableReference final
+        {
+            const std::unordered_set<std::uint32_t>* variables = nullptr;
+            const std::unordered_map<std::uint32_t, std::uint32_t>* members = nullptr;
+            std::uint32_t storageClass = 0;
+            const std::unordered_set<std::uint32_t>* interfaceIds = nullptr;
+        };
+
+        [[nodiscard]] bool pointerReachesBuiltIn(const SpirvModule& module,
+                                                 std::uint32_t pointer,
+                                                 const BuiltInVariableReference& builtIn)
         {
             std::optional<std::uint32_t> memberIndexId;
             auto root = pointer;
@@ -2539,19 +2706,20 @@ namespace rachis::vulkan
             }
             const auto storage = module.variables.storageClasses.find(root);
             const auto variableType = module.variables.typeIds.find(root);
-            if (storage == module.variables.storageClasses.end() || storage->second != spirvStorageClassOutput ||
-                variableType == module.variables.typeIds.end())
+            if (storage == module.variables.storageClasses.end() || storage->second != builtIn.storageClass ||
+                variableType == module.variables.typeIds.end() ||
+                (builtIn.interfaceIds != nullptr && !builtIn.interfaceIds->contains(root)))
             {
                 return false;
             }
-            if (module.decorations.pointSizeVariables.contains(root))
+            if (builtIn.variables->contains(root))
             {
                 return true;
             }
             const auto pointerType = module.types.find(variableType->second);
             const auto pointeeType = pointerType != module.types.end() ? pointerType->second.pointee : 0U;
-            const auto member = module.decorations.pointSizeMembers.find(pointeeType);
-            if (member == module.decorations.pointSizeMembers.end())
+            const auto member = builtIn.members->find(pointeeType);
+            if (member == builtIn.members->end())
             {
                 return false;
             }
@@ -2563,14 +2731,16 @@ namespace rachis::vulkan
             return index != module.constants.scalars.end() && index->second == member->second;
         }
 
-        [[nodiscard]] bool entryPointWritesPointSize(const SpirvModule& module,
-                                                     const std::unordered_set<std::uint32_t>& reachableFunctions)
+        [[nodiscard]] bool entryPointAccessesBuiltIn(const SpirvModule& module,
+                                                     const std::unordered_set<std::uint32_t>& reachableFunctions,
+                                                     std::vector<std::uint32_t> FunctionReflectionInfo::* pointers,
+                                                     const BuiltInVariableReference& builtIn)
         {
             return std::ranges::any_of(reachableFunctions, [&](std::uint32_t fnId) {
                 const auto fnIt = module.functions.find(fnId);
                 return fnIt != module.functions.end() &&
-                       std::ranges::any_of(fnIt->second.writtenPointers, [&](std::uint32_t pointer) {
-                           return pointerWritesPointSize(module, pointer);
+                       std::ranges::any_of(fnIt->second.*pointers, [&](std::uint32_t pointer) {
+                           return pointerReachesBuiltIn(module, pointer, builtIn);
                        });
             });
         }
@@ -2580,7 +2750,23 @@ namespace rachis::vulkan
             const auto reachableFunctions = collectReachableFunctions(module.functions, *module.entryPoint.functionId);
             return EntryPointUsage{
                 .usedIds = collectUsedIds(module, reachableFunctions),
-                .writesPointSize = entryPointWritesPointSize(module, reachableFunctions),
+                .writesPointSize = entryPointAccessesBuiltIn(module,
+                                                             reachableFunctions,
+                                                             &FunctionReflectionInfo::writtenPointers,
+                                                             BuiltInVariableReference{
+                                                                 .variables = &module.decorations.pointSizeVariables,
+                                                                 .members = &module.decorations.pointSizeMembers,
+                                                                 .storageClass = spirvStorageClassOutput,
+                                                             }),
+                .readsDrawIndex = entryPointAccessesBuiltIn(module,
+                                                            reachableFunctions,
+                                                            &FunctionReflectionInfo::readPointers,
+                                                            BuiltInVariableReference{
+                                                                .variables = &module.decorations.drawIndexVariables,
+                                                                .members = &module.decorations.drawIndexMembers,
+                                                                .storageClass = spirvStorageClassInput,
+                                                                .interfaceIds = &module.entryPoint.interfaceIds,
+                                                            }),
             };
         }
 
@@ -3362,6 +3548,7 @@ namespace rachis::vulkan
                 .specIds = std::move(module->specialization.specIds),
                 .non32BitSpecIds = std::move(module->specialization.non32BitSpecIds),
                 .writesPointSize = usage.writesPointSize,
+                .readsDrawIndex = usage.readsDrawIndex,
             };
             if (auto reflected = reflectVariables(*module, usage.usedIds, stage, reflection); !reflected)
             {
@@ -3388,7 +3575,7 @@ namespace rachis::vulkan
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
-                    "Declared workgroup size does not match the SPIR-V LocalSize execution mode.",
+                    "Declared workgroup size does not match the SPIR-V workgroup size.",
                 });
             }
             if (declared.bindings.size() != reflected.bindings.size())
@@ -3446,6 +3633,17 @@ namespace rachis::vulkan
                     "Declared vertex input locations do not match the reflected SPIR-V locations.",
                 });
             }
+            if (declared.drawIndex != reflected.readsDrawIndex)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    declared.drawIndex ? "The shader interface declares the draw index, but the SPIR-V entry point "
+                                         "reads no DrawIndex builtin."
+                                       : "The SPIR-V entry point reads the DrawIndex builtin, but the shader "
+                                         "interface does not declare the draw index.",
+                });
+            }
             return {};
         }
 
@@ -3465,6 +3663,7 @@ namespace rachis::vulkan
             bool pushConstant16Bit = false;
             bool inputOutput16Bit = false;
             bool subgroups = false;
+            bool int64AtomicsCapability = false;
             bool groupSharedInt64Atomics = false;
             bool typedInt64Atomics = false;
             bool storageInt64Atomics = false;
@@ -3484,6 +3683,11 @@ namespace rachis::vulkan
             bool imageGatherExtended = false;
             bool sampleRateShading = false;
             bool minLod = false;
+            bool runtimeDescriptorArray = false;
+            bool uniformBufferArrayNonUniformIndexing = false;
+            bool sampledImageArrayNonUniformIndexing = false;
+            bool storageBufferArrayNonUniformIndexing = false;
+            bool storageImageArrayNonUniformIndexing = false;
         };
 
         struct SpirvAtomicOperandTypes final
@@ -3521,8 +3725,11 @@ namespace rachis::vulkan
                 requirements.inputOutput16Bit = true;
                 break;
             case spirvCapabilityInt64:
+                requirements.int64 = true;
+                break;
             case spirvCapabilityInt64Atomics:
                 requirements.int64 = true;
+                requirements.int64AtomicsCapability = true;
                 break;
             case spirvCapabilityInt64ImageExt:
                 requirements.int64 = true;
@@ -3531,6 +3738,21 @@ namespace rachis::vulkan
             case spirvCapabilityGroupNonUniform:
             case spirvCapabilityGroupNonUniformArithmetic:
                 requirements.subgroups = true;
+                break;
+            case spirvCapabilityRuntimeDescriptorArray:
+                requirements.runtimeDescriptorArray = true;
+                break;
+            case spirvCapabilityUniformBufferArrayNonUniformIndexing:
+                requirements.uniformBufferArrayNonUniformIndexing = true;
+                break;
+            case spirvCapabilitySampledImageArrayNonUniformIndexing:
+                requirements.sampledImageArrayNonUniformIndexing = true;
+                break;
+            case spirvCapabilityStorageBufferArrayNonUniformIndexing:
+                requirements.storageBufferArrayNonUniformIndexing = true;
+                break;
+            case spirvCapabilityStorageImageArrayNonUniformIndexing:
+                requirements.storageImageArrayNonUniformIndexing = true;
                 break;
             case spirvCapabilityGeometry:
                 requirements.geometry = true;
@@ -3604,7 +3826,8 @@ namespace rachis::vulkan
             const auto pointerType = typeIt != operandTypes.typeByResultId.end() ? typeIt->second : pointerId;
             const auto storageIt = operandTypes.storageClassByPointerType.find(pointerType);
             const auto storage = storageIt != operandTypes.storageClassByPointerType.end() ? storageIt->second : 0;
-            if (pointeeIntegerBitWidth(operandTypes, pointerType) != 64 && !operandTypes.declaresInt64Atomics)
+            const auto bitWidth = pointeeIntegerBitWidth(operandTypes, pointerType);
+            if (bitWidth != 64 && (bitWidth != 0 || !operandTypes.declaresInt64Atomics))
             {
                 return;
             }
@@ -3754,12 +3977,17 @@ namespace rachis::vulkan
                                     "16-bit shader stage inputs and outputs are not available on this device."},
                 FeatureSupportCheck{requirements.subgroups && !capabilities.subgroupOperations,
                                     "Shader subgroup operations are not available on this device."},
+                FeatureSupportCheck{requirements.int64AtomicsCapability && !capabilities.shaderInt64AtomicGroupShared &&
+                                        !capabilities.shaderInt64AtomicTypedResource &&
+                                        !capabilities.shaderInt64AtomicStorageBuffer,
+                                    "The SPIR-V Int64Atomics capability needs a 64-bit integer atomic feature that "
+                                    "this device does not enable."},
                 FeatureSupportCheck{requirements.groupSharedInt64Atomics && !capabilities.shaderInt64AtomicGroupShared,
                                     "Group-shared 64-bit integer atomics are not available on this device."},
                 FeatureSupportCheck{requirements.typedInt64Atomics && !capabilities.shaderInt64AtomicTypedResource,
                                     "Typed-resource 64-bit integer atomics are not available on this device."},
-                FeatureSupportCheck{requirements.storageInt64Atomics,
-                                    "Storage-buffer 64-bit integer atomics are not a portable RHI capability."},
+                FeatureSupportCheck{requirements.storageInt64Atomics && !capabilities.shaderInt64AtomicStorageBuffer,
+                                    "Storage-buffer 64-bit integer atomics are not available on this device."},
                 FeatureSupportCheck{requirements.geometry && !capabilities.geometryShaders &&
                                         !capabilities.fragmentPrimitiveId,
                                     "Geometry-shader or fragment PrimitiveId support is not available on this device."},
@@ -3796,6 +4024,21 @@ namespace rachis::vulkan
                 FeatureSupportCheck{
                     requirements.drawParameters && !features.shaderDrawParameters,
                     "SPIR-V DrawParameters capability requires the Vulkan shaderDrawParameters feature."},
+                FeatureSupportCheck{
+                    requirements.runtimeDescriptorArray && !features.runtimeDescriptorArray,
+                    "SPIR-V RuntimeDescriptorArray capability requires the Vulkan runtimeDescriptorArray feature."},
+                FeatureSupportCheck{requirements.uniformBufferArrayNonUniformIndexing &&
+                                        !features.uniformBufferArrayNonUniformIndexing,
+                                    "Non-uniform indexing of uniform-buffer arrays is not available on this device."},
+                FeatureSupportCheck{requirements.sampledImageArrayNonUniformIndexing &&
+                                        !features.sampledImageArrayNonUniformIndexing,
+                                    "Non-uniform indexing of sampled-texture arrays is not available on this device."},
+                FeatureSupportCheck{requirements.storageBufferArrayNonUniformIndexing &&
+                                        !features.storageBufferArrayNonUniformIndexing,
+                                    "Non-uniform indexing of storage-buffer arrays is not available on this device."},
+                FeatureSupportCheck{requirements.storageImageArrayNonUniformIndexing &&
+                                        !features.storageImageArrayNonUniformIndexing,
+                                    "Non-uniform indexing of storage-texture arrays is not available on this device."},
             };
             for (const auto& check : checks)
             {
@@ -4167,6 +4410,7 @@ namespace rachis::vulkan
         record.shaderInterface.vertexInputLocations = std::move(shaderInterface->vertexInputLocations);
         record.shaderInterface.workgroupSize = shaderInterface->workgroupSize;
         record.shaderInterface.shaderRecordConstants = shaderInterface->shaderRecordConstants;
+        record.shaderInterface.drawIndex = shaderInterface->drawIndex;
         record.specializationConstants = std::move(*specializationConstants);
         record.stageOutputs = std::move(reflected->stageOutputs);
         record.stageInputs = std::move(reflected->stageInputs);
@@ -4216,6 +4460,7 @@ namespace rachis::vulkan
             .vertexInputLocations = found->shaderInterface.vertexInputLocations,
             .workgroupSize = found->shaderInterface.workgroupSize,
             .shaderRecordConstants = found->shaderInterface.shaderRecordConstants,
+            .drawIndex = found->shaderInterface.drawIndex,
         };
     }
 
@@ -4258,6 +4503,7 @@ namespace rachis::vulkan
             .specializationConstants = found->specializationConstants,
             .shaderRecordConstants = found->shaderInterface.shaderRecordConstants,
             .writesPointSize = found->writesPointSize,
+            .drawIndex = found->shaderInterface.drawIndex,
             .stageOutputs = found->stageOutputs,
             .stageInputs = found->stageInputs,
         };

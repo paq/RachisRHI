@@ -22,6 +22,7 @@
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -530,6 +531,479 @@ TEST_CASE("Metal GPU accepts metallib unpacked from ShaderBinaryTool PNMS manife
 #endif
 
 #ifdef RACHIS_SHADER_BINARY_TOOL_PATH
+namespace
+{
+    [[nodiscard]] std::vector<std::byte> wordsAsBytes(const std::vector<std::uint32_t>& words)
+    {
+        std::vector<std::byte> bytes(words.size() * sizeof(std::uint32_t));
+        std::memcpy(bytes.data(), words.data(), bytes.size());
+        return bytes;
+    }
+
+    [[nodiscard]] std::vector<std::byte> dxilWithResources(std::span<const std::array<std::uint32_t, 4>> resources)
+    {
+        std::vector<std::uint32_t> psv{0U, static_cast<std::uint32_t>(resources.size())};
+        if (!resources.empty())
+        {
+            psv.push_back(16U);
+            for (const auto& resource : resources)
+            {
+                psv.insert(psv.end(), resource.begin(), resource.end());
+            }
+        }
+        const auto partSize = static_cast<std::uint32_t>(psv.size() * sizeof(std::uint32_t));
+        constexpr std::uint32_t partOffset = 36;
+        std::vector<std::uint32_t> words{
+            0x43425844U, 0U, 0U, 0U, 0U, 1U, partOffset + 8U + partSize, 1U, partOffset, 0x30565350U, partSize};
+        words.insert(words.end(), psv.begin(), psv.end());
+        return wordsAsBytes(words);
+    }
+
+    [[nodiscard]] std::vector<std::byte> spirvEntryWithBuiltIn(std::uint32_t executionModel, std::uint32_t builtIn)
+    {
+        constexpr std::uint32_t mainName = 0x6E69616DU;
+        return wordsAsBytes({
+            0x07230203U,
+            0x00010600U,
+            0U,
+            9U,
+            0U,
+            (2U << 16U) | 17U,
+            1U,
+            (2U << 16U) | 17U,
+            4427U,
+            (3U << 16U) | 14U,
+            0U,
+            1U,
+            (6U << 16U) | 15U,
+            executionModel,
+            1U,
+            mainName,
+            0U,
+            2U,
+            (6U << 16U) | 16U,
+            1U,
+            17U,
+            32U,
+            1U,
+            1U,
+            (4U << 16U) | 71U,
+            2U,
+            11U,
+            builtIn,
+            (4U << 16U) | 21U,
+            3U,
+            32U,
+            0U,
+            (4U << 16U) | 32U,
+            4U,
+            1U,
+            3U,
+            (4U << 16U) | 59U,
+            4U,
+            2U,
+            1U,
+            (2U << 16U) | 19U,
+            5U,
+            (3U << 16U) | 33U,
+            6U,
+            5U,
+            (5U << 16U) | 54U,
+            5U,
+            1U,
+            0U,
+            6U,
+            (2U << 16U) | 248U,
+            7U,
+            (4U << 16U) | 61U,
+            3U,
+            8U,
+            2U,
+            (1U << 16U) | 253U,
+            (1U << 16U) | 56U,
+        });
+    }
+
+    [[nodiscard]] std::vector<std::byte> vertexWithGroupedLocation()
+    {
+        constexpr std::uint32_t mainName = 0x6E69616DU;
+        return wordsAsBytes({
+            0x07230203U,
+            0x00010600U,
+            0U,
+            11U,
+            0U,
+            (2U << 16U) | 17U,
+            1U,
+            (3U << 16U) | 14U,
+            0U,
+            1U,
+            (6U << 16U) | 15U,
+            0U,
+            1U,
+            mainName,
+            0U,
+            2U,
+            (4U << 16U) | 71U,
+            3U,
+            30U,
+            0U,
+            (2U << 16U) | 73U,
+            3U,
+            (3U << 16U) | 74U,
+            3U,
+            2U,
+            (3U << 16U) | 22U,
+            4U,
+            32U,
+            (4U << 16U) | 23U,
+            5U,
+            4U,
+            4U,
+            (4U << 16U) | 32U,
+            6U,
+            1U,
+            5U,
+            (4U << 16U) | 59U,
+            6U,
+            2U,
+            1U,
+            (2U << 16U) | 19U,
+            7U,
+            (3U << 16U) | 33U,
+            8U,
+            7U,
+            (5U << 16U) | 54U,
+            7U,
+            1U,
+            0U,
+            8U,
+            (2U << 16U) | 248U,
+            9U,
+            (4U << 16U) | 61U,
+            5U,
+            10U,
+            2U,
+            (1U << 16U) | 253U,
+            (1U << 16U) | 56U,
+        });
+    }
+} // namespace
+
+TEST_CASE("RachisShaderBinaryTool reflect-interface reads a vertex location from a decoration group",
+          "[size:small][rhi][shader][tooling][draw-index]")
+{
+    ScopedTempDirectory const temp;
+    constexpr std::string_view json = R"({"parameters": [], "entryPoints": [{"name": "main", "stage": "vertex",
+        "parameters": [{"name": "position", "binding": {"kind": "varyingInput", "index": 0},
+                        "semanticName": "TEXCOORD", "type": {"kind": "vector"}}]}]})";
+    const auto reflection = temp.path / "vulkan.json";
+    const auto spirv = temp.path / "grouped.spv";
+    writeBinaryFile(reflection, asBytes(json));
+    writeBinaryFile(spirv, vertexWithGroupedLocation());
+    const auto header = temp.path / "GroupedProbe.interface.h";
+    const auto layout = runShaderBinaryTool(temp.path,
+                                            {"reflect-interface",
+                                             "--name",
+                                             "GroupedProbe",
+                                             "--stage",
+                                             "vertex",
+                                             "--entry",
+                                             "main",
+                                             "--output",
+                                             header.string(),
+                                             "--reflection",
+                                             "vulkan=" + reflection.string(),
+                                             "--layout",
+                                             "vulkan=" + spirv.string()});
+    INFO("stderr=" << layout.stderrText);
+    REQUIRE(layout.status == 0);
+    CHECK(readTextFile(header).contains("inline constexpr bool drawIndex = false;"));
+
+    const auto reflected = runShaderBinaryTool(temp.path,
+                                               {"reflect-interface",
+                                                "--name",
+                                                "GroupedProbe",
+                                                "--stage",
+                                                "vertex",
+                                                "--entry",
+                                                "main",
+                                                "--output",
+                                                header.string(),
+                                                "--spirv-reflection",
+                                                "vulkan=" + spirv.string()});
+    INFO("stderr=" << reflected.stderrText);
+    REQUIRE(reflected.status == 0);
+    CHECK(readTextFile(header).contains("std::array<std::uint32_t, 1> vertexInputLocations{0};"));
+}
+
+TEST_CASE("RachisShaderBinaryTool reflect-interface rejects a draw-index read SPIR-V proves in a pixel shader",
+          "[size:small][rhi][shader][tooling][draw-index]")
+{
+    ScopedTempDirectory const temp;
+    constexpr std::uint32_t fragment = 4;
+    constexpr std::string_view json = R"({"parameters": [], "entryPoints": [{"name": "main", "stage": "fragment"}]})";
+    const auto reflection = temp.path / "vulkan.json";
+    writeBinaryFile(reflection, asBytes(json));
+    const auto header = temp.path / "PixelProbe.interface.h";
+    const auto run = [&](std::uint32_t builtIn, bool layout) {
+        const auto spirv = temp.path / "pixel.spv";
+        writeBinaryFile(spirv, spirvEntryWithBuiltIn(fragment, builtIn));
+        if (layout)
+        {
+            return runShaderBinaryTool(temp.path,
+                                       {"reflect-interface",
+                                        "--name",
+                                        "PixelProbe",
+                                        "--stage",
+                                        "pixel",
+                                        "--entry",
+                                        "main",
+                                        "--output",
+                                        header.string(),
+                                        "--reflection",
+                                        "vulkan=" + reflection.string(),
+                                        "--layout",
+                                        "vulkan=" + spirv.string()});
+        }
+        return runShaderBinaryTool(temp.path,
+                                   {"reflect-interface",
+                                    "--name",
+                                    "PixelProbe",
+                                    "--stage",
+                                    "pixel",
+                                    "--entry",
+                                    "main",
+                                    "--output",
+                                    header.string(),
+                                    "--spirv-reflection",
+                                    "vulkan=" + spirv.string()});
+    };
+    for (const bool layout : {false, true})
+    {
+        INFO((layout ? "--layout" : "--spirv-reflection"));
+        const auto reads = run(4426U, layout);
+        CHECK(reads.status != 0);
+        CHECK(reads.stderrText.contains("pixel entry point 'main' reads the draw index"));
+
+        const auto plain = run(4425U, layout);
+        INFO("stderr=" << plain.stderrText);
+        REQUIRE(plain.status == 0);
+        CHECK(readTextFile(header).contains("inline constexpr bool drawIndex = false;"));
+    }
+}
+
+TEST_CASE("RachisShaderBinaryTool reflect-interface reports the draw index of task and mesh shaders",
+          "[size:small][rhi][shader][tooling][draw-index]")
+{
+    ScopedTempDirectory const temp;
+    struct StageCase final
+    {
+        std::string_view stage;
+        std::string_view reflectedStage;
+        std::uint32_t executionModel = 0;
+    };
+    for (const auto& item : {StageCase{"task", "amplification", 5364U}, StageCase{"mesh", "mesh", 5365U}})
+    {
+        INFO("stage " << item.stage);
+        const std::string drawIndexParameter = R"(
+            {"name": "RachisDrawIndex", "binding": {"kind": "constantBuffer", "space": 5, "index": 0},
+             "type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "fields": [
+                 {"name": "rachisDrawIndexValue", "type": {"kind": "scalar", "scalarType": "uint32"},
+              "binding": {"kind": "uniform", "offset": 0, "size": 4}}]}}})";
+        const auto entry = std::string(R"({"name": "main", "stage": ")") + std::string(item.reflectedStage) +
+                           R"(", "threadGroupSize": [32, 1, 1]})";
+        const auto hlslJson = R"({"parameters": [)" + drawIndexParameter + R"(], "entryPoints": [)" + entry + "]}";
+        const auto spirvJson = R"({"parameters": [], "entryPoints": [)" + entry + "]}";
+        const auto pnmsJson = std::string(R"({"parameters": [)") + drawIndexParameter +
+                              R"(], "entryPoints": [{"name": "main", "stage": ")" + std::string(item.reflectedStage) +
+                              R"(", "threadGroupSize": [32, 1, 1], "bindings": [
+                {"name": "RachisDrawIndex", "binding": {"kind": "constantBuffer", "space": 5, "index": 0, "used": 1}}]}],
+                "rachisBindings": [{"name": "RachisDrawIndex", "drawIndex": true}]})";
+        const auto d3d12Json = temp.path / "d3d12.json";
+        const auto vulkanJson = temp.path / "vulkan.json";
+        const auto metalJson = temp.path / "metal.json";
+        writeBinaryFile(d3d12Json, asBytes(hlslJson));
+        writeBinaryFile(vulkanJson, asBytes(spirvJson));
+        writeBinaryFile(metalJson, asBytes(hlslJson));
+
+        const std::array<std::array<std::uint32_t, 4>, 1> drawIndexResource{{{2U, 5U, 0U, 0U}}};
+        const auto dxil = temp.path / "shader.dxil";
+        const auto spirv = temp.path / "shader.spv";
+        const auto pnms = temp.path / "shader.pnms";
+        writeBinaryFile(dxil, dxilWithResources(drawIndexResource));
+        writeBinaryFile(spirv, spirvEntryWithBuiltIn(item.executionModel, 4426U));
+        constexpr std::array metallib{std::byte{'M'}, std::byte{'T'}, std::byte{'L'}, std::byte{'B'}};
+        const auto packed = rachis::shader_tool::packMetalShaderManifest(asBytes(pnmsJson), metallib);
+        REQUIRE(packed.has_value());
+        writeBinaryFile(pnms, *packed);
+
+        const auto header = temp.path / "StageProbe.interface.h";
+        const auto run = [&](const std::filesystem::path& spirvBytecode) {
+            return runShaderBinaryTool(temp.path,
+                                       {"reflect-interface",
+                                        "--name",
+                                        "StageProbe",
+                                        "--stage",
+                                        std::string(item.stage),
+                                        "--entry",
+                                        "main",
+                                        "--output",
+                                        header.string(),
+                                        "--reflection",
+                                        "d3d12=" + d3d12Json.string(),
+                                        "--reflection",
+                                        "vulkan=" + vulkanJson.string(),
+                                        "--reflection",
+                                        "metal=" + metalJson.string(),
+                                        "--bytecode",
+                                        "d3d12=" + dxil.string(),
+                                        "--bytecode",
+                                        "vulkan=" + spirvBytecode.string(),
+                                        "--bytecode",
+                                        "metal=" + pnms.string()});
+        };
+        const auto reflected = run(spirv);
+        INFO("stderr=" << reflected.stderrText);
+        REQUIRE(reflected.status == 0);
+        const auto text = readTextFile(header);
+        CHECK(text.contains(
+            "inline constexpr rachis::ShaderStage stage = rachis::ShaderStage::" + std::string(item.stage) + ";"));
+        std::size_t drawIndexBackends = 0;
+        for (auto found = text.find("inline constexpr bool drawIndex = true;"); found != std::string::npos;
+             found = text.find("inline constexpr bool drawIndex = true;", found + 1))
+        {
+            ++drawIndexBackends;
+        }
+        CHECK(drawIndexBackends == 3);
+        CHECK(text.contains("rachis::ShaderWorkgroupSize{32, 1, 1}"));
+
+        const auto baseInstance = temp.path / "base-instance.spv";
+        writeBinaryFile(baseInstance, spirvEntryWithBuiltIn(item.executionModel, 4425U));
+        const auto withoutVulkanDrawIndex = run(baseInstance);
+        INFO("stderr=" << withoutVulkanDrawIndex.stderrText);
+        REQUIRE(withoutVulkanDrawIndex.status == 0);
+        const auto vulkanText = readTextFile(header);
+        const auto vulkanNamespace = vulkanText.find("namespace vulkan");
+        REQUIRE(vulkanNamespace != std::string::npos);
+        CHECK(vulkanText.find("inline constexpr bool drawIndex = false;", vulkanNamespace) <
+              vulkanText.find("namespace metal", vulkanNamespace));
+
+        const auto wrongStage = runShaderBinaryTool(temp.path,
+                                                    {"reflect-interface",
+                                                     "--name",
+                                                     "StageProbe",
+                                                     "--stage",
+                                                     "amplification",
+                                                     "--entry",
+                                                     "main",
+                                                     "--output",
+                                                     header.string(),
+                                                     "--reflection",
+                                                     "d3d12=" + d3d12Json.string()});
+        CHECK(wrongStage.status != 0);
+        CHECK(wrongStage.stderrText.contains("task, or mesh"));
+    }
+}
+
+TEST_CASE("RachisShaderBinaryTool reflect-interface rejects a draw-index read the bytecode proves in a pixel shader",
+          "[size:small][rhi][shader][tooling][draw-index]")
+{
+    ScopedTempDirectory const temp;
+    constexpr std::string_view json = R"({"parameters": [], "entryPoints": [{"name": "main", "stage": "pixel"}]})";
+    const auto reflection = temp.path / "d3d12.json";
+    writeBinaryFile(reflection, asBytes(json));
+    const auto header = temp.path / "PixelProbe.interface.h";
+    const auto run = [&](std::span<const std::array<std::uint32_t, 4>> resources) {
+        const auto dxil = temp.path / "pixel.dxil";
+        writeBinaryFile(dxil, dxilWithResources(resources));
+        return runShaderBinaryTool(temp.path,
+                                   {"reflect-interface",
+                                    "--name",
+                                    "PixelProbe",
+                                    "--stage",
+                                    "pixel",
+                                    "--entry",
+                                    "main",
+                                    "--output",
+                                    header.string(),
+                                    "--reflection",
+                                    "d3d12=" + reflection.string(),
+                                    "--bytecode",
+                                    "d3d12=" + dxil.string()});
+    };
+    const std::array<std::array<std::uint32_t, 4>, 1> drawIndexResource{{{2U, 5U, 0U, 0U}}};
+    const auto reads = run(drawIndexResource);
+    CHECK(reads.status != 0);
+    CHECK(reads.stderrText.contains("pixel entry point 'main' reads the draw index"));
+
+    const std::array<std::array<std::uint32_t, 4>, 1> otherResource{{{2U, 0U, 0U, 0U}}};
+    const auto plain = run(otherResource);
+    INFO("stderr=" << plain.stderrText);
+    REQUIRE(plain.status == 0);
+    CHECK(readTextFile(header).contains("inline constexpr bool drawIndex = false;"));
+}
+
+TEST_CASE("RachisShaderBinaryTool reflect-interface rejects a draw-index read a Metal shader proves in a pixel shader",
+          "[size:small][rhi][shader][tooling][draw-index]")
+{
+    ScopedTempDirectory const temp;
+    const auto metalJson = [](std::string_view used) {
+        return R"({"parameters": [{"name": "RachisDrawIndex", "binding": {"kind": "constantBuffer", "space": 5, "index": 0},
+                   "type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "fields": [
+                       {"name": "value", "type": {"kind": "scalar", "scalarType": "uint32"},
+                        "binding": {"kind": "uniform", "offset": 0, "size": 4}}]}}}],
+                   "entryPoints": [{"name": "main", "stage": "fragment", "bindings": [
+                       {"name": "RachisDrawIndex", "binding": {"kind": "constantBuffer", "space": 5, "index": 0, "used": )" +
+               std::string(used) + R"(}}]}],
+                   "rachisBindings": [{"name": "RachisDrawIndex", "drawIndex": true}]})";
+    };
+    const auto header = temp.path / "MetalPixelProbe.interface.h";
+    const auto run = [&](std::string_view used) {
+        const auto json = metalJson(used);
+        const auto reflection = temp.path / "metal.json";
+        writeBinaryFile(reflection, asBytes(json));
+        constexpr std::array<std::byte, 4> metallib{std::byte{'M'}, std::byte{'T'}, std::byte{'L'}, std::byte{'B'}};
+        std::vector<std::byte> pnms{std::byte{'P'}, std::byte{'N'}, std::byte{'M'}, std::byte{'S'}};
+        const auto appendU32 = [&](std::uint32_t value) {
+            for (std::uint32_t shift = 0; shift < 32; shift += 8)
+            {
+                pnms.push_back(static_cast<std::byte>((value >> shift) & 0xFFU));
+            }
+        };
+        appendU32(1);
+        appendU32(static_cast<std::uint32_t>(json.size()));
+        appendU32(static_cast<std::uint32_t>(metallib.size()));
+        const auto jsonBytes = asBytes(json);
+        pnms.insert(pnms.end(), jsonBytes.begin(), jsonBytes.end());
+        pnms.insert(pnms.end(), metallib.begin(), metallib.end());
+        const auto bytecode = temp.path / "pixel.pnms";
+        writeBinaryFile(bytecode, pnms);
+        return runShaderBinaryTool(temp.path,
+                                   {"reflect-interface",
+                                    "--name",
+                                    "MetalPixelProbe",
+                                    "--stage",
+                                    "pixel",
+                                    "--entry",
+                                    "main",
+                                    "--output",
+                                    header.string(),
+                                    "--reflection",
+                                    "metal=" + reflection.string(),
+                                    "--bytecode",
+                                    "metal=" + bytecode.string()});
+    };
+    const auto reads = run("1");
+    CHECK(reads.status != 0);
+    CHECK(reads.stderrText.contains("pixel entry point 'main' reads the draw index"));
+
+    const auto plain = run("0");
+    INFO("stderr=" << plain.stderrText);
+    REQUIRE(plain.status == 0);
+    CHECK(readTextFile(header).contains("inline constexpr bool drawIndex = false;"));
+}
+
 TEST_CASE("RachisShaderBinaryTool CLI validates flags and writes binary artifacts",
           "[size:small][rhi][shader][tooling]")
 {
@@ -719,6 +1193,131 @@ TEST_CASE("RachisShaderBinaryTool cook-metallib stops when a slangc reflection p
         CHECK_FALSE(result.stderrText.contains("fake slangc: metallib ran"));
         CHECK_FALSE(anyCookOutputExists(outputs));
     }
+}
+
+TEST_CASE("RachisShaderBinaryTool cook-metallib passes every include directory to each slangc run",
+          "[size:small][rhi][shader][tooling]")
+{
+    ScopedTempDirectory const temp;
+    const auto slangc = std::filesystem::path(RACHIS_FAKE_SLANGC_PATH).lexically_normal();
+    REQUIRE(std::filesystem::is_regular_file(slangc));
+    const auto source = temp.path / "shader.slang";
+    writeBinaryFile(source, asBytes(fakeCookSource));
+    const auto first = temp.path / "first include";
+    const auto second = temp.path / "second";
+    const auto cook = [&](std::string_view expectedIncludes, const CookOutputs& outputs) {
+        return runShaderBinaryTool(temp.path,
+                                   {"cook-metallib",
+                                    "--slangc",
+                                    slangc,
+                                    "--source",
+                                    source,
+                                    "--entry",
+                                    "computeMain",
+                                    "--output",
+                                    outputs.metallib,
+                                    "--json",
+                                    outputs.json,
+                                    "--pnms",
+                                    outputs.pnms,
+                                    "--include-dir",
+                                    first,
+                                    "--define",
+                                    "FAKE_SLANGC_INCLUDES=" + std::string(expectedIncludes),
+                                    "--include-dir",
+                                    second});
+    };
+
+    const auto cooked = cookOutputsIn(temp.path / "cooked");
+    const auto result = cook("2", cooked);
+    INFO("stderr=" << result.stderrText);
+    REQUIRE(result.status == 0);
+    CHECK(result.stderrText.contains("fake slangc: metallib includes " + first.string()));
+    CHECK(result.stderrText.contains("fake slangc: metallib includes " + second.string()));
+    CHECK(std::filesystem::is_regular_file(cooked.pnms));
+
+    const auto mismatched = cookOutputsIn(temp.path / "mismatched");
+    const auto rejected = cook("3", mismatched);
+    INFO("stderr=" << rejected.stderrText);
+    CHECK(rejected.status != 0);
+    CHECK(rejected.stderrText.contains("fake slangc: spirv-probe got 2 include directories"));
+    CHECK_FALSE(anyCookOutputExists(mismatched));
+
+    const auto missing = runShaderBinaryTool(temp.path,
+                                             {"cook-metallib",
+                                              "--slangc",
+                                              slangc,
+                                              "--source",
+                                              source,
+                                              "--entry",
+                                              "computeMain",
+                                              "--output",
+                                              cooked.metallib,
+                                              "--json",
+                                              cooked.json,
+                                              "--pnms",
+                                              cooked.pnms,
+                                              "--include-dir"});
+    CHECK(missing.status != 0);
+    CHECK(missing.stderrText.contains("Missing value for argument: --include-dir"));
+}
+
+TEST_CASE("RachisShaderBinaryTool cook-metallib compiles every slangc step with the requested shader profile",
+          "[size:small][rhi][shader][tooling]")
+{
+    ScopedTempDirectory const temp;
+    const auto slangc = std::filesystem::path(RACHIS_FAKE_SLANGC_PATH).lexically_normal();
+    REQUIRE(std::filesystem::is_regular_file(slangc));
+    const auto source = temp.path / "shader.slang";
+    writeBinaryFile(source, asBytes(fakeCookSource));
+    const auto cookWithProfile = [&](std::string_view directory, std::string_view profile, std::string_view define) {
+        const auto outputs = cookOutputsIn(temp.path / directory);
+        auto result = runShaderBinaryTool(temp.path,
+                                          {"cook-metallib",
+                                           "--slangc",
+                                           slangc,
+                                           "--source",
+                                           source,
+                                           "--entry",
+                                           "computeMain",
+                                           "--output",
+                                           outputs.metallib,
+                                           "--json",
+                                           outputs.json,
+                                           "--pnms",
+                                           outputs.pnms,
+                                           "--profile",
+                                           profile,
+                                           "--define",
+                                           define});
+        return std::pair{std::move(result), anyCookOutputExists(outputs)};
+    };
+
+    const auto defaultProfile =
+        runCookMetallib(temp.path, slangc, source, cookOutputsIn(temp.path / "default"), "RACHIS_METAL=1");
+    INFO("stderr=" << defaultProfile.stderrText);
+    REQUIRE(defaultProfile.status == 0);
+    CHECK(defaultProfile.stderrText.contains("fake slangc: metallib profile sm_6_0"));
+
+    const auto [raised, raisedOutputs] = cookWithProfile("raised", "sm_6_6", "RACHIS_METAL=1");
+    INFO("stderr=" << raised.stderrText);
+    REQUIRE(raised.status == 0);
+    CHECK(raisedOutputs);
+    CHECK(raised.stderrText.contains("fake slangc: metallib profile sm_6_6"));
+
+    const auto [spirvProbe, spirvProbeOutputs] = cookWithProfile("spirv", "sm_6_6", "FAKE_SLANGC_SPIRV_PROBE=fail");
+    CHECK(spirvProbe.status != 0);
+    CHECK(spirvProbe.stderrText.contains("fake slangc: spirv-probe profile sm_6_6"));
+    const auto [metalProbe, metalProbeOutputs] = cookWithProfile("metal", "sm_6_6", "FAKE_SLANGC_METAL_PROBE=fail");
+    CHECK(metalProbe.status != 0);
+    CHECK(metalProbe.stderrText.contains("fake slangc: metal-probe profile sm_6_6"));
+
+    const auto [unsupported, unsupportedOutputs] = cookWithProfile("unsupported", "sm_6_7", "RACHIS_METAL=1");
+    CHECK(unsupported.status != 0);
+    CHECK(unsupported.stderrText.contains(
+        "--profile must be sm_6_0, sm_6_1, sm_6_2, sm_6_3, sm_6_4, sm_6_5, or sm_6_6."));
+    CHECK_FALSE(unsupported.stderrText.contains("fake slangc"));
+    CHECK_FALSE(unsupportedOutputs);
 }
 
 TEST_CASE("RachisShaderBinaryTool cook-metallib reports the command when slangc cannot start",
@@ -1310,4 +1909,637 @@ TEST_CASE("ShaderBinaryTool leaves Metal sources without a vertex_id parameter u
         CAPTURE(source);
         CHECK_FALSE(rachis::shader_tool::rebaseMetalVertexIds(source).has_value());
     }
+}
+
+TEST_CASE("ShaderBinaryTool leaves the stage interface of Metal task and mesh entries to the Metal compiler",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view meshJson = R"({
+        "parameters": [],
+        "entryPoints": [{
+            "name": "meshMain",
+            "stage": "mesh",
+            "parameters": [
+                {"name": "payload", "stage": "mesh", "binding": {"kind": "varyingInput", "index": 0},
+                 "type": {"kind": "struct", "name": "Payload", "fields": [
+                     {"name": "color", "binding": {"kind": "varyingInput", "index": 0},
+                      "type": {"kind": "vector", "elementCount": 4, "elementType": {"kind": "scalar", "scalarType": "float32"}}}]}},
+                {"name": "vertices", "stage": "mesh", "binding": {"kind": "varyingOutput", "index": 0},
+                 "type": {"kind": "MeshOutput"}}
+            ],
+            "threadGroupSize": [1, 1, 1]
+        }]
+    })";
+    const auto mesh = rachis::shader_tool::collectMetalStageInterface(meshJson, "meshMain");
+    REQUIRE(mesh.has_value());
+    CHECK_FALSE(mesh->reflected);
+    CHECK(mesh->inputs.empty());
+    CHECK(mesh->outputs.empty());
+    const auto enriched = rachis::shader_tool::enrichMetalReflectionJson(meshJson, {}, "meshMain");
+    REQUIRE(enriched.has_value());
+    CHECK(enriched->contains(R"("rachisBindings": [])"));
+    CHECK_FALSE(enriched->contains("rachisStageInterface"));
+
+#if RACHIS_ENABLE_METAL
+    const auto reflected = rachis::metal::parseSlangReflectionJson(*enriched, "meshMain", rachis::ShaderStage::mesh);
+    REQUIRE(reflected.has_value());
+    CHECK_FALSE(reflected->stageInterface.has_value());
+    REQUIRE(reflected->workgroupSize.has_value());
+    CHECK(reflected->workgroupSize->x == 1);
+#endif
+}
+
+namespace
+{
+#ifdef __APPLE__
+    void checkMetalSourceCompiles(std::string_view source)
+    {
+        if (std::system("xcrun -sdk macosx --find metal > /dev/null 2>&1") != 0)
+        {
+            WARN("xcrun cannot find the Metal compiler, so the rewritten Metal source is not compiled.");
+            return;
+        }
+        ScopedTempDirectory const temp;
+        const auto sourcePath = temp.path / "rewritten.metal";
+        writeBinaryFile(sourcePath, asBytes(source));
+        const auto command = "xcrun -sdk macosx metal -std=metal3.1 -c \"" + sourcePath.string() + "\" -o \"" +
+                             (temp.path / "rewritten.air").string() + "\"";
+        INFO(source);
+        CHECK(std::system(command.c_str()) == 0);
+    }
+#else
+    void checkMetalSourceCompiles(std::string_view)
+    {
+    }
+#endif
+} // namespace
+
+TEST_CASE("ShaderBinaryTool moves unbounded Metal resource arrays into argument buffers",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+struct KernelContext_0
+{
+    texture2d<float, access::sample>  textures_0[];
+    uint device*  buffers_0[];
+};
+float4 fetch_0(uint index_0, KernelContext_0 thread* kernelContext_0)
+{
+    texture2d<float, access::sample>  _S1[] = kernelContext_0->textures_0;
+    return _S1[index_0].read(uint2(0U, 0U)) + float4(float(kernelContext_0->buffers_0[index_0][int(0)]));
+}
+[[kernel]] void arraysMain(uint3 id_0 [[thread_position_in_grid]], float4 device* output_1 [[buffer(2)]], texture2d<float, access::sample>  textures_1[], uint device*  buffers_1[])
+{
+    thread KernelContext_0 kernelContext_1;
+    (&kernelContext_1)->textures_0 = textures_1;
+    (&kernelContext_1)->buffers_0 = buffers_1;
+    output_1[id_0.x] = fetch_0(id_0.x, &kernelContext_1);
+}
+)msl";
+    const auto parameters = rachis::shader_tool::collectMetalUnboundedArrayParameters(source);
+    REQUIRE(parameters.size() == 2);
+    CHECK(parameters[0].parameterName == "textures_1");
+    CHECK(parameters[0].baseName == "textures");
+    CHECK(parameters[0].elementType == "texture2d<float, access::sample>");
+    CHECK(parameters[1].parameterName == "buffers_1");
+    CHECK(parameters[1].elementType == "uint device*");
+
+    constexpr std::string_view spirvJson = R"({"parameters": [
+        {"name": "textures", "binding": {"kind": "descriptorTableSlot", "space": 1, "index": 0}},
+        {"name": "buffers", "binding": {"kind": "descriptorTableSlot", "space": 2, "index": 3}}
+    ]})";
+    constexpr std::string_view metalJson = R"({"parameters": [
+        {"name": "textures", "type": {"kind": "array", "elementCount": 0,
+            "elementType": {"kind": "resource", "baseShape": "texture2D"}}},
+        {"name": "buffers", "type": {"kind": "array", "elementCount": 0,
+            "elementType": {"kind": "resource", "baseShape": "structuredBuffer"}}}
+    ]})";
+    const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson);
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 2);
+    CHECK((*planned)[0].resourceType == "sampledTexture");
+    CHECK((*planned)[0].set == 1);
+    CHECK((*planned)[0].binding == 0);
+    CHECK((*planned)[0].metalIndex == 0);
+    CHECK((*planned)[1].resourceType == "readOnlyStorageBuffer");
+    CHECK((*planned)[1].set == 2);
+    CHECK((*planned)[1].binding == 3);
+    CHECK((*planned)[1].metalIndex == 1);
+
+    const auto rewritten = rachis::shader_tool::rewriteMetalArgumentBufferArrays(source, *planned);
+    REQUIRE(rewritten.has_value());
+    CHECK(rewritten->contains("struct RachisArgumentStorage"));
+    CHECK(rewritten->contains("constant RachisArgumentStorage<texture2d<float, access::sample>, 500000>& "
+                              "textures_1_storage [[buffer(0)]]"));
+    CHECK(rewritten->contains("constant RachisArgumentStorage<uint device*, 500000>& buffers_1_storage [[buffer(1)]]"));
+    CHECK(rewritten->contains("{\n    RachisArgumentArray<texture2d<float, access::sample>, 500000> textures_1 = "
+                              "{&textures_1_storage};\n    RachisArgumentArray<uint device*, 500000> buffers_1 = "
+                              "{&buffers_1_storage};\n    thread KernelContext_0 kernelContext_1;"));
+    CHECK(rewritten->contains("    RachisArgumentArray<texture2d<float, access::sample>, 500000> textures_0;"));
+    CHECK(rewritten->contains(
+        "    RachisArgumentArray<texture2d<float, access::sample>, 500000> _S1 = kernelContext_0->textures_0;"));
+    CHECK(rewritten->contains("    (&kernelContext_1)->textures_0 = textures_1;"));
+    CHECK(rewritten->contains("    (&kernelContext_1)->buffers_0 = buffers_1;"));
+    for (const auto* unbounded : {"textures_0[]", "buffers_0[]", "_S1[]", "textures_1[]", "buffers_1[]"})
+    {
+        CHECK_FALSE(rewritten->contains(unbounded));
+    }
+    CHECK(rewritten->contains("    T operator[](uint index) const constant\n"));
+    checkMetalSourceCompiles(*rewritten);
+
+    constexpr std::string_view direct = R"msl(#include <metal_stdlib>
+using namespace metal;
+[[fragment]] float4 arrayPixel(uint device*  colors_0[])
+{
+    return float4(float(colors_0[1U][int(0)]));
+}
+)msl";
+    constexpr std::string_view directSpirvJson = R"({"parameters": [
+        {"name": "colors", "binding": {"kind": "descriptorTableSlot", "space": 0, "index": 0}}
+    ]})";
+    constexpr std::string_view directMetalJson = R"({"parameters": [
+        {"name": "colors", "type": {"kind": "array", "elementCount": 0,
+            "elementType": {"kind": "resource", "baseShape": "structuredBuffer"}}}
+    ]})";
+    const auto directPlan =
+        rachis::shader_tool::planMetalArgumentBufferArrays(direct, directSpirvJson, directMetalJson);
+    REQUIRE(directPlan.has_value());
+    REQUIRE(directPlan->size() == 1);
+    const auto directRewritten = rachis::shader_tool::rewriteMetalArgumentBufferArrays(direct, *directPlan);
+    REQUIRE(directRewritten.has_value());
+    CHECK(directRewritten->contains(
+        "constant RachisArgumentStorage<uint device*, 500000>& colors_0_storage [[buffer(0)]])\n{\n"
+        "    RachisArgumentArray<uint device*, 500000> colors_0 = {&colors_0_storage};\n"));
+    CHECK(directRewritten->contains("    return float4(float(colors_0[1U][int(0)]));"));
+    checkMetalSourceCompiles(*directRewritten);
+
+    const auto enriched = rachis::shader_tool::enrichMetalReflectionJson(
+        R"({"parameters": [], "entryPoints": [{"name": "arraysMain", "stage": "compute", "parameters": []}]})",
+        {},
+        "arraysMain",
+        *planned);
+    REQUIRE(enriched.has_value());
+    CHECK(enriched->contains(R"("rachisArgumentBuffers": [{"name": "textures", "type": "sampledTexture", "set": 1, )"
+                             R"("binding": 0, "index": 0, "capacity": 500000}, )"));
+
+    CHECK(rachis::shader_tool::collectMetalUnboundedArrayParameters("using namespace metal;\n").empty());
+    const auto unplanned = rachis::shader_tool::rewriteMetalArgumentBufferArrays(source, std::span(*planned).first(1));
+    CHECK_FALSE(unplanned.has_value());
+    constexpr std::string_view missingJson = R"({"parameters": []})";
+    CHECK_FALSE(rachis::shader_tool::planMetalArgumentBufferArrays(source, missingJson, metalJson).has_value());
+}
+
+TEST_CASE("ShaderBinaryTool marks only a one-uint constant buffer at b0, space5 as the Metal draw index",
+          "[size:small][rhi][shader][tooling][draw-index]")
+{
+    const auto metalJson = [](std::string_view parameter) {
+        return std::string(R"({"parameters": [)") + std::string(parameter) +
+               R"(], "entryPoints": [{"name": "vertexMain", "stage": "vertex"}]})";
+    };
+    constexpr std::string_view drawIndex = R"(
+        {"name": "RachisDrawIndex", "binding": {"kind": "constantBuffer", "space": 5, "index": 0},
+         "type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "fields": [
+             {"name": "rachisDrawIndexValue", "type": {"kind": "scalar", "scalarType": "uint32"},
+              "binding": {"kind": "uniform", "offset": 0, "size": 4}}]}}})";
+    const auto planned = rachis::shader_tool::planMetalShaderBindings("{}", metalJson(drawIndex), "vertexMain");
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->bindings.size() == 1);
+    CHECK(planned->bindings[0].drawIndex);
+
+    const std::array rejected{
+        std::string(R"(
+        {"name": "Offset", "binding": {"kind": "constantBuffer", "space": 5, "index": 0},
+         "type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "fields": [
+             {"name": "index", "type": {"kind": "scalar", "scalarType": "uint32"},
+              "binding": {"kind": "uniform", "offset": 16, "size": 4}}]}}})"),
+        std::string(R"(
+        {"name": "Other", "binding": {"kind": "constantBuffer", "space": 5, "index": 1},
+         "type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "fields": [
+             {"name": "value", "type": {"kind": "scalar", "scalarType": "uint32"}}]}}})"),
+        std::string(R"(
+        {"name": "Wide", "binding": {"kind": "constantBuffer", "space": 5, "index": 0},
+         "type": {"kind": "constantBuffer", "elementType": {"kind": "struct", "fields": [
+             {"name": "data", "type": {"kind": "vector", "elementCount": 4,
+                                       "elementType": {"kind": "scalar", "scalarType": "uint32"}}}]}}})"),
+        std::string(R"(
+        {"name": "Records", "binding": {"kind": "constantBuffer", "space": 5, "index": 0},
+         "type": {"kind": "resource", "baseShape": "structuredBuffer"}})"),
+        std::string(R"(
+        {"name": "Table", "binding": {"kind": "shaderResource", "space": 5, "index": 0},
+         "type": {"kind": "resource", "baseShape": "texture2D"}})"),
+    };
+    for (const auto& parameter : rejected)
+    {
+        INFO(parameter);
+        const auto result = rachis::shader_tool::planMetalShaderBindings("{}", metalJson(parameter), "vertexMain");
+        REQUIRE_FALSE(result.has_value());
+        CHECK(result.error().find("register space 5") != std::string::npos);
+    }
+}
+
+TEST_CASE("ShaderBinaryTool rewrites copies of an argument-buffer array and arrays passed to helpers",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+float4 sample_0(texture2d<float, access::sample>  values_0[], uint index_0)
+{
+    return values_0[index_0].read(uint2(0U, 0U));
+}
+[[kernel]] void forwardMain(uint3 id_0 [[thread_position_in_grid]], float4 device* output_0 [[buffer(0)]], texture2d<float, access::sample>  textures_1[])
+{
+    texture2d<float, access::sample>  local_0[] = textures_1;
+    output_0[id_0.x] = sample_0(textures_1, id_0.x) + sample_0(local_0, id_0.y);
+}
+)msl";
+    constexpr std::string_view spirvJson = R"({"parameters": [],
+        "entryPoints": [{"name": "forwardMain", "parameters": [
+            {"name": "textures", "bindings": [{"kind": "descriptorTableSlot", "space": 1, "index": 2}]}
+        ]}]})";
+    constexpr std::string_view metalJson = R"({"parameters": [],
+        "entryPoints": [{"name": "forwardMain", "stage": "compute", "parameters": [
+            {"name": "textures", "type": {"kind": "array", "elementCount": 0,
+                "elementType": {"kind": "resource", "baseShape": "texture2D"}}}
+        ]}]})";
+    const auto planned =
+        rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson, "forwardMain");
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 1);
+    CHECK((*planned)[0].set == 1);
+    CHECK((*planned)[0].binding == 2);
+    CHECK((*planned)[0].metalIndex == 1);
+
+    const auto rewritten = rachis::shader_tool::rewriteMetalArgumentBufferArrays(source, *planned);
+    REQUIRE(rewritten.has_value());
+    constexpr std::string_view wrapper = "RachisArgumentArray<texture2d<float, access::sample>, 500000>";
+    CHECK(rewritten->contains("float4 sample_0(" + std::string(wrapper) + " values_0, uint index_0)"));
+    CHECK(rewritten->contains("constant RachisArgumentStorage<texture2d<float, access::sample>, 500000>& "
+                              "textures_1_storage [[buffer(1)]])\n{\n    " +
+                              std::string(wrapper) + " textures_1 = {&textures_1_storage};\n"));
+    CHECK(rewritten->contains("    " + std::string(wrapper) + " local_0 = textures_1;\n"));
+    CHECK(rewritten->contains("sample_0(textures_1, id_0.x) + sample_0(local_0, id_0.y)"));
+    for (const auto* unbounded : {"values_0[]", "textures_1[]", "local_0[]"})
+    {
+        CHECK_FALSE(rewritten->contains(unbounded));
+    }
+    CHECK_FALSE(rewritten->contains(".items = &"));
+    checkMetalSourceCompiles(*rewritten);
+}
+
+TEST_CASE("ShaderBinaryTool places argument buffers in the free buffer slots of the entry point",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+[[kernel]] void slotsMain(uint3 id_0 [[thread_position_in_grid]], float device* output_0 [[buffer(30)]], float device* fixed_0 [[buffer(1)]], texture2d<float, access::read>  textures_0[], texture2d<float, access::read>  more_0[])
+{
+    output_0[id_0.x] = textures_0[0].read(uint2(0U, 0U)).x + more_0[0].read(uint2(0U, 0U)).x + fixed_0[0];
+}
+)msl";
+    constexpr std::string_view spirvJson = R"({"parameters": [
+        {"name": "textures", "binding": {"kind": "descriptorTableSlot", "space": 1, "index": 0}},
+        {"name": "more", "binding": {"kind": "descriptorTableSlot", "space": 2, "index": 0}}
+    ]})";
+    constexpr std::string_view metalJson = R"({"parameters": [
+        {"name": "output", "binding": {"kind": "constantBuffer", "index": 30},
+            "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}},
+        {"name": "fixed", "binding": {"kind": "constantBuffer", "index": 1},
+            "type": {"kind": "array", "elementCount": 3,
+                "elementType": {"kind": "resource", "baseShape": "structuredBuffer"}}},
+        {"name": "textures", "type": {"kind": "array", "elementCount": 0,
+            "elementType": {"kind": "resource", "baseShape": "texture2D"}}},
+        {"name": "more", "type": {"kind": "array", "elementCount": 0,
+            "elementType": {"kind": "resource", "baseShape": "texture2D"}}}
+    ]})";
+    const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson);
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 2);
+    CHECK((*planned)[0].metalIndex == 0);
+    CHECK((*planned)[1].metalIndex == 4);
+
+    std::string crowded(source);
+    std::string occupied;
+    for (std::uint32_t slot = 2; slot < 30; ++slot)
+    {
+        occupied += ", float device* extra" + std::to_string(slot) + "_0 [[buffer(" + std::to_string(slot) + ")]]";
+    }
+    crowded.insert(crowded.find(", texture2d"), occupied);
+    const auto onlyOne = rachis::shader_tool::planMetalArgumentBufferArrays(crowded, spirvJson, metalJson);
+    REQUIRE_FALSE(onlyOne.has_value());
+    CHECK(onlyOne.error().find("'more'") != std::string::npos);
+}
+
+TEST_CASE("ShaderBinaryTool requires a reflected thread-group size for Metal task and mesh entry points",
+          "[size:small][rhi][shader][tooling]")
+{
+    for (const std::string_view stage : {std::string_view{"mesh"}, std::string_view{"amplification"}})
+    {
+        CAPTURE(stage);
+        const auto json = R"({"parameters": [], "entryPoints": [{"name": "groupMain", "stage": ")" +
+                          std::string(stage) + R"(", "parameters": []}]})";
+        const auto enriched = rachis::shader_tool::enrichMetalReflectionJson(json, {}, "groupMain");
+        REQUIRE_FALSE(enriched.has_value());
+        CHECK(enriched.error().contains("thread-group size"));
+        CHECK(enriched.error().contains("2026.20"));
+
+        const auto sized = R"({"parameters": [], "entryPoints": [{"name": "groupMain", "stage": ")" +
+                           std::string(stage) + R"(", "parameters": [], "threadGroupSize": [32, 1, 1]}]})";
+        CHECK(rachis::shader_tool::enrichMetalReflectionJson(sized, {}, "groupMain").has_value());
+    }
+}
+
+TEST_CASE("ShaderBinaryTool plans argument buffers for unbounded arrays declared as entry-point parameters",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+#line 5 "/probe/entry.slang"
+struct KernelContext_0
+{
+    uint device* outputs_0;
+    texture2d<float, access::sample>  entryPointParams_tex_0[];
+};
+[[kernel]] void main_0(uint device* outputs_1 [[buffer(0)]], texture2d<float, access::sample>  entryPointParams_tex_1[])
+{
+    thread KernelContext_0 kernelContext_0;
+    (&kernelContext_0)->outputs_0 = outputs_1;
+    (&kernelContext_0)->entryPointParams_tex_0 = entryPointParams_tex_1;
+    *outputs_1 = uint((&kernelContext_0)->entryPointParams_tex_0[int(0)].read(uint2(0U, 0U)).x);
+}
+)msl";
+    constexpr std::string_view spirvJson = R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "descriptorTableSlot", "index": 0}}],
+        "entryPoints": [{"name": "main", "parameters": [
+            {"name": "tex", "binding": {"kind": "descriptorTableSlot", "space": 1, "index": 0}}]}]})";
+    constexpr std::string_view metalJson = R"({"parameters": [
+        {"name": "outputs", "bindings": [{"kind": "constantBuffer", "index": 0}, {"kind": "unorderedAccess", "index": 0}],
+         "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}}],
+        "entryPoints": [{"name": "main", "stage": "compute", "parameters": [
+            {"name": "tex", "binding": {"kind": "shaderResource", "space": 1, "index": 0},
+             "type": {"kind": "array", "elementCount": 0, "elementType": {"kind": "resource", "baseShape": "texture2D"}}}],
+            "threadGroupSize": [1, 1, 1],
+            "bindings": [{"name": "outputs", "bindings": [{"kind": "constantBuffer", "index": 0, "used": 1},
+                                                          {"kind": "unorderedAccess", "index": 0, "used": 0}]}]}]})";
+    const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson, "main");
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 1);
+    CHECK((*planned)[0].name == "tex");
+    CHECK((*planned)[0].parameterName == "entryPointParams_tex_1");
+    CHECK((*planned)[0].resourceType == "sampledTexture");
+    CHECK((*planned)[0].set == 1);
+    CHECK((*planned)[0].binding == 0);
+    CHECK((*planned)[0].metalIndex == 1);
+
+    const auto rewritten = rachis::shader_tool::rewriteMetalArgumentBufferArrays(source, *planned);
+    REQUIRE(rewritten.has_value());
+    CHECK(rewritten->contains("constant RachisArgumentStorage<texture2d<float, access::sample>, 500000>& "
+                              "entryPointParams_tex_1_storage [[buffer(1)]]"));
+    CHECK_FALSE(rewritten->contains("entryPointParams_tex_0[]"));
+    checkMetalSourceCompiles(*rewritten);
+
+    const auto enriched = rachis::shader_tool::enrichMetalReflectionJson(metalJson, {}, "main", *planned);
+    REQUIRE(enriched.has_value());
+    CHECK(enriched->contains(R"("rachisArgumentBuffers": [{"name": "tex", "type": "sampledTexture", "set": 1, )"));
+#if RACHIS_ENABLE_METAL
+    const auto reflected = rachis::metal::parseSlangReflectionJson(*enriched, "main", rachis::ShaderStage::compute);
+    REQUIRE(reflected.has_value());
+    CHECK(std::ranges::any_of(reflected->resources, [](const rachis::metal::MetalReflectedResource& resource) {
+        return resource.name == "tex" && resource.argumentBuffer && resource.metalIndex == 1;
+    }));
+#endif
+}
+
+TEST_CASE("ShaderBinaryTool keeps a global array and an entry-point array of the same name apart",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+struct KernelContext_0
+{
+    uint device* outputs_0;
+    uint device*  values_0[];
+    uint device*  entryPointParams_values_0[];
+};
+[[kernel]] void shadowMain(uint device* outputs_1 [[buffer(1)]], uint device*  values_1[], uint device*  entryPointParams_values_1[])
+{
+    thread KernelContext_0 kernelContext_0;
+    (&kernelContext_0)->outputs_0 = outputs_1;
+    (&kernelContext_0)->values_0 = values_1;
+    (&kernelContext_0)->entryPointParams_values_0 = entryPointParams_values_1;
+    *outputs_1 = (&kernelContext_0)->values_0[int(1)][int(0)] + (&kernelContext_0)->entryPointParams_values_0[int(2)][int(0)];
+}
+)msl";
+    constexpr std::string_view spirvJson = R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "descriptorTableSlot", "space": 2, "index": 0}},
+        {"name": "values", "binding": {"kind": "descriptorTableSlot", "space": 1, "index": 0}}],
+        "entryPoints": [{"name": "shadowMain", "parameters": [
+            {"name": "values", "binding": {"kind": "descriptorTableSlot", "index": 0}}]}]})";
+    constexpr std::string_view metalJson = R"({"parameters": [
+        {"name": "outputs", "bindings": [{"kind": "constantBuffer", "space": 2, "index": 1}, {"kind": "unorderedAccess", "index": 0}],
+         "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}},
+        {"name": "values", "bindings": [{"kind": "constantBuffer", "space": 1, "index": 0}, {"kind": "shaderResource", "index": 0, "count": 0}],
+         "type": {"kind": "array", "elementCount": 0, "elementType": {"kind": "resource", "baseShape": "structuredBuffer"}}}],
+        "entryPoints": [{"name": "shadowMain", "stage": "compute", "parameters": [
+            {"name": "values", "binding": {"kind": "constantBuffer", "index": 0},
+             "type": {"kind": "array", "elementCount": 0, "elementType": {"kind": "resource", "baseShape": "structuredBuffer"}}}],
+            "threadGroupSize": [1, 1, 1],
+            "bindings": [
+                {"name": "outputs", "bindings": [{"kind": "constantBuffer", "space": 2, "index": 1, "used": 1}, {"kind": "unorderedAccess", "index": 0, "used": 0}]},
+                {"name": "values", "bindings": [{"kind": "constantBuffer", "space": 1, "index": 0, "used": 1}, {"kind": "shaderResource", "index": 0, "count": 0, "used": 0}]}]}]})";
+    const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson, "shadowMain");
+    INFO((planned.has_value() ? std::string{} : planned.error()));
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 2);
+    CHECK((*planned)[0].name == "values");
+    CHECK_FALSE((*planned)[0].entryPoint);
+    CHECK((*planned)[0].set == 1);
+    CHECK((*planned)[1].name == "values");
+    CHECK((*planned)[1].entryPoint);
+    CHECK((*planned)[1].set == 0);
+    CHECK((*planned)[0].metalIndex != (*planned)[1].metalIndex);
+
+    const std::array bindings{rachis::shader_tool::MetalLogicalParameterBinding{.name = "outputs", .set = 2}};
+    const auto enriched = rachis::shader_tool::enrichMetalReflectionJson(metalJson, bindings, "shadowMain", *planned);
+    REQUIRE(enriched.has_value());
+    CHECK(enriched->contains(R"("binding": 0, "index": 0, "capacity": 500000}, )"));
+    CHECK(enriched->contains(R"("capacity": 500000, "entryPoint": true}])"));
+#if RACHIS_ENABLE_METAL
+    const auto reflected =
+        rachis::metal::parseSlangReflectionJson(*enriched, "shadowMain", rachis::ShaderStage::compute);
+    INFO((reflected.has_value() ? std::string{} : reflected.error().message));
+    REQUIRE(reflected.has_value());
+    const auto arrays = std::ranges::count_if(reflected->resources, [](const auto& resource) {
+        return resource.name == "values" && resource.argumentBuffer;
+    });
+    CHECK(arrays == 2);
+    const std::array requirements{
+        rachis::ShaderBindingRequirement{
+            0, 0, rachis::ShaderResourceType::readOnlyStorageBuffer, rachis::unboundedBindingCount},
+        rachis::ShaderBindingRequirement{
+            1, 0, rachis::ShaderResourceType::readOnlyStorageBuffer, rachis::unboundedBindingCount},
+        rachis::ShaderBindingRequirement{2, 0, rachis::ShaderResourceType::storageBuffer, 1},
+    };
+    CHECK(rachis::metal::validateShaderInterface(
+        *reflected, {.bindings = requirements, .workgroupSize = rachis::ShaderWorkgroupSize{1, 1, 1}}));
+#endif
+}
+
+TEST_CASE("ShaderBinaryTool rejects a Metal resource or unbounded array in a binding set above 3",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+[[kernel]] void farMain(float device* outputs_0 [[buffer(0)]], texture2d<float, access::read>  textures_0[])
+{
+    *outputs_0 = textures_0[1].read(uint2(0U, 0U)).x;
+}
+)msl";
+    const auto spirvJson = [](std::string_view space) {
+        return R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "descriptorTableSlot", "index": 0}},
+        {"name": "textures", "binding": {"kind": "descriptorTableSlot", "space": )" +
+               std::string(space) + R"(, "index": 0}}]})";
+    };
+    constexpr std::string_view metalJson = R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "constantBuffer", "index": 0},
+         "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}},
+        {"name": "textures", "binding": {"kind": "shaderResource", "index": 0, "count": 0},
+         "type": {"kind": "array", "elementCount": 0, "elementType": {"kind": "resource", "baseShape": "texture2D"}}}]})";
+    REQUIRE(rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson("3"), metalJson).has_value());
+    REQUIRE(rachis::shader_tool::planMetalShaderBindings(spirvJson("3"), metalJson).has_value());
+    for (const std::string_view space : {std::string_view{"6"}, std::string_view{"12"}})
+    {
+        CAPTURE(space);
+        const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson(space), metalJson);
+        REQUIRE_FALSE(planned.has_value());
+        CHECK(planned.error().contains("'textures' is in binding set " + std::string(space)));
+        const auto cookPlan = rachis::shader_tool::planMetalShaderBindings(spirvJson(space), metalJson);
+        REQUIRE_FALSE(cookPlan.has_value());
+        CHECK(cookPlan.error().contains("binding sets are 0 to 3"));
+    }
+
+    constexpr std::string_view plainSpirvJson = R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "descriptorTableSlot", "index": 0}},
+        {"name": "farTexture", "binding": {"kind": "descriptorTableSlot", "space": 6, "index": 0}}]})";
+    constexpr std::string_view plainMetalJson = R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "constantBuffer", "index": 0},
+         "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}},
+        {"name": "farTexture", "binding": {"kind": "shaderResource", "index": 0},
+         "type": {"kind": "resource", "baseShape": "texture2D"}}]})";
+    const auto plain = rachis::shader_tool::planMetalShaderBindings(plainSpirvJson, plainMetalJson);
+    REQUIRE_FALSE(plain.has_value());
+    CHECK(plain.error().contains("The resource 'farTexture' is in binding set 6"));
+}
+
+TEST_CASE("ShaderBinaryTool finds Metal vertex functions only in code, not in #line file names or comments",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view compute = R"msl(#include <metal_stdlib>
+using namespace metal;
+#line 1 "probe[[vertex]](draft).slang"
+// [[vertex]] Out_0 fake(uint id_0 [[vertex_id]]).
+static_assert(sizeof(uint) == 4, "[[vertex]](x).");
+[[kernel]] void probeMain(uint device* outputs_0 [[buffer(0)]])
+{
+    *outputs_0 = 1U;
+}
+)msl";
+    const auto unchanged = rachis::shader_tool::rebaseMetalVertexIds(compute);
+    INFO((unchanged.has_value() ? std::string{} : unchanged.error()));
+    REQUIRE(unchanged.has_value());
+    CHECK_FALSE(unchanged->has_value());
+
+    constexpr std::string_view vertex = "#line 1 \"probe[[vertex]](draft).slang\"\n"
+                                        "[[vertex]] Out_0 drawMain(uint vertexId_0 [[vertex_id]])\n"
+                                        "{\n"
+                                        "#line 3 \"probe[[vertex]](draft).slang\"\n"
+                                        "    return Out_0{float(vertexId_0)};\n"
+                                        "}\n";
+    const auto rebased = rachis::shader_tool::rebaseMetalVertexIds(vertex);
+    INFO((rebased.has_value() ? std::string{} : rebased.error()));
+    REQUIRE(rebased.has_value());
+    REQUIRE(rebased->has_value());
+    CHECK(**rebased == "#line 1 \"probe[[vertex]](draft).slang\"\n"
+                       "[[vertex]] Out_0 drawMain(uint rachis_vertex_id [[vertex_id]], uint rachis_base_vertex "
+                       "[[base_vertex]])\n"
+                       "{\n"
+                       "    uint vertexId_0 = rachis_vertex_id - rachis_base_vertex;\n"
+                       "#line 3 \"probe[[vertex]](draft).slang\"\n"
+                       "    return Out_0{float(vertexId_0)};\n"
+                       "}\n");
+}
+
+TEST_CASE("ShaderBinaryTool gives an unbounded array the buffer slot its reflection reports",
+          "[size:small][rhi][shader][tooling]")
+{
+    std::string source = "#include <metal_stdlib>\nusing namespace metal;\n[[kernel]] void slotsMain(";
+    std::string metalJson = R"({"parameters": [)";
+    for (std::uint32_t slot = 0; slot < 30; ++slot)
+    {
+        source += "uint device* b" + std::to_string(slot) + "_1 [[buffer(" + std::to_string(slot) + ")]], ";
+        metalJson += R"({"name": "b)" + std::to_string(slot) + R"(", "binding": {"kind": "constantBuffer", "index": )" +
+                     std::to_string(slot) +
+                     R"(}, "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}}, )";
+    }
+    source += "uint device*  values_1[])\n{\n    b0_1[0] = values_1[0][0];\n}\n";
+    metalJson += R"({"name": "values", "bindings": [{"kind": "constantBuffer", "space": 1, "index": 30},
+                    {"kind": "shaderResource", "index": 0, "count": 0}],
+                    "type": {"kind": "array", "elementCount": 0,
+                             "elementType": {"kind": "resource", "baseShape": "structuredBuffer"}}}]})";
+    constexpr std::string_view spirvJson = R"({"parameters": [
+        {"name": "values", "binding": {"kind": "descriptorTableSlot", "space": 1, "index": 0}}]})";
+    const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson);
+    INFO((planned.has_value() ? std::string{} : planned.error()));
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 1);
+    CHECK((*planned)[0].metalIndex == 30);
+}
+
+TEST_CASE("ShaderBinaryTool ignores array brackets in Metal preprocessor lines, comments, and literals",
+          "[size:small][rhi][shader][tooling]")
+{
+    constexpr std::string_view source = R"msl(#include <metal_stdlib>
+using namespace metal;
+
+#line 2 "/probe/scene textures[].slang"
+struct KernelContext_0
+{
+    float device* outputs_0;
+    texture2d<float, access::sample>  textures_0[];
+};
+/* float device* comment_0[] */
+// [[kernel]] void fake_0(float device* fake_1[])
+static_assert(sizeof(float) == 4, "values_9[] stays a literal");
+[[kernel]] void main_0(float device* outputs_1 [[buffer(0)]], texture2d<float, access::sample>  textures_1[])
+{
+    thread KernelContext_0 kernelContext_0;
+    (&kernelContext_0)->outputs_0 = outputs_1;
+    (&kernelContext_0)->textures_0 = textures_1;
+    *outputs_1 = (&kernelContext_0)->textures_0[int(0)].read(uint2(0U, 0U)).x;
+}
+)msl";
+    const auto parameters = rachis::shader_tool::collectMetalUnboundedArrayParameters(source);
+    REQUIRE(parameters.size() == 1);
+    CHECK(parameters[0].parameterName == "textures_1");
+
+    constexpr std::string_view spirvJson = R"({"parameters": [
+        {"name": "textures", "binding": {"kind": "descriptorTableSlot", "space": 1, "index": 0}}]})";
+    constexpr std::string_view metalJson = R"({"parameters": [
+        {"name": "outputs", "binding": {"kind": "constantBuffer", "index": 0},
+         "type": {"kind": "resource", "baseShape": "structuredBuffer", "access": "readWrite"}},
+        {"name": "textures", "type": {"kind": "array", "elementCount": 0,
+            "elementType": {"kind": "resource", "baseShape": "texture2D"}}}]})";
+    const auto planned = rachis::shader_tool::planMetalArgumentBufferArrays(source, spirvJson, metalJson);
+    REQUIRE(planned.has_value());
+    REQUIRE(planned->size() == 1);
+    const auto rewritten = rachis::shader_tool::rewriteMetalArgumentBufferArrays(source, *planned);
+    INFO((rewritten.has_value() ? std::string{} : rewritten.error()));
+    REQUIRE(rewritten.has_value());
+    CHECK(rewritten->contains("#line 2 \"/probe/scene textures[].slang\"\n"));
+    CHECK(rewritten->contains("/* float device* comment_0[] */"));
+    CHECK(rewritten->contains("// [[kernel]] void fake_0(float device* fake_1[])"));
+    CHECK(rewritten->contains("static_assert(sizeof(float) == 4, \"values_9[] stays a literal\");"));
+    CHECK_FALSE(rewritten->contains("textures_0[]"));
+    checkMetalSourceCompiles(*rewritten);
 }

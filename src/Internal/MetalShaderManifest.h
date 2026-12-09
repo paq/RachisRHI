@@ -36,6 +36,8 @@ namespace rachis::metal
         std::uint32_t uniformBytes = 0;
         std::optional<std::uint32_t> set{};
         std::optional<std::uint32_t> binding{};
+        bool argumentBuffer = false;
+        std::uint32_t argumentCapacity = 0;
     };
 
     struct MetalReflectedField final
@@ -61,6 +63,8 @@ namespace rachis::metal
         std::uint32_t pushConstantBytes = 0;
         std::uint32_t pushConstantMetalIndex = reservedPushConstantBufferIndex;
         std::optional<MetalReflectedStageInterface> stageInterface{};
+        bool drawIndex = false;
+        std::uint32_t drawIndexMetalIndex = 0;
     };
 
     struct MetalResolvedResourceBinding final
@@ -70,6 +74,8 @@ namespace rachis::metal
         ShaderResourceType type = ShaderResourceType::uniformBuffer;
         std::uint32_t count = 1;
         std::uint32_t metalIndex = 0;
+        bool argumentBuffer = false;
+        std::uint32_t argumentCapacity = 0;
     };
 
     struct MetalResolvedStageBindings final
@@ -78,6 +84,8 @@ namespace rachis::metal
         bool usesPushConstants = false;
         std::uint32_t pushConstantBytes = 0;
         std::uint32_t pushConstantMetalIndex = reservedPushConstantBufferIndex;
+        bool usesDrawIndex = false;
+        std::uint32_t drawIndexMetalIndex = 0;
     };
 
     [[nodiscard]] std::vector<std::byte> packShaderManifest(std::span<const std::byte> json,

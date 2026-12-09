@@ -1,4 +1,5 @@
 #include "Common/VectorReserve.h"
+#include "Internal/TextureFormatRules.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanImageBarriers.h"
 #include "Internal/VulkanResources.h"
@@ -213,6 +214,16 @@ namespace rachis::vulkan
                 return false;
             }
             if (hasAny(access, Access::shadingRateSource) && !support.shadingRateAttachments)
+            {
+                return false;
+            }
+            const auto enabledFor = [&](Access gated, PipelineStage stage) {
+                return !hasAny(access, gated) || hasAny(support.stages, stage);
+            };
+            if (!enabledFor(Access::predicate, PipelineStage::conditionalExecution) ||
+                !enabledFor(Access::accelerationStructureBuildInput | Access::accelerationStructureScratch,
+                            PipelineStage::accelerationStructureBuild) ||
+                !enabledFor(Access::streamOutputWrite, PipelineStage::streamOutput))
             {
                 return false;
             }
@@ -466,12 +477,12 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isDepthFormat(Format format) noexcept
         {
-            return format == Format::d32Float || format == Format::d24UnormS8Uint;
+            return detail::formatHasDepth(format);
         }
 
         [[nodiscard]] constexpr bool isStencilFormat(Format format) noexcept
         {
-            return format == Format::d24UnormS8Uint;
+            return detail::formatHasStencil(format);
         }
 
         [[nodiscard]] constexpr std::optional<VkImageAspectFlags> nativeAspectMask(Format format,
@@ -591,6 +602,11 @@ namespace rachis::vulkan
             {
                 flags |= VK_PIPELINE_STAGE_2_FRAGMENT_SHADING_RATE_ATTACHMENT_BIT_KHR;
             }
+            if (hasAny(access, Access::unorderedAccess) && hasAny(stages, PipelineStage::computeShader) &&
+                !hasAny(stages, PipelineStage::all))
+            {
+                flags |= VK_PIPELINE_STAGE_2_CLEAR_BIT;
+            }
             return flags;
         }
 
@@ -677,6 +693,17 @@ namespace rachis::vulkan
             if (hasAny(access, Access::streamOutputWrite))
             {
                 flags |= VK_ACCESS_2_TRANSFORM_FEEDBACK_WRITE_BIT_EXT;
+            }
+            return flags;
+        }
+
+        [[nodiscard]] VkAccessFlags2 nativeAccessForStages(PipelineStage stages, Access access) noexcept
+        {
+            auto flags = nativeAccess(access);
+            if (hasAny(access, Access::unorderedAccess) &&
+                hasAny(stages, PipelineStage::all | PipelineStage::computeShader))
+            {
+                flags |= VK_ACCESS_2_TRANSFER_WRITE_BIT;
             }
             return flags;
         }
@@ -1029,9 +1056,9 @@ namespace rachis::vulkan
                     .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                     .pNext = {},
                     .srcStageMask = nativeStagesForAccess(barrier.stagesBefore & support.stages, barrier.accessBefore),
-                    .srcAccessMask = nativeAccess(barrier.accessBefore),
+                    .srcAccessMask = nativeAccessForStages(barrier.stagesBefore & support.stages, barrier.accessBefore),
                     .dstStageMask = nativeStagesForAccess(barrier.stagesAfter & support.stages, barrier.accessAfter),
-                    .dstAccessMask = nativeAccess(barrier.accessAfter),
+                    .dstAccessMask = nativeAccessForStages(barrier.stagesAfter & support.stages, barrier.accessAfter),
                 });
             }
             return globals;
@@ -1073,9 +1100,9 @@ namespace rachis::vulkan
                 .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
                 .pNext = {},
                 .srcStageMask = nativeStagesForAccess(barrier.stagesBefore & enabledStages, barrier.accessBefore),
-                .srcAccessMask = nativeAccess(barrier.accessBefore),
+                .srcAccessMask = nativeAccessForStages(barrier.stagesBefore & enabledStages, barrier.accessBefore),
                 .dstStageMask = nativeStagesForAccess(barrier.stagesAfter & enabledStages, barrier.accessAfter),
-                .dstAccessMask = nativeAccess(barrier.accessAfter),
+                .dstAccessMask = nativeAccessForStages(barrier.stagesAfter & enabledStages, barrier.accessAfter),
                 .srcQueueFamilyIndex = families.source,
                 .dstQueueFamilyIndex = families.destination,
                 .buffer = buffer,
@@ -1173,9 +1200,9 @@ namespace rachis::vulkan
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                 .pNext = {},
                 .srcStageMask = nativeStagesForAccess(barrier.stagesBefore & enabledStages, barrier.accessBefore),
-                .srcAccessMask = nativeAccess(barrier.accessBefore),
+                .srcAccessMask = nativeAccessForStages(barrier.stagesBefore & enabledStages, barrier.accessBefore),
                 .dstStageMask = nativeStagesForAccess(barrier.stagesAfter & enabledStages, barrier.accessAfter),
-                .dstAccessMask = nativeAccess(barrier.accessAfter),
+                .dstAccessMask = nativeAccessForStages(barrier.stagesAfter & enabledStages, barrier.accessAfter),
                 .oldLayout = nativeLayout(barrier.layoutBefore),
                 .newLayout = nativeLayout(barrier.layoutAfter),
                 .srcQueueFamilyIndex = families.source,
@@ -1254,15 +1281,16 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkMemoryBarrier2 aliasDeactivationBarrier(PipelineStage stagesBefore,
                                                                 Access accessBefore,
-                                                                PipelineStage stagesAfter) noexcept
+                                                                PipelineStage stagesAfter,
+                                                                Access accessAfter) noexcept
         {
             return {
                 .sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
                 .pNext = {},
                 .srcStageMask = nativeStagesForAccess(stagesBefore, accessBefore),
-                .srcAccessMask = nativeAccess(accessBefore),
-                .dstStageMask = nativeStages(stagesAfter),
-                .dstAccessMask = VK_ACCESS_2_NONE,
+                .srcAccessMask = nativeAccessForStages(stagesBefore, accessBefore),
+                .dstStageMask = nativeStagesForAccess(stagesAfter, accessAfter),
+                .dstAccessMask = nativeAccessForStages(stagesAfter, accessAfter),
             };
         }
 
@@ -1274,10 +1302,10 @@ namespace rachis::vulkan
             return {
                 .sType = VK_STRUCTURE_TYPE_BUFFER_MEMORY_BARRIER_2,
                 .pNext = {},
-                .srcStageMask = nativeStages(activation.stagesBefore & enabledStages),
+                .srcStageMask = nativeStagesForAccess(activation.stagesBefore & enabledStages, activation.accessBefore),
                 .srcAccessMask = VK_ACCESS_2_NONE,
                 .dstStageMask = nativeStagesForAccess(activation.stagesAfter & enabledStages, activation.accessAfter),
-                .dstAccessMask = nativeAccess(activation.accessAfter),
+                .dstAccessMask = nativeAccessForStages(activation.stagesAfter & enabledStages, activation.accessAfter),
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .buffer = buffer,
@@ -1349,10 +1377,10 @@ namespace rachis::vulkan
             VkImageMemoryBarrier2 activate{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2,
                 .pNext = {},
-                .srcStageMask = nativeStages(activation.stagesBefore & enabledStages),
+                .srcStageMask = nativeStagesForAccess(activation.stagesBefore & enabledStages, activation.accessBefore),
                 .srcAccessMask = VK_ACCESS_2_NONE,
                 .dstStageMask = nativeStagesForAccess(activation.stagesAfter & enabledStages, activation.accessAfter),
-                .dstAccessMask = nativeAccess(activation.accessAfter),
+                .dstAccessMask = nativeAccessForStages(activation.stagesAfter & enabledStages, activation.accessAfter),
                 .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
                 .newLayout = nativeLayout(activation.layoutAfter),
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
@@ -1442,10 +1470,14 @@ namespace rachis::vulkan
         }
         if (const auto* state = commandLayoutState(command); state != nullptr)
         {
-            if (const auto write = state->writeIndex.find(LayoutCell{record.submittedLayouts.get(), index});
-                write != state->writeIndex.end())
+            const LayoutCell cell{record.submittedLayouts.get(), index};
+            if (const auto write = state->writeIndex.find(cell); write != state->writeIndex.end())
             {
                 return state->writes[write->second].layout;
+            }
+            if (const auto transfer = state->transferIndex.find(cell); transfer != state->transferIndex.end())
+            {
+                return state->transfers[transfer->second].expectedLayout;
             }
         }
         return (*record.submittedLayouts)[index];
@@ -1460,8 +1492,9 @@ namespace rachis::vulkan
         }
         if (record.submittedPublicLayouts == nullptr)
         {
-            record.submittedPublicLayouts =
-                std::make_shared<std::vector<TextureLayout>>(record.submittedLayouts->size(), TextureLayout::undefined);
+            record.submittedPublicLayouts = std::make_shared<std::vector<TextureLayout>>(
+                record.submittedLayouts->size(),
+                record.shared ? externallyUnknownTextureLayout : TextureLayout::undefined);
         }
     }
 
@@ -1545,7 +1578,6 @@ namespace rachis::vulkan
             subresource.aspect == TextureAspect::stencil
                 ? VK_IMAGE_ASPECT_STENCIL_BIT
                 : (subresource.aspect == TextureAspect::depth ? VK_IMAGE_ASPECT_DEPTH_BIT : VK_IMAGE_ASPECT_COLOR_BIT);
-        state.transferIndex.emplace(cell, state.transfers.size());
         state.transfers.push_back(LayoutRequirement{
             .submitted = record.submittedLayouts,
             .keepAlive = record.keepAlive,
@@ -1559,6 +1591,76 @@ namespace rachis::vulkan
             .hasSubsequentBarrier = false,
             .firstBarrierOldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
         });
+        try
+        {
+            state.transferIndex.emplace(cell, state.transfers.size() - 1U);
+        }
+        catch (...)
+        {
+            state.transfers.pop_back();
+            throw;
+        }
+    }
+
+    VulkanResourceAllocator::CommandLayoutMark VulkanResourceAllocator::markCommandLayoutsLocked(
+        VkCommandBuffer command) const noexcept
+    {
+        const auto* state = commandLayoutState(command);
+        if (state == nullptr)
+        {
+            return {};
+        }
+        return CommandLayoutMark{
+            .writes = state->writes.size(),
+            .transfers = state->transfers.size(),
+            .entries = state->entries.size(),
+        };
+    }
+
+    std::optional<VkImageLayout> VulkanResourceAllocator::nonGeneralTransferLayout(const CommandLayoutState& state,
+                                                                                   const LayoutCell& cell) noexcept
+    {
+        const auto transfer = state.transferIndex.find(cell);
+        if (transfer == state.transferIndex.end() ||
+            state.transfers[transfer->second].expectedLayout == VK_IMAGE_LAYOUT_GENERAL)
+        {
+            return std::nullopt;
+        }
+        return state.transfers[transfer->second].expectedLayout;
+    }
+
+    void VulkanResourceAllocator::rollBackCommandLayoutsLocked(VkCommandBuffer command,
+                                                               const CommandLayoutMark& mark) noexcept
+    {
+        const auto found = commandLayouts_.find(command);
+        if (found == commandLayouts_.end())
+        {
+            return;
+        }
+        auto& state = found->second;
+        for (auto index = mark.writes; index < state.writes.size(); ++index)
+        {
+            const auto& write = state.writes[index];
+            state.writeIndex.erase(LayoutCell{write.submitted.get(), write.index});
+        }
+        if (mark.writes < state.writes.size())
+        {
+            state.writes.erase(state.writes.begin() + static_cast<std::ptrdiff_t>(mark.writes), state.writes.end());
+        }
+        for (auto index = mark.transfers; index < state.transfers.size(); ++index)
+        {
+            const auto& transfer = state.transfers[index];
+            state.transferIndex.erase(LayoutCell{transfer.submitted.get(), transfer.index});
+        }
+        if (mark.transfers < state.transfers.size())
+        {
+            state.transfers.erase(state.transfers.begin() + static_cast<std::ptrdiff_t>(mark.transfers),
+                                  state.transfers.end());
+        }
+        if (mark.entries < state.entries.size())
+        {
+            state.entries.erase(state.entries.begin() + static_cast<std::ptrdiff_t>(mark.entries), state.entries.end());
+        }
     }
 
     void VulkanResourceAllocator::recordSubresourceTransferRequirement(VkCommandBuffer command,
@@ -1658,12 +1760,12 @@ namespace rachis::vulkan
         {
             for (const auto& entry : entries)
             {
-                if (entry.submittedPublic == nullptr || entry.entryLayoutUnknown)
+                if (entry.submittedPublic == nullptr)
                 {
                     continue;
                 }
                 const auto current = publicLayoutAt(entry.submittedPublic, entry.index);
-                if (current != entry.layout)
+                if (current != externallyUnknownTextureLayout && current != entry.layout)
                 {
                     return std::unexpected(barrierEntryLayoutMismatch(
                         entry.layout, current, entry.subresource, "the work submitted before it leaves it in"));
@@ -1872,20 +1974,47 @@ namespace rachis::vulkan
             auto reference = lease->retainRecordedReference();
             if (!reference)
             {
-                for (auto index = previousCount; index < retained->size(); ++index)
-                {
-                    (*retained)[index]->releaseRecordedReference();
-                }
-                retained->resize(previousCount);
-                if (retained->empty())
-                {
-                    recordedSwapchainImages_.erase(command);
-                }
+                rollBackSwapchainImagesLocked(command, previousCount);
                 return reference;
             }
             retained->push_back(lease);
         }
         return {};
+    }
+
+    std::size_t VulkanResourceAllocator::swapchainImageReferenceMark(VkCommandBuffer command) const
+    {
+        const std::scoped_lock lock(mutex_);
+        const auto found = recordedSwapchainImages_.find(command);
+        return found != recordedSwapchainImages_.end() ? found->second.size() : 0U;
+    }
+
+    void VulkanResourceAllocator::rollBackSwapchainImages(VkCommandBuffer command, std::size_t mark) noexcept
+    {
+        const std::scoped_lock lock(mutex_);
+        rollBackSwapchainImagesLocked(command, mark);
+    }
+
+    void VulkanResourceAllocator::rollBackSwapchainImagesLocked(VkCommandBuffer command, std::size_t mark) noexcept
+    {
+        const auto found = recordedSwapchainImages_.find(command);
+        if (found == recordedSwapchainImages_.end())
+        {
+            return;
+        }
+        auto& retained = found->second;
+        for (auto index = mark; index < retained.size(); ++index)
+        {
+            retained[index]->releaseRecordedReference();
+        }
+        if (mark < retained.size())
+        {
+            retained.resize(mark);
+        }
+        if (retained.empty())
+        {
+            recordedSwapchainImages_.erase(found);
+        }
     }
 
     void VulkanResourceAllocator::releaseSwapchainImagesLocked(VkCommandBuffer command) noexcept
@@ -2052,6 +2181,74 @@ namespace rachis::vulkan
             resolved.layoutsAfter.push_back(barrier.layoutAfter);
             ranges.push_back(*range);
         }
+        if (!separateDepthStencilLayouts_)
+        {
+            ResolvedTextureBarriers coalesced;
+            coalesced.native.reserve(resolved.native.size());
+            coalesced.records.reserve(resolved.records.size());
+            coalesced.layoutsBefore.reserve(resolved.layoutsBefore.size());
+            coalesced.layoutsAfter.reserve(resolved.layoutsAfter.size());
+            std::vector<bool> consumed(resolved.native.size(), false);
+            constexpr VkImageAspectFlags combinedDepthStencil = VK_IMAGE_ASPECT_DEPTH_BIT | VK_IMAGE_ASPECT_STENCIL_BIT;
+            for (std::size_t index = 0; index < resolved.native.size(); ++index)
+            {
+                if (consumed[index])
+                {
+                    continue;
+                }
+                auto native = resolved.native[index];
+                auto* const record = resolved.records[index];
+                const auto layoutBefore = resolved.layoutsBefore[index];
+                const auto layoutAfter = resolved.layoutsAfter[index];
+                const bool packedDepthStencil =
+                    isDepthFormat(record->desc.format) && isStencilFormat(record->desc.format);
+                if (packedDepthStencil && native.subresourceRange.aspectMask != combinedDepthStencil)
+                {
+                    const VkImageAspectFlags needed = combinedDepthStencil ^ native.subresourceRange.aspectMask;
+                    bool matched = false;
+                    for (std::size_t peer = index + 1; peer < resolved.native.size(); ++peer)
+                    {
+                        if (consumed[peer] || resolved.records[peer] != record ||
+                            resolved.layoutsBefore[peer] != layoutBefore || resolved.layoutsAfter[peer] != layoutAfter)
+                        {
+                            continue;
+                        }
+                        const auto& other = resolved.native[peer];
+                        if (other.subresourceRange.aspectMask == needed &&
+                            other.subresourceRange.baseMipLevel == native.subresourceRange.baseMipLevel &&
+                            other.subresourceRange.levelCount == native.subresourceRange.levelCount &&
+                            other.subresourceRange.baseArrayLayer == native.subresourceRange.baseArrayLayer &&
+                            other.subresourceRange.layerCount == native.subresourceRange.layerCount &&
+                            other.srcStageMask == native.srcStageMask && other.srcAccessMask == native.srcAccessMask &&
+                            other.dstStageMask == native.dstStageMask && other.dstAccessMask == native.dstAccessMask &&
+                            other.oldLayout == native.oldLayout && other.newLayout == native.newLayout &&
+                            other.srcQueueFamilyIndex == native.srcQueueFamilyIndex &&
+                            other.dstQueueFamilyIndex == native.dstQueueFamilyIndex)
+                        {
+                            native.subresourceRange.aspectMask |= other.subresourceRange.aspectMask;
+                            consumed[peer] = true;
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched)
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::unsupported,
+                            0,
+                            "Transitioning one plane of a packed depth-stencil texture requires "
+                            "separateDepthStencilLayouts; submit matching depth and stencil barriers in one batch.",
+                        });
+                    }
+                }
+                consumed[index] = true;
+                coalesced.native.push_back(native);
+                coalesced.records.push_back(record);
+                coalesced.layoutsBefore.push_back(layoutBefore);
+                coalesced.layoutsAfter.push_back(layoutAfter);
+            }
+            resolved = std::move(coalesced);
+        }
         return resolved;
     }
 
@@ -2120,7 +2317,6 @@ namespace rachis::vulkan
                             .index = cell,
                             .layout = layoutBefore,
                             .subresource = subresource,
-                            .entryLayoutUnknown = record.shared,
                         });
                     }
                     stageLayoutWrite(state,
@@ -2188,6 +2384,30 @@ namespace rachis::vulkan
     {
         const std::scoped_lock lock(capturedBarrierMutex);
         capturedBarriers = sink;
+    }
+
+    void captureAliasBarriers(const VkMemoryBarrier2& deactivate,
+                              VkPipelineStageFlags2 activateSrcStages,
+                              VkPipelineStageFlags2 activateDstStages,
+                              VkAccessFlags2 activateDstAccess)
+    {
+        const std::scoped_lock lock(capturedBarrierMutex);
+        if (capturedBarriers == nullptr)
+        {
+            return;
+        }
+        capturedBarriers->push_back(VulkanCapturedBarrier{
+            .memory = true,
+            .srcStageMask = deactivate.srcStageMask,
+            .dstStageMask = deactivate.dstStageMask,
+            .srcAccessMask = deactivate.srcAccessMask,
+            .dstAccessMask = deactivate.dstAccessMask,
+        });
+        capturedBarriers->push_back(VulkanCapturedBarrier{
+            .srcStageMask = activateSrcStages,
+            .dstStageMask = activateDstStages,
+            .dstAccessMask = activateDstAccess,
+        });
     }
 #endif
 
@@ -2326,14 +2546,19 @@ namespace rachis::vulkan
             });
         }
 
-        auto deactivate = aliasDeactivationBarrier(
-            activation.stagesBefore & support.stages, activation.accessBefore, activation.stagesAfter & support.stages);
+        auto deactivate = aliasDeactivationBarrier(activation.stagesBefore & support.stages,
+                                                   activation.accessBefore,
+                                                   activation.stagesAfter & support.stages,
+                                                   activation.accessAfter);
         auto activate = bufferAliasActivationBarrier(activation, after->buffer, after->desc.size, support.stages);
         if (allCommandsBarrierSources_)
         {
             waitOnAllCommandsBefore(std::span(&deactivate, 1));
             waitOnAllCommandsBefore(std::span(&activate, 1));
         }
+#ifdef RACHIS_TESTING
+        captureAliasBarriers(deactivate, activate.srcStageMask, activate.dstStageMask, activate.dstAccessMask);
+#endif
         const auto dependency = barrierDependencyInfo(std::span(&deactivate, 1), std::span(&activate, 1), {});
         table_->vkCmdPipelineBarrier2(command, &dependency);
         if (retained != nullptr)
@@ -2422,14 +2647,19 @@ namespace rachis::vulkan
             return std::unexpected(std::move(afterRange.error()));
         }
 
-        auto deactivate = aliasDeactivationBarrier(
-            activation.stagesBefore & support.stages, activation.accessBefore, activation.stagesAfter & support.stages);
+        auto deactivate = aliasDeactivationBarrier(activation.stagesBefore & support.stages,
+                                                   activation.accessBefore,
+                                                   activation.stagesAfter & support.stages,
+                                                   activation.accessAfter);
         auto activate = textureAliasActivationBarrier(activation, after->image, *afterRange, support.stages);
         if (allCommandsBarrierSources_)
         {
             waitOnAllCommandsBefore(std::span(&deactivate, 1));
             waitOnAllCommandsBefore(std::span(&activate, 1));
         }
+#ifdef RACHIS_TESTING
+        captureAliasBarriers(deactivate, activate.srcStageMask, activate.dstStageMask, activate.dstAccessMask);
+#endif
         const auto dependency = barrierDependencyInfo(std::span(&deactivate, 1), {}, std::span(&activate, 1));
         if (retained != nullptr)
         {
@@ -2442,12 +2672,16 @@ namespace rachis::vulkan
     }
 
 #ifdef RACHIS_TESTING
-    void VulkanResourceAllocator::markTextureSharedForTesting(TextureHandle texture) noexcept
+    void VulkanResourceAllocator::markTextureSharedForTesting(TextureHandle texture, bool layoutUnknown) noexcept
     {
         const std::scoped_lock lock(mutex_);
         if (auto* record = textures_.find(texture); record != nullptr)
         {
             record->shared = true;
+            if (layoutUnknown && record->submittedPublicLayouts != nullptr)
+            {
+                std::ranges::fill(*record->submittedPublicLayouts, externallyUnknownTextureLayout);
+            }
         }
     }
 #endif

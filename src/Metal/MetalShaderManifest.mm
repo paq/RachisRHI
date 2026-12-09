@@ -244,6 +244,14 @@ namespace rachis::metal
             {
                 return ShaderStage::pixel;
             }
+            if ([stageName isEqualToString:@"mesh"])
+            {
+                return ShaderStage::mesh;
+            }
+            if ([stageName isEqualToString:@"amplification"])
+            {
+                return ShaderStage::task;
+            }
             return ShaderStage::none;
         }
 
@@ -252,7 +260,9 @@ namespace rachis::metal
             NSArray* const group = array(entry[@"threadGroupSize"]);
             if (group.count != 3)
             {
-                return std::unexpected(manifestError("Metal compute reflection requires three workgroup dimensions."));
+                return std::unexpected(
+                    manifestError("Metal compute, task, and mesh reflection requires three workgroup dimensions. Cook "
+                                  "task and mesh shaders with Slang 2026.20 or later, which reflects them."));
             }
             const auto x = uintValue(group[0]);
             const auto y = uintValue(group[1]);
@@ -270,6 +280,7 @@ namespace rachis::metal
             bool pushConstant = false;
             std::uint32_t set = 0;
             std::uint32_t binding = 0;
+            bool drawIndex = false;
         };
 
         [[nodiscard]] Result<LogicalBindingAnnotation> parseLogicalBindingAnnotation(
@@ -294,6 +305,17 @@ namespace rachis::metal
                     return std::unexpected(manifestError("Metal rachisBindings pushConstant flag must be true."));
                 }
                 return LogicalBindingAnnotation{.name = utf8, .pushConstant = true};
+            }
+            id const drawIndexFlag = node[@"drawIndex"];
+            if (drawIndexFlag != nil)
+            {
+                if (![drawIndexFlag isKindOfClass:[NSNumber class]] ||
+                    CFGetTypeID((__bridge CFTypeRef)drawIndexFlag) != CFBooleanGetTypeID() ||
+                    ![drawIndexFlag boolValue])
+                {
+                    return std::unexpected(manifestError("Metal rachisBindings drawIndex flag must be true."));
+                }
+                return LogicalBindingAnnotation{.name = utf8, .drawIndex = true};
             }
             const auto logicalSet = uintValue(node[@"set"]);
             const auto logicalBinding = uintValue(node[@"binding"]);
@@ -333,6 +355,98 @@ namespace rachis::metal
                 rachisBindings.push_back(std::move(*annotation));
             }
             return rachisBindings;
+        }
+
+        [[nodiscard]] std::optional<ShaderResourceType> argumentBufferResourceType(NSString* name)
+        {
+            const std::array<std::pair<NSString*, ShaderResourceType>, 6> types{{
+                {@"uniformBuffer", ShaderResourceType::uniformBuffer},
+                {@"readOnlyStorageBuffer", ShaderResourceType::readOnlyStorageBuffer},
+                {@"storageBuffer", ShaderResourceType::storageBuffer},
+                {@"sampledTexture", ShaderResourceType::sampledTexture},
+                {@"storageTexture", ShaderResourceType::storageTexture},
+                {@"sampler", ShaderResourceType::sampler},
+            }};
+            for (const auto& [text, type] : types)
+            {
+                if ([name isEqualToString:text])
+                {
+                    return type;
+                }
+            }
+            return std::nullopt;
+        }
+
+        struct ArgumentBufferAnnotation final
+        {
+            MetalReflectedResource resource;
+            bool entryPoint = false;
+        };
+
+        [[nodiscard]] std::optional<bool> argumentBufferScope(id flag)
+        {
+            if (flag == nil)
+            {
+                return false;
+            }
+            if (![flag isKindOfClass:[NSNumber class]] || CFGetTypeID((__bridge CFTypeRef)flag) != CFBooleanGetTypeID())
+            {
+                return std::nullopt;
+            }
+            return [flag boolValue] == YES;
+        }
+
+        [[nodiscard]] Result<std::vector<ArgumentBufferAnnotation>> parseArgumentBufferAnnotations(NSDictionary* root)
+        {
+            std::vector<ArgumentBufferAnnotation> arrays;
+            if (root[@"rachisArgumentBuffers"] == nil)
+            {
+                return arrays;
+            }
+            NSArray* const annotations = array(root[@"rachisArgumentBuffers"]);
+            if (annotations == nil)
+            {
+                return std::unexpected(manifestError("Metal rachisArgumentBuffers metadata must be an array."));
+            }
+            for (id item in annotations)
+            {
+                NSDictionary* const annotation = dictionary(item);
+                NSString* const name = string(annotation[@"name"]);
+                const auto type = argumentBufferResourceType(string(annotation[@"type"]));
+                const auto set = uintValue(annotation[@"set"]);
+                const auto binding = uintValue(annotation[@"binding"]);
+                const auto index = uintValue(annotation[@"index"]);
+                const auto capacity = uintValue(annotation[@"capacity"]);
+                const auto entryPoint = argumentBufferScope(annotation[@"entryPoint"]);
+                const char* const utf8 = name != nil ? name.UTF8String : nullptr;
+                if (utf8 == nullptr || !type || !set || !binding || !index || !capacity || !entryPoint ||
+                    *set >= maxBindingSets || *index >= 31 || *capacity == 0)
+                {
+                    return std::unexpected(manifestError("Metal rachisArgumentBuffers entries are malformed."));
+                }
+                if (std::ranges::any_of(arrays, [&](const ArgumentBufferAnnotation& other) {
+                        return other.resource.name == utf8 && other.entryPoint == *entryPoint;
+                    }))
+                {
+                    return std::unexpected(
+                        manifestError("Metal rachisArgumentBuffers entries repeat a name in one scope."));
+                }
+                arrays.push_back(ArgumentBufferAnnotation{
+                    .resource =
+                        MetalReflectedResource{
+                            .name = utf8,
+                            .type = *type,
+                            .metalIndex = *index,
+                            .count = unboundedBindingCount,
+                            .set = *set,
+                            .binding = *binding,
+                            .argumentBuffer = true,
+                            .argumentCapacity = *capacity,
+                        },
+                    .entryPoint = *entryPoint,
+                });
+            }
+            return arrays;
         }
 
         [[nodiscard]] std::optional<rachis::detail::StageComponentType> stageComponentType(NSString* name)
@@ -548,6 +662,109 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Result<std::optional<bool>> bindingUsageFlag(NSDictionary* binding)
+        {
+            id const flag = binding[@"used"];
+            if (flag == nil)
+            {
+                return std::optional<bool>{};
+            }
+            if (![flag isKindOfClass:[NSNumber class]] || ([flag doubleValue] != 0 && [flag doubleValue] != 1))
+            {
+                return std::unexpected(manifestError("Metal resource usage must be a boolean flag."));
+            }
+            return std::optional<bool>{[flag doubleValue] != 0};
+        }
+
+        [[nodiscard]] Result<bool> activeBindingIsUsed(NSDictionary* active)
+        {
+            bool sawUsage = false;
+            bool used = false;
+            const auto record = [&](NSDictionary* binding) -> Status {
+                auto flag = bindingUsageFlag(binding);
+                if (!flag)
+                {
+                    return std::unexpected(std::move(flag.error()));
+                }
+                if (flag->has_value())
+                {
+                    sawUsage = true;
+                    used = used || **flag;
+                }
+                return {};
+            };
+            if (NSDictionary* const single = dictionary(active[@"binding"]); single != nil)
+            {
+                if (auto recorded = record(single); !recorded)
+                {
+                    return std::unexpected(std::move(recorded.error()));
+                }
+            }
+            for (id item in array(active[@"bindings"]))
+            {
+                if (NSDictionary* const binding = dictionary(item); binding != nil)
+                {
+                    if (auto recorded = record(binding); !recorded)
+                    {
+                        return std::unexpected(std::move(recorded.error()));
+                    }
+                }
+            }
+            return used || !sawUsage;
+        }
+
+        [[nodiscard]] NSDictionary* findNamedParameter(NSArray* parameters, NSString* name)
+        {
+            for (id item in parameters)
+            {
+                NSDictionary* const candidate = dictionary(item);
+                if (name != nil && [string(candidate[@"name"]) isEqualToString:name])
+                {
+                    return candidate;
+                }
+            }
+            return nil;
+        }
+
+        [[nodiscard]] Status validateArgumentBufferParameter(NSDictionary* parameter,
+                                                             const MetalReflectedResource& annotation)
+        {
+            NSDictionary* const type = dictionary(parameter[@"type"]);
+            const auto elements = uintValue(type[@"elementCount"]);
+            NSDictionary* const element = dictionary(type[@"elementType"]);
+            MetalReflectedResource reflected;
+            if (![string(type[@"kind"]) isEqualToString:@"array"] || !elements || *elements != 0 || element == nil ||
+                classifyReflectedResource(element, reflected) == nil || reflected.type != annotation.type)
+            {
+                return std::unexpected(manifestError("Metal rachisArgumentBuffers entry '" + annotation.name +
+                                                     "' does not match an unbounded array of its resource type "
+                                                     "in the reflection."));
+            }
+            return {};
+        }
+
+        [[nodiscard]] bool isDrawIndexPayload(NSDictionary* type)
+        {
+            NSDictionary* element = dictionary(type[@"elementType"]);
+            if (element == nil)
+            {
+                element = dictionary(dictionary(type[@"elementVarLayout"])[@"type"]);
+            }
+            NSArray* const fields = array(element[@"fields"]);
+            if (![string(type[@"kind"]) isEqualToString:@"constantBuffer"] ||
+                ![string(element[@"kind"]) isEqualToString:@"struct"] || fields.count != 1)
+            {
+                return false;
+            }
+            NSDictionary* const field = dictionary(fields[0]);
+            NSDictionary* const fieldType = dictionary(field[@"type"]);
+            NSDictionary* const binding = bindingOfKind(field, @"uniform");
+            const auto offset = uintValue(binding[@"offset"]);
+            return [string(fieldType[@"kind"]) isEqualToString:@"scalar"] &&
+                   [string(fieldType[@"scalarType"]) isEqualToString:@"uint32"] && offset == 0U &&
+                   (binding[@"size"] == nil || uintValue(binding[@"size"]) == sizeof(std::uint32_t));
+        }
+
         [[nodiscard]] Status reflectActiveBinding(NSDictionary* root,
                                                   NSDictionary* active,
                                                   const std::vector<LogicalBindingAnnotation>& rachisBindings,
@@ -583,14 +800,12 @@ namespace rachis::metal
             {
                 return std::unexpected(manifestError("Metal reflection contains an unsupported resource mapping."));
             }
-            id const used = binding[@"used"];
-            if (used != nil &&
-                (![used isKindOfClass:[NSNumber class]] || ([used doubleValue] != 0 && [used doubleValue] != 1)))
+            auto used = bindingUsageFlag(binding);
+            if (!used)
             {
-                return std::unexpected(manifestError("Metal resource usage must be a boolean flag."));
+                return std::unexpected(std::move(used.error()));
             }
-
-            if (used != nil && ![used boolValue])
+            if (used->has_value() && !**used)
             {
                 return {};
             }
@@ -606,6 +821,21 @@ namespace rachis::metal
                 rachisBindings, [&](const auto& candidate) { return candidate.name == resource.name; });
             const LogicalBindingAnnotation* const annotation =
                 foundAnnotation != rachisBindings.end() ? &*foundAnnotation : nullptr;
+            if (annotation != nullptr && annotation->drawIndex)
+            {
+                const auto payloadBytes = uniformSize(dictionary(type[@"elementType"]));
+                if (resource.type != ShaderResourceType::uniformBuffer || resource.count != 1 ||
+                    *space != drawIndexRegisterSpace || !payloadBytes || *payloadBytes != sizeof(std::uint32_t) ||
+                    !isDrawIndexPayload(type) || resource.metalIndex >= 31 || layout.drawIndex)
+                {
+                    return std::unexpected(
+                        manifestError("Metal draw-index reflection must be one uint32 constant buffer in register "
+                                      "space 5."));
+                }
+                layout.drawIndex = true;
+                layout.drawIndexMetalIndex = resource.metalIndex;
+                return {};
+            }
             const bool isAnnotatedPushConstant = annotation != nullptr && annotation->pushConstant;
             const bool isLegacySpace4PushConstant =
                 annotation == nullptr && resource.type == ShaderResourceType::uniformBuffer && *space == 4;
@@ -657,7 +887,8 @@ namespace rachis::metal
                 return std::unexpected(
                     manifestError("The reflected Metal entry point stage does not match the request."));
             }
-            if (layout.stage == ShaderStage::compute)
+            if (layout.stage == ShaderStage::compute || layout.stage == ShaderStage::task ||
+                layout.stage == ShaderStage::mesh)
             {
                 auto workgroupSize = reflectedWorkgroupSize(entry);
                 if (!workgroupSize)
@@ -681,12 +912,115 @@ namespace rachis::metal
                 return std::unexpected(std::move(stageInterface.error()));
             }
             layout.stageInterface = std::move(*stageInterface);
+            auto argumentBuffers = parseArgumentBufferAnnotations(root);
+            if (!argumentBuffers)
+            {
+                return std::unexpected(std::move(argumentBuffers.error()));
+            }
 
+            std::vector<bool> activeArrays(argumentBuffers->size(), false);
+            const auto annotatedArray = [&](NSString* name, bool entryPoint) -> std::optional<std::size_t> {
+                const char* const utf8 = name != nil ? name.UTF8String : nullptr;
+                if (utf8 == nullptr)
+                {
+                    return std::nullopt;
+                }
+                for (std::size_t index = 0; index < argumentBuffers->size(); ++index)
+                {
+                    const auto& annotation = (*argumentBuffers)[index];
+                    if (annotation.entryPoint == entryPoint && annotation.resource.name == utf8)
+                    {
+                        return index;
+                    }
+                }
+                return std::nullopt;
+            };
+            const auto activateArray = [&](NSDictionary* parameter, std::size_t index) -> Status {
+                if (auto valid = validateArgumentBufferParameter(parameter, (*argumentBuffers)[index].resource); !valid)
+                {
+                    return valid;
+                }
+                activeArrays[index] = true;
+                return {};
+            };
+            const auto activateUsedArray = [&](NSDictionary* parameter, std::size_t index) -> Status {
+                auto used = activeBindingIsUsed(parameter);
+                if (!used)
+                {
+                    return std::unexpected(std::move(used.error()));
+                }
+                return *used ? activateArray(parameter, index) : Status{};
+            };
             for (id item in array(entry[@"bindings"]))
             {
-                if (auto reflected = reflectActiveBinding(root, dictionary(item), *rachisBindings, layout); !reflected)
+                NSDictionary* const active = dictionary(item);
+                NSString* const activeName = string(active[@"name"]);
+                auto used = activeBindingIsUsed(active);
+                if (!used)
+                {
+                    return std::unexpected(std::move(used.error()));
+                }
+                if (!*used)
+                {
+                    continue;
+                }
+                if (const auto annotated = annotatedArray(activeName, false))
+                {
+                    NSDictionary* parameter = findNamedParameter(array(root[@"parameters"]), activeName);
+                    if (parameter == nil)
+                    {
+                        parameter = findNamedParameter(array(entry[@"parameters"]), activeName);
+                    }
+                    if (auto activated = activateArray(parameter, *annotated); !activated)
+                    {
+                        return std::unexpected(std::move(activated.error()));
+                    }
+                    continue;
+                }
+                if (auto reflected = reflectActiveBinding(root, active, *rachisBindings, layout); !reflected)
                 {
                     return std::unexpected(std::move(reflected.error()));
+                }
+            }
+            for (id item in array(entry[@"parameters"]))
+            {
+                NSDictionary* const parameter = dictionary(item);
+                NSString* const parameterName = string(parameter[@"name"]);
+                auto annotated = annotatedArray(parameterName, true);
+                if (!annotated)
+                {
+                    annotated = annotatedArray(parameterName, false);
+                }
+                if (!annotated || activeArrays[*annotated])
+                {
+                    continue;
+                }
+                if (auto activated = activateUsedArray(parameter, *annotated); !activated)
+                {
+                    return std::unexpected(std::move(activated.error()));
+                }
+            }
+            if (array(entry[@"bindings"]) == nil)
+            {
+                for (id item in array(root[@"parameters"]))
+                {
+                    NSDictionary* const parameter = dictionary(item);
+                    const auto annotated = annotatedArray(string(parameter[@"name"]), false);
+                    if (!annotated || activeArrays[*annotated])
+                    {
+                        continue;
+                    }
+                    if (auto activated = activateUsedArray(parameter, *annotated); !activated)
+                    {
+                        return std::unexpected(std::move(activated.error()));
+                    }
+                }
+            }
+            for (std::size_t index = 0; index < argumentBuffers->size(); ++index)
+            {
+                if (activeArrays[index])
+                {
+                    layout.resources.push_back(std::move((*argumentBuffers)[index].resource));
                 }
             }
             return layout;
@@ -777,12 +1111,17 @@ namespace rachis::metal
                 kind = 1;
             }
             constexpr std::array<std::uint32_t, 3> limits{31, 128, 16};
+            if (resource.argumentBuffer)
+            {
+                kind = 0;
+            }
             const auto limit = limits[kind];
-            if (resource.metalIndex >= limit || resource.count == 0 || resource.count > limit - resource.metalIndex)
+            const auto slots = resource.argumentBuffer ? 1U : resource.count;
+            if (resource.metalIndex >= limit || slots == 0 || slots > limit - resource.metalIndex)
             {
                 return std::unexpected(manifestError("Reflected Metal resource range exceeds the argument table."));
             }
-            for (std::uint32_t index = resource.metalIndex; index < resource.metalIndex + resource.count; ++index)
+            for (std::uint32_t index = resource.metalIndex; index < resource.metalIndex + slots; ++index)
             {
                 if (occupied[kind][index])
                 {
@@ -877,8 +1216,18 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(valid.error()));
         }
+        if (declared.drawIndex != layout.drawIndex)
+        {
+            return std::unexpected(
+                manifestError(declared.drawIndex ? "The shader interface declares the draw index, but the Metal "
+                                                   "shader does not read it."
+                                                 : "The Metal shader reads the draw index, but the shader interface "
+                                                   "does not declare it."));
+        }
 
         MetalResolvedStageBindings resolved{};
+        resolved.usesDrawIndex = layout.drawIndex;
+        resolved.drawIndexMetalIndex = layout.drawIndexMetalIndex;
         resolved.usesPushConstants = layout.pushConstantBytes > 0;
         resolved.pushConstantBytes = layout.pushConstantBytes;
         resolved.pushConstantMetalIndex = layout.pushConstantMetalIndex;
@@ -888,6 +1237,14 @@ namespace rachis::metal
         if (layout.pushConstantBytes > 0)
         {
             occupied[0][layout.pushConstantMetalIndex] = true;
+        }
+        if (layout.drawIndex)
+        {
+            if (occupied[0][layout.drawIndexMetalIndex])
+            {
+                return std::unexpected(manifestError("Reflected Metal argument ranges collide."));
+            }
+            occupied[0][layout.drawIndexMetalIndex] = true;
         }
 
         std::vector<bool> claimedHostBinding(declared.bindings.size(), false);
@@ -911,6 +1268,8 @@ namespace rachis::metal
                 .type = resource.type,
                 .count = resource.count,
                 .metalIndex = resource.metalIndex,
+                .argumentBuffer = resource.argumentBuffer,
+                .argumentCapacity = resource.argumentCapacity,
             });
         }
         return resolved;
