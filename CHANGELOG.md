@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Metal: request `MTLTextureUsagePixelFormatView` for packed depth/stencil textures (`d24UnormS8Uint`, `d32FloatS8Uint`), whose stencil-aspect views use `X24_Stencil8` / `X32_Stencil8`, and for ETC2 RGB8A1 textures that declare their sRGB or UNORM counterpart, which Metal does not treat as a pure encoding view. Both failed Metal API validation in 0.7.0.
+- Tests: the ASTC 5x4 sRGB single-layer view check now uses a `texture2DArray` view, since a `texture2D` view of a multi-layer texture is rejected on every backend; a new portable test covers single-layer sRGB/UNORM views of every ETC2 and ASTC pair.
+
 ## 0.7.0
 
 - C ABI version 7 (`RACHIS_ABI_VERSION` 7, `librachis.so.7` / `librachis.7.dylib`):
