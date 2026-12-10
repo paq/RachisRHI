@@ -58,6 +58,8 @@ namespace rachis
         }
     }
 
+    // The sRGB or UNORM twin that Metal can view without MTLTextureUsagePixelFormatView. ETC2 RGB8A1 is
+    // absent: Metal requires the flag for its sRGB view.
     [[nodiscard]] constexpr Format metalSrgbCounterpartFormat(Format format) noexcept
     {
         switch (format)
@@ -90,10 +92,6 @@ namespace rachis
             return Format::etc2Rgb8UnormSrgb;
         case Format::etc2Rgb8UnormSrgb:
             return Format::etc2Rgb8Unorm;
-        case Format::etc2Rgb8A1Unorm:
-            return Format::etc2Rgb8A1UnormSrgb;
-        case Format::etc2Rgb8A1UnormSrgb:
-            return Format::etc2Rgb8A1Unorm;
         case Format::etc2Rgba8Unorm:
             return Format::etc2Rgba8UnormSrgb;
         case Format::etc2Rgba8UnormSrgb:
@@ -162,6 +160,12 @@ namespace rachis
     [[nodiscard]] constexpr bool metalViewFormatsNeedPixelFormatView(Format format,
                                                                      std::span<const Format> viewFormats) noexcept
     {
+        // A stencil-aspect view of a packed depth/stencil texture uses X24_Stencil8 or X32_Stencil8,
+        // which is a different pixel format even when no alternate view format is declared.
+        if (format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint)
+        {
+            return true;
+        }
         const auto counterpart = metalSrgbCounterpartFormat(format);
         return std::ranges::any_of(viewFormats, [&](Format viewFormat) {
             return viewFormat != format && (counterpart == Format::unknown || viewFormat != counterpart);
