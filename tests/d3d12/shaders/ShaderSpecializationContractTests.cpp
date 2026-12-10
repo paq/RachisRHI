@@ -211,50 +211,87 @@ TEST_CASE("cooked specialization values select an exact immutable DXIL variant",
     auto pipeline = device.createComputePipeline({.layout = *pipelineLayout, .computeShader = *shader});
     REQUIRE(pipeline.has_value());
 
+    // Pipeline specialization overrides select a different precompiled variant from the same shader library.
+    const std::array overrideTo7{rachis::SpecializationConstant::makeUnsignedInt32(0, 7)};
+    auto overriddenPipeline = device.createComputePipeline(
+        {.layout = *pipelineLayout, .computeShader = *shader, .specializationConstants = overrideTo7});
+    REQUIRE(overriddenPipeline.has_value());
+    const std::array wrongTypeOverride{rachis::SpecializationConstant::makeFloat32(0, 7.0F)};
+    auto wrongTypePipeline = device.createComputePipeline(
+        {.layout = *pipelineLayout, .computeShader = *shader, .specializationConstants = wrongTypeOverride});
+    REQUIRE_FALSE(wrongTypePipeline.has_value());
+    CHECK(wrongTypePipeline.error().code == rachis::ErrorCode::invalidArgument);
+    const std::array missingOverride{rachis::SpecializationConstant::makeUnsignedInt32(0, 99)};
+    auto missingPipeline = device.createComputePipeline(
+        {.layout = *pipelineLayout, .computeShader = *shader, .specializationConstants = missingOverride});
+    REQUIRE_FALSE(missingPipeline.has_value());
+    CHECK(missingPipeline.error().code == rachis::ErrorCode::invalidArgument);
+
+    auto directShader = device.createShaderModule({
+        .stage = rachis::ShaderStage::compute,
+        .bytecode = variant7Bytecode,
+        .entryPoint = "main",
+        .shaderInterface = rachis::test::computeShaderInterface(
+            {1, 1, 1},
+            std::array{rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 1}}),
+    });
+    REQUIRE(directShader.has_value());
+    auto directOverride = device.createComputePipeline(
+        {.layout = *pipelineLayout, .computeShader = *directShader, .specializationConstants = overrideTo7});
+    REQUIRE_FALSE(directOverride.has_value());
+    CHECK(directOverride.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(device.destroyShaderModule(*directShader).has_value());
+
     REQUIRE(device.destroyShaderLibrary(*library).has_value());
     REQUIRE(device.destroyShaderModule(*shader).has_value());
     REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
     REQUIRE(device.destroyBindingLayout(*bindingLayout).has_value());
 
-    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
-    REQUIRE(command.has_value());
-    REQUIRE(device
-                .bufferBarrier(*command,
-                               {
-                                   .buffer = *storage,
-                                   .stagesBefore = rachis::PipelineStage::all,
-                                   .stagesAfter = rachis::PipelineStage::computeShader,
-                                   .accessBefore = rachis::Access::common,
-                                   .accessAfter = rachis::Access::unorderedAccess,
-                               })
-                .has_value());
-    REQUIRE(device.bindComputePipeline(*command, *pipeline).has_value());
-    REQUIRE(device.bindComputeBindingSet(*command, 0, *bindingSet).has_value());
-    REQUIRE(device.dispatch(*command, 1).has_value());
-    REQUIRE(device
-                .bufferBarrier(*command,
-                               {
-                                   .buffer = *storage,
-                                   .stagesBefore = rachis::PipelineStage::computeShader,
-                                   .stagesAfter = rachis::PipelineStage::copy,
-                                   .accessBefore = rachis::Access::unorderedAccess,
-                                   .accessAfter = rachis::Access::copySource,
-                               })
-                .has_value());
-    REQUIRE(
-        device.copyBuffer(*command, {.source = *storage, .destination = *readback, .size = outputSize}).has_value());
+    const auto runAndRead = [&](rachis::PipelineHandle targetPipeline) {
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+        REQUIRE(command.has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *storage,
+                                       .stagesBefore = rachis::PipelineStage::all,
+                                       .stagesAfter = rachis::PipelineStage::computeShader,
+                                       .accessBefore = rachis::Access::common,
+                                       .accessAfter = rachis::Access::unorderedAccess,
+                                   })
+                    .has_value());
+        REQUIRE(device.bindComputePipeline(*command, targetPipeline).has_value());
+        REQUIRE(device.bindComputeBindingSet(*command, 0, *bindingSet).has_value());
+        REQUIRE(device.dispatch(*command, 1).has_value());
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   {
+                                       .buffer = *storage,
+                                       .stagesBefore = rachis::PipelineStage::computeShader,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::unorderedAccess,
+                                       .accessAfter = rachis::Access::copySource,
+                                   })
+                    .has_value());
+        REQUIRE(device.copyBuffer(*command, {.source = *storage, .destination = *readback, .size = outputSize})
+                    .has_value());
+        auto submitted = device.submit(std::move(*command));
+        REQUIRE(submitted.has_value());
+        REQUIRE(device.wait(*submitted).has_value());
+        auto mapped = device.mapBuffer(*readback);
+        REQUIRE(mapped.has_value());
+        std::uint32_t value = 0;
+        std::memcpy(&value, mapped->data, sizeof(value));
+        REQUIRE(device.unmapBuffer(*readback).has_value());
+        return value;
+    };
+
+    CHECK(runAndRead(*pipeline) == 13);
+    CHECK(runAndRead(*overriddenPipeline) == 7);
+
+    REQUIRE(device.destroyPipeline(*overriddenPipeline).has_value());
     REQUIRE(device.destroyPipeline(*pipeline).has_value());
     REQUIRE(device.destroyBindingSet(*bindingSet).has_value());
     REQUIRE(device.destroyBuffer(*storage).has_value());
-
-    auto submitted = device.submit(std::move(*command));
-    REQUIRE(submitted.has_value());
-    REQUIRE(device.wait(*submitted).has_value());
-    auto mapped = device.mapBuffer(*readback);
-    REQUIRE(mapped.has_value());
-    std::uint32_t value = 0;
-    std::memcpy(&value, mapped->data, sizeof(value));
-    CHECK(value == 13);
-    REQUIRE(device.unmapBuffer(*readback).has_value());
     REQUIRE(device.destroyBuffer(*readback).has_value());
 }

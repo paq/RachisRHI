@@ -115,13 +115,18 @@ namespace rachis::metal
                 return nil;
             }
             const std::uint32_t onlySet = stageBindings.resources.front().set;
-            const bool reusableSingleSet = onlySet < versions.size() && versions[onlySet] != nullptr &&
-                                           versions[onlySet]->table != nil &&
-                                           std::ranges::all_of(
-                                               stageBindings.resources,
-                                               [&](const MetalResolvedResourceBinding& res) {
-                                                   return res.set == onlySet && res.metalIndex == res.binding;
-                                               });
+            if (onlySet >= versions.size() || versions[onlySet] == nullptr || versions[onlySet]->table == nil)
+            {
+                return nil;
+            }
+            const auto& slots = versions[onlySet]->slots;
+            const bool reusableSingleSet =
+                std::ranges::all_of(stageBindings.resources, [&](const MetalResolvedResourceBinding& res) {
+                    return res.set == onlySet && std::ranges::any_of(slots, [&](const MetalBindingSlot& slot) {
+                               return slot.binding == res.binding && slot.arrayElement == 0 &&
+                                      slot.metalIndex == res.metalIndex;
+                           });
+                });
             if (reusableSingleSet)
             {
                 return versions[onlySet]->table;

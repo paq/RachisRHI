@@ -781,4 +781,59 @@ namespace rachis::detail
         return {};
     }
 
+    [[nodiscard]] inline bool isEmptyShaderInterface(const ShaderInterfaceDesc& shaderInterface) noexcept
+    {
+        return shaderInterface.bindings.empty() && shaderInterface.pushConstants.empty() &&
+               shaderInterface.vertexInputLocations.empty() && !shaderInterface.workgroupSize.has_value() &&
+               !shaderInterface.shaderRecordConstants.has_value() && !shaderInterface.drawIndex;
+    }
+
+    [[nodiscard]] inline Status validateShaderModuleCode(const ShaderModuleDesc& desc)
+    {
+        switch (desc.codeFormat)
+        {
+        case ShaderCodeFormat::native:
+        case ShaderCodeFormat::spirv:
+        case ShaderCodeFormat::metalSource:
+            break;
+        default:
+            return std::unexpected(Error{ErrorCode::invalidArgument, 0, "The shader code format is invalid."});
+        }
+        if (desc.codeFormat != ShaderCodeFormat::native && desc.library.isValid())
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A shader module created from a library takes native code; set codeFormat to native.",
+            });
+        }
+        if (desc.codeFormat != ShaderCodeFormat::metalSource &&
+            (!desc.metalSource.bindings.empty() || desc.metalSource.pushConstantBufferIndex != 0 ||
+             desc.metalSource.stageInterface.has_value()))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "Only a shader module with Metal Shading Language source takes a Metal source interface.",
+            });
+        }
+        if (desc.reflectInterface && !isEmptyShaderInterface(desc.shaderInterface))
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A shader module that derives its interface from its code must leave shaderInterface empty.",
+            });
+        }
+        if (desc.reflectInterface && desc.codeFormat == ShaderCodeFormat::metalSource)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A Metal Shading Language module cannot derive its interface; declare shaderInterface.",
+            });
+        }
+        return {};
+    }
+
 } // namespace rachis::detail

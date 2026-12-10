@@ -2472,6 +2472,10 @@ namespace rachis
                     "Cannot create a shader module on an invalid device.",
                 });
             }
+            if (auto valid = detail::validateShaderModuleCode(desc); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
             if (auto valid = detail::validateShaderDrawIndex(desc, backend_->capabilities()); !valid)
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));

@@ -149,6 +149,9 @@ set(rachis_fetched_dependencies)
 if(RACHIS_ENABLE_VULKAN)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisVulkanDependencies.cmake")
 endif()
+if(RACHIS_ENABLE_METAL OR RACHIS_ENABLE_D3D12)
+    include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisSpirvCross.cmake")
+endif()
 
 include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisShaderCooking.cmake")
 set(rachis_shader_compiler_targets)
@@ -1617,8 +1620,10 @@ add_library(RachisRHID3D12 STATIC
     src/D3D12/D3D12ResourceCopies.cpp
     src/D3D12/D3D12Sampler.cpp
     src/D3D12/D3D12SparseAndFeedback.cpp
+    src/D3D12/D3D12SpirvTranslation.cpp
     src/D3D12/D3D12Swapchain.cpp
     src/D3D12/D3D12View.cpp
+    $<TARGET_OBJECTS:RachisSpirvCross>
     "${rachis_generate_mipmaps_1d_header}"
     "${rachis_generate_mipmaps_header}"
     "${rachis_generate_mipmaps_3d_header}"
@@ -1634,6 +1639,7 @@ target_include_directories(RachisRHID3D12
     PRIVATE
         "${rachis_rhi_source_dir}"
         "${rachis_rhi_generated_dir}"
+        "$<BUILD_INTERFACE:$<TARGET_PROPERTY:RachisSpirvCross,INTERFACE_INCLUDE_DIRECTORIES>>"
 )
 
 target_compile_definitions(RachisRHID3D12
@@ -1642,6 +1648,7 @@ target_compile_definitions(RachisRHID3D12
         WIN32_LEAN_AND_MEAN
         NOMINMAX
         NOGDI
+        ${rachis_spirv_cross_definitions}
 )
 
 if(RACHIS_ENABLE_DEBUG_MARKERS)
@@ -1743,7 +1750,9 @@ if(RACHIS_ENABLE_METAL)
         src/Metal/MetalQueries.mm
         src/Metal/MetalResources.mm
         src/Metal/MetalShaderManifest.mm
+        src/Metal/MetalSpirvTranslation.cpp
         src/Metal/MetalSwapchain.mm
+        $<TARGET_OBJECTS:RachisSpirvCross>
         "${rachis_rhi_metallib_dir}/RachisGenerateMipmaps2D.pnms.h"
         "${rachis_rhi_metallib_dir}/RachisGenerateMipmaps3D.pnms.h"
     )
@@ -1754,6 +1763,7 @@ if(RACHIS_ENABLE_METAL)
         PRIVATE
             "${rachis_rhi_source_dir}"
             "${rachis_rhi_metallib_dir}"
+            "$<BUILD_INTERFACE:$<TARGET_PROPERTY:RachisSpirvCross,INTERFACE_INCLUDE_DIRECTORIES>>"
     )
     if(TARGET RachisRHIMetalShaders)
         add_dependencies(RachisRHIMetal RachisRHIMetalShaders)
@@ -1763,6 +1773,7 @@ if(RACHIS_ENABLE_METAL)
             RACHIS_ENABLE_D3D12=0
             RACHIS_ENABLE_VULKAN=0
             RACHIS_ENABLE_METAL=1
+            ${rachis_spirv_cross_definitions}
     )
     target_compile_options(RachisRHIMetal PRIVATE $<$<COMPILE_LANGUAGE:OBJCXX>:-fobjc-arc>)
     target_link_libraries(RachisRHIMetal
@@ -2701,6 +2712,7 @@ if(rachis_build_tests)
         tests/portable/PortableViewFormatContractTests.cpp
         tests/portable/PortablePipelineRelaxationContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
+        tests/portable/RuntimeShaderModuleTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
         tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
         tests/vulkan/binding/VulkanUpdateAfterBindContractTests.cpp
@@ -3019,6 +3031,7 @@ if(rachis_build_tests)
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/PortablePipelineRelaxationContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
+            tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
             tests/vulkan/binding/VulkanDescriptorIndexingContractTests.cpp
             tests/vulkan/binding/VulkanUpdateAfterBindContractTests.cpp
@@ -3192,6 +3205,7 @@ if(rachis_build_tests)
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/PortablePipelineRelaxationContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
+            tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/internals/VulkanCachingAndRetentionContractTests.cpp
             tests/vulkan/internals/VulkanDispatchTableContractTests.cpp
             tests/vulkan/internals/VulkanOptionalFeatureContractTests.cpp
