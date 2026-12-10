@@ -149,7 +149,7 @@ set(rachis_fetched_dependencies)
 if(RACHIS_ENABLE_VULKAN)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisVulkanDependencies.cmake")
 endif()
-if(RACHIS_ENABLE_METAL)
+if(RACHIS_ENABLE_METAL OR RACHIS_ENABLE_D3D12)
     include("${CMAKE_CURRENT_SOURCE_DIR}/cmake/RachisSpirvCross.cmake")
 endif()
 
@@ -1620,8 +1620,10 @@ add_library(RachisRHID3D12 STATIC
     src/D3D12/D3D12ResourceCopies.cpp
     src/D3D12/D3D12Sampler.cpp
     src/D3D12/D3D12SparseAndFeedback.cpp
+    src/D3D12/D3D12SpirvTranslation.cpp
     src/D3D12/D3D12Swapchain.cpp
     src/D3D12/D3D12View.cpp
+    $<TARGET_OBJECTS:RachisSpirvCross>
     "${rachis_generate_mipmaps_1d_header}"
     "${rachis_generate_mipmaps_header}"
     "${rachis_generate_mipmaps_3d_header}"
@@ -1637,6 +1639,7 @@ target_include_directories(RachisRHID3D12
     PRIVATE
         "${rachis_rhi_source_dir}"
         "${rachis_rhi_generated_dir}"
+        "$<BUILD_INTERFACE:$<TARGET_PROPERTY:RachisSpirvCross,INTERFACE_INCLUDE_DIRECTORIES>>"
 )
 
 target_compile_definitions(RachisRHID3D12
@@ -1645,6 +1648,7 @@ target_compile_definitions(RachisRHID3D12
         WIN32_LEAN_AND_MEAN
         NOMINMAX
         NOGDI
+        ${rachis_spirv_cross_definitions}
 )
 
 if(RACHIS_ENABLE_DEBUG_MARKERS)

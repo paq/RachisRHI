@@ -5361,17 +5361,19 @@ TEST_CASE("C ABI creates SPIR-V compute modules at run time with derived interfa
     shaderDesc.specialization_constant_count = 1;
     rachis_handle shader = 0;
     const auto created = rachis_shader_module_create(device.get(), &shaderDesc, &shader, &error);
-    if (RACHIS_SMOKE_BACKEND == RACHIS_BACKEND_D3D12)
-    {
-        CHECK(created == RACHIS_STATUS_UNSUPPORTED);
-        return;
-    }
     requireOk(created, error);
+
+    rachis_shader_module_interface invalidLocations{};
+    invalidLocations.struct_size = sizeof(invalidLocations);
+    invalidLocations.vertex_input_location_capacity = 1;
+    CHECK(rachis_shader_module_get_interface(device.get(), shader, &invalidLocations, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
 
     rachis_shader_module_interface countOnly{};
     countOnly.struct_size = sizeof(countOnly);
     requireOk(rachis_shader_module_get_interface(device.get(), shader, &countOnly, &error), error);
     CHECK(countOnly.binding_count == 2);
+    CHECK(countOnly.vertex_input_location_count == 0);
     CHECK(countOnly.workgroup_x == valueCount);
 
     std::array<rachis_shader_binding_requirement, 2> truncated{};
@@ -5443,7 +5445,6 @@ TEST_CASE("C ABI creates SPIR-V compute modules at run time with derived interfa
     writes[1].binding = 40;
     writes[1].buffer = storage;
     writes[1].size = outputSize;
-    writes[1].structure_byte_stride = sizeof(std::uint32_t);
     rachis_binding_set_desc setDesc{};
     setDesc.struct_size = sizeof(setDesc);
     setDesc.abi_version = RACHIS_ABI_VERSION;
@@ -5514,6 +5515,51 @@ TEST_CASE("C ABI creates SPIR-V compute modules at run time with derived interfa
     {
         requireOk(rachis_buffer_destroy(device.get(), buffer, &error), error);
     }
+
+    // Verify vertex_input_locations query (count-only, truncated, and full) on a vertex shader module.
+    std::ifstream vertexInput{RACHIS_CABI_INDEXED_VERTEX_PATH, std::ios::binary};
+    const std::vector<char> vertexBytecode{std::istreambuf_iterator<char>{vertexInput},
+                                           std::istreambuf_iterator<char>{}};
+    REQUIRE_FALSE(vertexBytecode.empty());
+    const std::array<std::uint32_t, 2> expectedLocations{0U, 1U};
+    rachis_shader_module_desc vertexDesc{};
+    vertexDesc.struct_size = sizeof(vertexDesc);
+    vertexDesc.abi_version = RACHIS_ABI_VERSION;
+    vertexDesc.stage = RACHIS_SHADER_VERTEX;
+    vertexDesc.bytecode = vertexBytecode.data();
+    vertexDesc.bytecode_size = vertexBytecode.size();
+    vertexDesc.entry_point = "vertexMain";
+    vertexDesc.vertex_input_locations = expectedLocations.data();
+    vertexDesc.vertex_input_location_count = static_cast<std::uint32_t>(expectedLocations.size());
+    rachis_handle vertexShader = 0;
+    requireOk(rachis_shader_module_create(device.get(), &vertexDesc, &vertexShader, &error), error);
+
+    rachis_shader_module_interface vertexCountOnly{};
+    vertexCountOnly.struct_size = sizeof(vertexCountOnly);
+    requireOk(rachis_shader_module_get_interface(device.get(), vertexShader, &vertexCountOnly, &error), error);
+    CHECK(vertexCountOnly.vertex_input_location_count == 2);
+
+    std::array<std::uint32_t, 2> truncatedLocs{0x55U, 0xAAU};
+    rachis_shader_module_interface vertexTruncated{};
+    vertexTruncated.struct_size = sizeof(vertexTruncated);
+    vertexTruncated.vertex_input_locations = truncatedLocs.data();
+    vertexTruncated.vertex_input_location_capacity = 1;
+    requireOk(rachis_shader_module_get_interface(device.get(), vertexShader, &vertexTruncated, &error), error);
+    CHECK(vertexTruncated.vertex_input_location_count == 2);
+    CHECK(truncatedLocs[0] == 0U);
+    CHECK(truncatedLocs[1] == 0xAAU);
+
+    std::array<std::uint32_t, 4> fullLocs{};
+    rachis_shader_module_interface vertexFull{};
+    vertexFull.struct_size = sizeof(vertexFull);
+    vertexFull.vertex_input_locations = fullLocs.data();
+    vertexFull.vertex_input_location_capacity = static_cast<std::uint32_t>(fullLocs.size());
+    requireOk(rachis_shader_module_get_interface(device.get(), vertexShader, &vertexFull, &error), error);
+    REQUIRE(vertexFull.vertex_input_location_count == 2);
+    CHECK(fullLocs[0] == 0U);
+    CHECK(fullLocs[1] == 1U);
+
+    requireOk(rachis_shader_module_destroy(device.get(), vertexShader, &error), error);
     requireNoValidationErrors(device.get(), error);
 }
 

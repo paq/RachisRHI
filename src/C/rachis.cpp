@@ -3255,6 +3255,10 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader interface binding array");
             }
+            if (!validArray(output->vertex_input_locations, output->vertex_input_location_capacity))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader interface vertex location array");
+            }
             std::scoped_lock const lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
@@ -3283,6 +3287,13 @@ extern "C"
                 };
             }
             output->binding_count = bindingCount;
+            const auto locationCount = static_cast<std::uint32_t>(snapshot->vertexInputLocations.size());
+            const auto writtenLocations = std::min(locationCount, output->vertex_input_location_capacity);
+            for (std::uint32_t i = 0; i < writtenLocations; ++i)
+            {
+                output->vertex_input_locations[i] = snapshot->vertexInputLocations[i];
+            }
+            output->vertex_input_location_count = locationCount;
             std::uint32_t pushConstantSize = 0;
             for (const auto& range : snapshot->pushConstants)
             {

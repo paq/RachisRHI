@@ -8,6 +8,7 @@
 #include "D3D12/D3D12Query.h"
 #include "D3D12/D3D12RootSignaturePolicy.h"
 #include "D3D12/D3D12RuntimePolicies.h"
+#include "D3D12/D3D12SpirvTranslation.h"
 #include "D3D12/D3D12TestHooks.h"
 #include "D3D12/D3D12VertexInput.h"
 #include "Internal/VertexInputValidation.h"
@@ -28,6 +29,7 @@
 #include <iomanip>
 #include <iterator>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <new>
@@ -108,12 +110,24 @@ namespace rachis::d3d12
         bool drawIndex = false;
     };
 
+    struct D3D12SpirvModuleState final
+    {
+        std::vector<std::uint32_t> words;
+        std::string entryPoint;
+        std::vector<D3D12SpirvSpecializationConstant> declaredConstants;
+        std::vector<std::uint32_t> interfaceShapingSpecIds;
+        mutable std::mutex cacheMutex;
+        mutable std::map<SpecializationSet, std::shared_ptr<const ShaderBytecode>> specializedBytecodes;
+    };
+
     struct ShaderModuleRecord final
     {
         ShaderStage stage = ShaderStage::none;
         ShaderBytecode directBytecode;
+        std::shared_ptr<const ShaderBytecode> ownedSpecializedBytecode;
         const ShaderBytecode* bytecode = nullptr;
         std::shared_ptr<ShaderLibraryRecord> library;
+        std::shared_ptr<D3D12SpirvModuleState> spirv;
         std::string entryPoint;
         std::string label;
         ShaderInterfaceRecord shaderInterface;
@@ -246,18 +260,23 @@ namespace rachis::d3d12
 
     struct OwnedComputePipelineDesc final
     {
-        explicit OwnedComputePipelineDesc(const ComputePipelineDesc& source) : desc(source), label(source.label)
+        explicit OwnedComputePipelineDesc(const ComputePipelineDesc& source)
+            : desc(source),
+              specializationConstants(source.specializationConstants.begin(), source.specializationConstants.end()),
+              label(source.label)
         {
         }
 
         [[nodiscard]] ComputePipelineDesc view() const
         {
             auto result = desc;
+            result.specializationConstants = specializationConstants;
             result.label = label;
             return result;
         }
 
         ComputePipelineDesc desc;
+        std::vector<SpecializationConstant> specializationConstants;
         std::string label;
     };
 
@@ -267,6 +286,7 @@ namespace rachis::d3d12
             : desc(source), colorTargets(source.colorTargets.begin(), source.colorTargets.end()),
               streamOutputEntries(source.streamOutputEntries.begin(), source.streamOutputEntries.end()),
               streamOutputStrides(source.streamOutputBufferStrides.begin(), source.streamOutputBufferStrides.end()),
+              specializationConstants(source.specializationConstants.begin(), source.specializationConstants.end()),
               label(source.label)
         {
             attributes.reserve(source.vertexBuffers.size());
@@ -294,6 +314,7 @@ namespace rachis::d3d12
             result.colorTargets = colorTargets;
             result.streamOutputEntries = streamOutputEntries;
             result.streamOutputBufferStrides = streamOutputStrides;
+            result.specializationConstants = specializationConstants;
             result.label = label;
             return result;
         }
@@ -304,6 +325,7 @@ namespace rachis::d3d12
         std::vector<ColorTargetState> colorTargets;
         std::vector<StreamOutputEntry> streamOutputEntries;
         std::vector<std::uint32_t> streamOutputStrides;
+        std::vector<SpecializationConstant> specializationConstants;
         std::string label;
     };
 

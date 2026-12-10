@@ -1102,6 +1102,9 @@ extern "C"
         rachis_shader_binding_requirement* bindings;
         uint32_t binding_capacity;
         uint32_t binding_count;
+        uint32_t* vertex_input_locations;
+        uint32_t vertex_input_location_capacity;
+        uint32_t vertex_input_location_count;
         uint32_t push_constant_size;
         uint32_t workgroup_x;
         uint32_t workgroup_y;

@@ -22,7 +22,7 @@ Building RachisRHI requires:
 - **Ninja** (repository presets use the `Ninja Multi-Config` generator)
 - **A C++23 compiler** (on Windows, run CMake from an **x64 Visual Studio developer shell**)
 
-RachisRHI compiles its internal shaders at build time and invokes a runtime shader compiler only for [runtime shader modules](using.md#runtime-shader-modules) on Metal. Consuming an installed package requires shader tools only if your project calls `rachis_add_shader` (see [Shaders](using.md#shaders)).
+RachisRHI compiles its internal shaders at build time and invokes a runtime shader compiler only for [runtime shader modules](using.md#runtime-shader-modules) (Metal `newLibraryWithSource`, and dynamically loaded `dxcompiler.dll` on Direct3D 12). Consuming an installed package requires build-time shader tools only if your project calls `rachis_add_shader` (see [Shaders](using.md#shaders)).
 
 | Backend | Required build tools |
 | --- | --- |
@@ -35,7 +35,7 @@ RachisRHI compiles its internal shaders at build time and invokes a runtime shad
 - **`slangc` lookup order:** CMake checks the `SLANGC` environment variable first, then `PATH`, then the SDK referenced by `VULKAN_SDK`.
 - **Linux presentation tests:** Require `wayland-scanner` and development packages for `wayland-client`, `xcb`, and `wayland-protocols`.
 
-During configuration, CMake downloads pinned revisions of Vulkan-Headers, volk, Vulkan Memory Allocator, D3D12 Memory Allocator, WinPixEventRuntime, SPIRV-Cross (Metal builds), and (when tests are enabled and Catch2 is not already installed) Catch2. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+During configuration, CMake downloads pinned revisions of Vulkan-Headers, volk, Vulkan Memory Allocator, D3D12 Memory Allocator, WinPixEventRuntime, SPIRV-Cross (Metal and Direct3D 12 builds), and (when tests are enabled and Catch2 is not already installed) Catch2. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ### Nix development shell
 

@@ -63,7 +63,8 @@ namespace
 
     [[nodiscard]] bool runsSpirv(rachis::Backend backend) noexcept
     {
-        return backend == rachis::Backend::vulkan || backend == rachis::Backend::metal;
+        return backend == rachis::Backend::d3d12 || backend == rachis::Backend::vulkan ||
+               backend == rachis::Backend::metal;
     }
 
     template<std::size_t Count>
@@ -424,7 +425,7 @@ namespace
                 rachis::BindingWrite{.binding = 13, .resource = rachis::BufferBinding{.buffer = params}},
                 rachis::BindingWrite{
                     .binding = 40,
-                    .resource = rachis::BufferBinding{.buffer = output, .structureByteStride = sizeof(std::uint32_t)},
+                    .resource = rachis::BufferBinding{.buffer = output},
                 },
             };
             const auto set = createSet(device, layout, 0, writes);

@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- C ABI version 8 (`RACHIS_ABI_VERSION` 8, `librachis.so.8` / `librachis.8.dylib`):
+  - Runtime shader modules (`RACHIS_SHADER_CODE_SPIRV`, `RACHIS_SHADER_CODE_METAL_SOURCE`, `reflect_interface`, `metal_source_bindings`, `metal_push_constant_buffer_index`), module and pipeline `specialization_constants` (`RACHIS_SPECIALIZATION_*`), and `rachis_shader_module_get_interface` (including `bindings` and `vertex_input_locations`).
+- Runtime shader modules and per-pipeline specialization constants across all backends (`ShaderModuleDesc::codeFormat`, `reflectInterface`, `metalSource`, and `specializationConstants` on `ComputePipelineDesc` and `GraphicsPipelineDesc`):
+  - **Vulkan:** runtime SPIR-V and interface reflection, format-checked module/pipeline specialization constants, rejecting overrides that reshape workgroup or array sizes.
+  - **Metal:** SPIRV-Cross translation of runtime SPIR-V to MSL and runtime MSL compilation via `newLibraryWithSource`, dense argument-table slot assignment for sparse bindings, and per-pipeline `MTLFunctionConstantValues`.
+  - **Direct3D 12:** SPIRV-Cross translation of runtime SPIR-V to HLSL and compilation to DXIL via dynamically loaded `dxcompiler.dll` (with per-module DXIL caching for pipeline specialization overrides), plus `ShaderLibrary` variant lookup for pipeline specialization overrides on cooked DXIL modules.
+
 ## 0.7.1
 
 - Metal: request `MTLTextureUsagePixelFormatView` for packed depth/stencil textures (`d24UnormS8Uint`, `d32FloatS8Uint`), whose stencil-aspect views use `X24_Stencil8` / `X32_Stencil8`, and for ETC2 RGB8A1 textures that declare their sRGB or UNORM counterpart, which Metal does not treat as a pure encoding view. Both failed Metal API validation in 0.7.0.
