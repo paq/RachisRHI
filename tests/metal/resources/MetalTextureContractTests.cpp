@@ -133,12 +133,20 @@ TEST_CASE("Metal requests PixelFormatView only for view formats that change more
     CHECK_FALSE(needsFlag(Format::bgra8UnormSrgb, {Format::bgra8Unorm}));
     CHECK_FALSE(needsFlag(Format::bgra8Unorm, {Format::bgra8UnormSrgb}));
     CHECK_FALSE(needsFlag(Format::bc7RgbaUnormSrgb, {Format::bc7RgbaUnorm}));
+    CHECK_FALSE(needsFlag(Format::etc2Rgb8Unorm, {Format::etc2Rgb8UnormSrgb}));
+    CHECK_FALSE(needsFlag(Format::astc5x4UnormSrgb, {Format::astc5x4Unorm}));
+    CHECK(needsFlag(Format::etc2Rgb8A1Unorm, {Format::etc2Rgb8A1UnormSrgb}));
+    CHECK(needsFlag(Format::etc2Rgb8A1UnormSrgb, {Format::etc2Rgb8A1Unorm}));
 
     CHECK(needsFlag(Format::rgba8UnormSrgb, {Format::bgra8Unorm}));
     CHECK(needsFlag(Format::rgba8Unorm, {Format::bgra8UnormSrgb}));
     CHECK(needsFlag(Format::rgba8UnormSrgb, {Format::rgba8Unorm, Format::rgba8Uint}));
     CHECK(needsFlag(Format::r32Float, {Format::r32Uint}));
     CHECK(needsFlag(Format::bc1RgbaUnormSrgb, {Format::bc3RgbaUnorm}));
+    CHECK(needsFlag(Format::d24UnormS8Uint, {}));
+    CHECK(needsFlag(Format::d32FloatS8Uint, {}));
+    CHECK_FALSE(needsFlag(Format::d32Float, {}));
+    CHECK_FALSE(needsFlag(Format::d16Unorm, {}));
 
     for (std::size_t texture = 0; texture < formatCount; ++texture)
     {
@@ -151,7 +159,9 @@ TEST_CASE("Metal requests PixelFormatView only for view formats that change more
                 continue;
             }
             CAPTURE(texture, view);
-            CHECK_FALSE(needsFlag(textureFormat, {viewFormat}));
+            const bool etc2PunchThrough =
+                textureFormat == Format::etc2Rgb8A1Unorm || textureFormat == Format::etc2Rgb8A1UnormSrgb;
+            CHECK(needsFlag(textureFormat, {viewFormat}) == etc2PunchThrough);
         }
     }
 }
@@ -217,6 +227,9 @@ TEST_CASE("Metal static format capability table covers compressed, depth, intege
             .label = "D24S8 aspect views",
         });
         REQUIRE(packed);
+        const auto packedNative = rachis::metal::boundTextureNativeState(*packed);
+        REQUIRE(packedNative.has_value());
+        CHECK(packedNative->pixelFormatView);
         auto stencilView = device.createTextureView({.texture = *packed, .aspect = rachis::TextureAspect::stencil});
         if (!stencilView)
         {
@@ -241,6 +254,9 @@ TEST_CASE("Metal static format capability table covers compressed, depth, intege
         .label = "D32S8 aspect views",
     });
     REQUIRE(floatPacked);
+    const auto floatPackedNative = rachis::metal::boundTextureNativeState(*floatPacked);
+    REQUIRE(floatPackedNative.has_value());
+    CHECK(floatPackedNative->pixelFormatView);
     for (const auto aspect : {rachis::TextureAspect::depth, rachis::TextureAspect::stencil})
     {
         CAPTURE(static_cast<int>(aspect));

@@ -5,6 +5,10 @@
 #include "RhiTestSupport.h"
 #include "TexelLoad.h"
 
+#if defined(__APPLE__) && defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+#include "Metal/MetalTestHooks.h"
+#endif
+
 #include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
@@ -586,11 +590,13 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
         const auto astc5x4Props = device.queryFormatProperties(rachis::Format::astc5x4Unorm);
         if (rachis::hasAll(astc5x4Props.features, sampledCopyFeatures))
         {
+            // The edge copies target a middle layer: the Vulkan synchronization validation layer misreports
+            // hazards for a partial-block copy that ends at the last layer of a compressed array texture.
             const std::array viewFormats{rachis::Format::astc5x4UnormSrgb};
             auto edgeTex = device.createTexture({
                 .width = 13,
                 .height = 9,
-                .depthOrArrayLayers = 2,
+                .depthOrArrayLayers = 3,
                 .format = rachis::Format::astc5x4Unorm,
                 .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copySource |
                          rachis::TextureUsage::copyDestination,
@@ -600,10 +606,12 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
             auto srgbView = device.createTextureView({
                 .texture = *edgeTex,
                 .usage = rachis::TextureViewUsage::sampled,
+                .dimension = rachis::TextureViewDimension::texture2DArray,
                 .format = rachis::Format::astc5x4UnormSrgb,
                 .firstArrayLayer = 1,
                 .arrayLayerCount = 1,
             });
+            INFO("createTextureView: " << (srgbView ? std::string{} : srgbView.error().message));
             REQUIRE(srgbView.has_value());
 
             auto badInterior =
@@ -658,7 +666,7 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
             auto srgbPartner = device.createTexture({
                 .width = 13,
                 .height = 9,
-                .depthOrArrayLayers = 2,
+                .depthOrArrayLayers = 3,
                 .format = rachis::Format::astc5x4UnormSrgb,
                 .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copySource |
                          rachis::TextureUsage::copyDestination,
@@ -806,6 +814,110 @@ TEST_CASE("Portable ETC2, EAC, and ASTC formats report support and reject creati
                 CHECK(supported == compressedFormats.size());
             }
         }
+        const auto counts = device.diagnosticCounts();
+        CHECK(counts.errors == 0);
+        CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("Portable ETC2 and ASTC textures create single-layer views in their sRGB or UNORM counterpart",
+          RACHIS_FORMAT_CONTRACT_TAGS)
+{
+    for (const auto& backend : portableBackends())
+    {
+        CAPTURE(backend.name);
+        auto maybeDevice = createDeviceOrSkip(backend);
+        if (!maybeDevice)
+        {
+            continue;
+        }
+        auto& device = *maybeDevice;
+        std::uint32_t pairs = 0;
+        for (const auto& format : compressedFormats)
+        {
+            const auto counterpart = std::ranges::find_if(compressedFormats, [&](const CompressedFormat& other) {
+                return other.format != format.format &&
+                       rachis::isTextureViewFormatCompatible(format.format, other.format);
+            });
+            if (counterpart == compressedFormats.end())
+            {
+                continue;
+            }
+            ++pairs;
+            CAPTURE(static_cast<unsigned int>(format.format), static_cast<unsigned int>(counterpart->format));
+            CHECK(counterpart->blockWidth == format.blockWidth);
+            CHECK(counterpart->blockHeight == format.blockHeight);
+            CHECK(counterpart->bytesPerBlock == format.bytesPerBlock);
+            CHECK(rachis::isTextureViewFormatCompatible(counterpart->format, format.format));
+            if (!rachis::hasAll(device.queryFormatProperties(format.format).features, sampledCopyFeatures) ||
+                !rachis::hasAll(device.queryFormatProperties(counterpart->format).features,
+                                rachis::FormatFeature::sampled))
+            {
+                continue;
+            }
+
+            const std::array viewFormats{counterpart->format};
+            const std::uint32_t width = format.blockWidth * 2 + 1;
+            const std::uint32_t height = format.blockHeight + 1;
+            auto layered = device.createTexture({
+                .width = width,
+                .height = height,
+                .depthOrArrayLayers = 2,
+                .format = format.format,
+                .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copyDestination,
+                .viewFormats = viewFormats,
+            });
+            INFO("createTexture: " << (layered ? std::string{} : layered.error().message));
+            REQUIRE(layered.has_value());
+#if defined(__APPLE__) && defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+            if (backend.desc.backend == rachis::Backend::metal)
+            {
+                const auto native = rachis::metal::boundTextureNativeState(*layered);
+                REQUIRE(native.has_value());
+                CHECK(native->pixelFormatView == (format.format == rachis::Format::etc2Rgb8A1Unorm ||
+                                                  format.format == rachis::Format::etc2Rgb8A1UnormSrgb));
+            }
+#endif
+            for (std::uint32_t layer = 0; layer < 2; ++layer)
+            {
+                CAPTURE(layer);
+                auto view = device.createTextureView({
+                    .texture = *layered,
+                    .dimension = rachis::TextureViewDimension::texture2DArray,
+                    .format = counterpart->format,
+                    .firstArrayLayer = layer,
+                    .arrayLayerCount = 1,
+                });
+                INFO("createTextureView: " << (view ? std::string{} : view.error().message));
+                REQUIRE(view.has_value());
+                REQUIRE(device.destroyTextureView(*view).has_value());
+            }
+            auto flatOfLayered = device.createTextureView({
+                .texture = *layered,
+                .dimension = rachis::TextureViewDimension::texture2D,
+                .format = counterpart->format,
+                .firstArrayLayer = 1,
+                .arrayLayerCount = 1,
+            });
+            REQUIRE_FALSE(flatOfLayered.has_value());
+            CHECK(flatOfLayered.error().code == rachis::ErrorCode::invalidArgument);
+            REQUIRE(device.destroyTexture(*layered).has_value());
+
+            auto single = device.createTexture({
+                .width = width,
+                .height = height,
+                .format = format.format,
+                .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copyDestination,
+                .viewFormats = viewFormats,
+            });
+            REQUIRE(single.has_value());
+            auto flat = device.createTextureView({.texture = *single, .format = counterpart->format});
+            INFO("createTextureView: " << (flat ? std::string{} : flat.error().message));
+            REQUIRE(flat.has_value());
+            REQUIRE(device.destroyTextureView(*flat).has_value());
+            REQUIRE(device.destroyTexture(*single).has_value());
+        }
+        CHECK(pairs == 34U);
         const auto counts = device.diagnosticCounts();
         CHECK(counts.errors == 0);
         CHECK(counts.corruptions == 0);
