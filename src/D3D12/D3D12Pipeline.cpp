@@ -604,6 +604,17 @@ namespace rachis::d3d12
                 bytecode, drawIndexRegister, drawIndexRegisterSpace, declared, entryPoint);
         }
 
+        [[nodiscard]] Status validateVertexInputBytecode(ShaderStage stage,
+                                                         std::span<const std::byte> bytecode,
+                                                         const ShaderInterfaceRecord& shaderInterface)
+        {
+            if (stage != ShaderStage::vertex)
+            {
+                return {};
+            }
+            return dxil::validateVertexInputDeclaration(bytecode, shaderInterface.vertexInputLocations);
+        }
+
         [[nodiscard]] Status validateVertexInterface(const ShaderModuleRecord& shader,
                                                      std::span<const D3D12_INPUT_ELEMENT_DESC> inputElements)
         {
@@ -617,7 +628,7 @@ namespace rachis::d3d12
                     return std::unexpected(Error{
                         ErrorCode::validationError,
                         0,
-                        "The graphics pipeline's vertex layout omits a location the vertex shader reads.",
+                        "The graphics pipeline's vertex layout omits a location the vertex shader declares.",
                     });
                 }
             }
@@ -2469,6 +2480,10 @@ namespace rachis::d3d12
             {
                 return std::unexpected(std::move(drawIndex.error()));
             }
+            if (auto inputs = validateVertexInputBytecode(desc.stage, desc.bytecode, record->shaderInterface); !inputs)
+            {
+                return std::unexpected(std::move(inputs.error()));
+            }
             record->directBytecode.assign(desc.bytecode.begin(), desc.bytecode.end());
             record->bytecode = &record->directBytecode;
             const std::scoped_lock lock(impl_->mutex);
@@ -2503,6 +2518,11 @@ namespace rachis::d3d12
             !drawIndex)
         {
             return std::unexpected(std::move(drawIndex.error()));
+        }
+        if (auto inputs = validateVertexInputBytecode(desc.stage, foundEntry->bytecode, record->shaderInterface);
+            !inputs)
+        {
+            return std::unexpected(std::move(inputs.error()));
         }
         record->bytecode = &foundEntry->bytecode;
         record->library = *foundLibrary;

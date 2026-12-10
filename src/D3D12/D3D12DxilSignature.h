@@ -3,6 +3,7 @@
 #include "Internal/StageLinkage.h"
 #include "Rachis/Error.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
@@ -873,6 +874,40 @@ namespace rachis::d3d12::dxil
                      : "The DXIL binds the draw-index constant buffer at register b0, space5, but the shader "
                        "interface does not declare the draw index.",
         });
+    }
+
+    // Checks that the declared vertex input locations cover every TEXCOORD<n> input the vertex shader's input
+    // signature reads. The compiler keeps unread inputs in the signature with an empty read mask; those need not be
+    // declared, as on the other backends, whose compilers strip them.
+    [[nodiscard]] inline Status validateVertexInputDeclaration(std::span<const std::byte> container,
+                                                               std::span<const std::uint32_t> declaredLocations)
+    {
+        using namespace signature_detail;
+        if (!isContainer(container))
+        {
+            return {};
+        }
+        auto masks = inputReadMasks(container);
+        if (!masks)
+        {
+            return std::unexpected(std::move(masks.error()));
+        }
+        for (const auto& mask : *masks)
+        {
+            if ((mask.read & 0xFU) == 0 || !equalsIgnoringCase(mask.name, "TEXCOORD"))
+            {
+                continue;
+            }
+            if (std::find(declaredLocations.begin(), declaredLocations.end(), mask.index) == declaredLocations.end())
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Declared vertex input locations omit a TEXCOORD input the DXIL vertex shader reads.",
+                });
+            }
+        }
+        return {};
     }
 
 } // namespace rachis::d3d12::dxil

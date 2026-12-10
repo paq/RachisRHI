@@ -304,7 +304,7 @@ TEST_CASE("Metal pipeline layouts charge the draw index and only the stages the 
     }
 }
 
-TEST_CASE("Metal graphics pipelines match vertex layouts against the vertex function's active inputs",
+TEST_CASE("Metal shader modules check declared vertex inputs against the vertex function",
           "[size:large][rhi][metal][pipeline][vertex-input][regression]")
 {
     auto created = rachis::createDevice(metalDesc());
@@ -324,22 +324,14 @@ TEST_CASE("Metal graphics pipelines match vertex layouts against the vertex func
             .shaderInterface = rachis::test::shaderInterface({}, {}, locations),
         });
     };
-    // The declared locations need not equal the function's active attributes; pipelines match vertex layouts
-    // against the active attributes (0 and 1) instead.
+    // The function's active attributes are 0 and 1. Declaring fewer is rejected.
     const std::array firstOnly{0U};
-    const std::array overDeclared{0U, 1U, 2U};
-    for (const auto locations : {std::span<const std::uint32_t>(firstOnly),
-                                 std::span<const std::uint32_t>(overDeclared),
-                                 std::span<const std::uint32_t>{}})
-    {
-        auto loose = createVertex(locations);
-        if (!loose)
-        {
-            UNSCOPED_INFO(loose.error().message);
-        }
-        REQUIRE(loose);
-        REQUIRE(device.destroyShaderModule(*loose).has_value());
-    }
+    auto underDeclared = createVertex(firstOnly);
+    REQUIRE_FALSE(underDeclared);
+    CHECK(underDeclared.error().code == rachis::ErrorCode::invalidArgument);
+    auto undeclared = createVertex({});
+    REQUIRE_FALSE(undeclared);
+    CHECK(undeclared.error().code == rachis::ErrorCode::invalidArgument);
     const std::array duplicated{0U, 1U, 1U};
     auto duplicate = createVertex(duplicated);
     REQUIRE_FALSE(duplicate);
@@ -421,19 +413,75 @@ TEST_CASE("Metal graphics pipelines match vertex layouts against the vertex func
     REQUIRE(extra);
     REQUIRE(device.destroyPipeline(*extra).has_value());
 
-    // A module that declares fewer locations still needs every active attribute in the layout.
-    auto underDeclared = createVertex(firstOnly);
-    REQUIRE(underDeclared);
-    auto stillPartial = device.createGraphicsPipeline({
+    // A module may declare a location the function does not read, such as an input the compiler removed. The
+    // layout must still provide every declared location.
+    const std::array overDeclared{0U, 1U, 5U};
+    auto declaresExtra = createVertex(overDeclared);
+    if (!declaresExtra)
+    {
+        UNSCOPED_INFO(declaresExtra.error().message);
+    }
+    REQUIRE(declaresExtra);
+    auto missingDeclared = device.createGraphicsPipeline({
         .layout = *layout,
-        .vertexShader = *underDeclared,
+        .vertexShader = *declaresExtra,
         .pixelShader = *pixel,
-        .vertexBuffers = partialLayouts,
+        .vertexBuffers = fullLayouts,
         .colorTargets = colorTargets,
     });
-    REQUIRE_FALSE(stillPartial);
-    CHECK(stillPartial.error().code == rachis::ErrorCode::validationError);
-    REQUIRE(device.destroyShaderModule(*underDeclared).has_value());
+    REQUIRE_FALSE(missingDeclared);
+    CHECK(missingDeclared.error().code == rachis::ErrorCode::validationError);
+    auto fedDeclared = device.createGraphicsPipeline({
+        .layout = *layout,
+        .vertexShader = *declaresExtra,
+        .pixelShader = *pixel,
+        .vertexBuffers = extraLayouts,
+        .colorTargets = colorTargets,
+    });
+    if (!fedDeclared)
+    {
+        UNSCOPED_INFO(fedDeclared.error().message);
+    }
+    REQUIRE(fedDeclared);
+    REQUIRE(device.destroyPipeline(*fedDeclared).has_value());
+    REQUIRE(device.destroyShaderModule(*declaresExtra).has_value());
+
+    // A zero stride uses a constant-step layout whose stride must hold the attribute within maxBufferStride.
+    const auto deviceCapabilities = device.capabilities();
+    REQUIRE(deviceCapabilities.has_value());
+    const auto& vertexLimits = deviceCapabilities->vertexInput;
+    REQUIRE(vertexLimits.maxBufferStride == 2048);
+    REQUIRE(vertexLimits.maxAttributeOffset >= 2040);
+    const std::array positionLayout{rachis::VertexAttribute{rachis::VertexFormat::float32x2, 0, 0}};
+    const auto constantColorAt = [&](std::uint32_t offset) {
+        const std::array colorAttribute{rachis::VertexAttribute{rachis::VertexFormat::float32x3, offset, 1}};
+        const std::array buffers{
+            rachis::VertexBufferLayout{.stride = 8, .attributes = positionLayout},
+            rachis::VertexBufferLayout{.stride = 0, .attributes = colorAttribute},
+        };
+        return device.createGraphicsPipeline({
+            .layout = *layout,
+            .vertexShader = *vertex,
+            .pixelShader = *pixel,
+            .vertexBuffers = buffers,
+            .colorTargets = colorTargets,
+        });
+    };
+    // 2036 + 12 bytes ends exactly at the stride limit.
+    auto atLimit = constantColorAt(2036);
+    if (!atLimit)
+    {
+        UNSCOPED_INFO(atLimit.error().message);
+    }
+    REQUIRE(atLimit);
+    REQUIRE(device.destroyPipeline(*atLimit).has_value());
+    for (const auto offset : {2040U, 2048U})
+    {
+        CAPTURE(offset);
+        auto pastLimit = constantColorAt(offset);
+        REQUIRE_FALSE(pastLimit);
+        CHECK(pastLimit.error().code == rachis::ErrorCode::invalidArgument);
+    }
     CHECK(device.diagnosticCounts().errors == 0);
 }
 

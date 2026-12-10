@@ -1072,12 +1072,11 @@ namespace rachis::metal
             std::array<bool, maxPushConstantBytes> covered{};
             for (const auto& range : declared.pushConstants)
             {
-                // Declared bytes past the reflected block are ones this stage never reads.
                 if (range.size == 0 || range.offset % 4 != 0 || range.size % 4 != 0 ||
-                    range.offset > maxPushConstantBytes || range.size > maxPushConstantBytes - range.offset)
+                    range.offset > layout.pushConstantBytes || range.size > layout.pushConstantBytes - range.offset)
                 {
-                    return std::unexpected(manifestError(
-                        "Declared Metal push constants are misaligned or exceed the push-constant limit."));
+                    return std::unexpected(
+                        manifestError("Declared Metal push constants are misaligned or outside reflection."));
                 }
                 for (std::uint32_t index = range.offset; index < range.offset + range.size; ++index)
                 {

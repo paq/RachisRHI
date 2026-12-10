@@ -451,30 +451,58 @@ TEST_CASE("Portable pipelines ignore vertex attributes the vertex shader does no
             REQUIRE_FALSE(missing.has_value());
             CHECK(missing.error().code == rachis::ErrorCode::validationError);
 
-            // unreadInputVertex declares location 2 but never reads it. Metal matches the layout against the
-            // attributes its compiler leaves active, and Vulkan against the inputs left in the SPIR-V, which the
-            // compiler strips the unread input from; both accept a layout without location 2. Direct3D 12 keeps the
-            // input in the shader's input signature and needs it fed.
+            // unreadInputVertex declares location 2 but never reads it, and the compiler may remove it. Pipelines
+            // check layouts against the declared locations, so the layout must still provide location 2.
             const auto withoutUnread = vertexLayouts(constantColorAttributes, 0);
             auto unreadPipeline = fixture.createPipeline(fixture.layout, fixture.unreadInput, withoutUnread);
-            if (api != rachis::Backend::d3d12)
-            {
-                INFO("without unread input: " << (unreadPipeline ? std::string{} : unreadPipeline.error().message));
-                REQUIRE(unreadPipeline.has_value());
-                checkEveryTexel(drawAndRead(device, *unreadPipeline));
-                REQUIRE(device.destroyPipeline(*unreadPipeline).has_value());
-            }
-            else
-            {
-                REQUIRE_FALSE(unreadPipeline.has_value());
-                CHECK(unreadPipeline.error().code == rachis::ErrorCode::validationError);
-            }
+            REQUIRE_FALSE(unreadPipeline.has_value());
+            CHECK(unreadPipeline.error().code == rachis::ErrorCode::validationError);
             auto fedPipeline = fixture.createPipeline(fixture.layout, fixture.unreadInput, extra);
             INFO("unread input fed: " << (fedPipeline ? std::string{} : fedPipeline.error().message));
             REQUIRE(fedPipeline.has_value());
             checkEveryTexel(drawAndRead(device, *fedPipeline));
             REQUIRE(device.destroyPipeline(*fedPipeline).has_value());
         }
+        checkNoDiagnosticErrors(device);
+    }
+}
+
+TEST_CASE("Portable shader modules reject vertex input locations that omit an input the shader reads",
+          RACHIS_RELAXATION_CONTRACT_TAGS)
+{
+    for (const auto& backend : portableBackends())
+    {
+        CAPTURE(backend.name);
+        auto maybeDevice = createDeviceOrSkip(backend);
+        if (!maybeDevice)
+        {
+            continue;
+        }
+        auto& device = *maybeDevice;
+        const auto api = backend.desc.backend;
+        // constantColorVertex reads locations 0 and 1.
+        const std::array positionOnly{0U};
+        const std::array colorOnly{1U};
+        for (const auto locations : {std::span<const std::uint32_t>(positionOnly),
+                                     std::span<const std::uint32_t>(colorOnly),
+                                     std::span<const std::uint32_t>{}})
+        {
+            CAPTURE(locations.size());
+            auto desc = constantVertex::moduleDesc(api, "Under-declared vertex");
+            desc.shaderInterface.vertexInputLocations = locations;
+            auto rejected = device.createShaderModule(desc);
+            REQUIRE_FALSE(rejected.has_value());
+            CHECK(rejected.error().code == rachis::ErrorCode::invalidArgument);
+        }
+
+        // Declaring a location the shader does not read is allowed; unreadInputVertex declares one.
+        auto desc = unreadVertex::moduleDesc(api, "Unread input vertex");
+        CHECK(std::ranges::find(desc.shaderInterface.vertexInputLocations, 2U) !=
+              desc.shaderInterface.vertexInputLocations.end());
+        auto accepted = device.createShaderModule(desc);
+        INFO("unread-input module: " << (accepted ? std::string{} : accepted.error().message));
+        REQUIRE(accepted.has_value());
+        REQUIRE(device.destroyShaderModule(*accepted).has_value());
         checkNoDiagnosticErrors(device);
     }
 }

@@ -449,7 +449,7 @@ namespace rachis::vulkan
                     return std::unexpected(Error{
                         ErrorCode::validationError,
                         0,
-                        "The graphics pipeline's vertex layout omits a location the vertex shader reads.",
+                        "The graphics pipeline's vertex layout omits a location the vertex shader declares.",
                     });
                 }
             }

@@ -408,9 +408,6 @@ namespace rachis::metal
         __strong id<MTLFunction> function;
         std::array<std::uint8_t, kMetalShaderCodeDigestBytes> codeDigest{};
         ShaderInterfaceSnapshot snapshot{};
-        // Sorted attribute indices the Metal compiler kept active; graphics pipelines match vertex layouts against
-        // these instead of the declared locations, since the compiler drops inputs a vertex function never reads.
-        std::vector<std::uint32_t> activeVertexInputLocations;
         MetalResolvedStageBindings stageBindings{};
         std::optional<MetalReflectedStageInterface> stageInterface{};
         std::shared_ptr<MetalShaderLibraryRecord> sourceLibrary;

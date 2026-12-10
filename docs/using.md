@@ -144,10 +144,19 @@ Each `rachis::Error` carries:
 RachisRHI consumes precompiled shader bytecode—DXIL for Direct3D 12, SPIR-V for Vulkan, and packed Metal libraries (`.pnms`) for Metal—paired with an explicit `ShaderModuleDesc` or `ShaderLibraryDesc` (`Rachis/Pipeline.h`). The RHI does not compile HLSL/Slang at runtime and enforces these interface rules at module/library creation:
 
 - **SPIR-V structural checks:** Submitted SPIR-V must be valid (`spirv-val`). Before accepting a module or library, Vulkan inspects function boundaries, entry points, declared shader interfaces, and defined targets of entry points, execution modes, calls, names, and decorations—rejecting truncated modules or missing referenced definitions without re-implementing a full validator.
-- **Vertex attribute locations:** `vertexInputLocations` must list every input location consumed by a vertex shader (`float4x4 world : TEXCOORD1` spans locations `1..4`; `float4 weights[2] : TEXCOORD1` spans `1..2`), and every location must be `< rachis::maxVertexAttributes` (`16`). Vulkan assigns vertex attribute locations strictly according to SPIR-V rules and rejects inputs exceeding the limit or struct-typed vertex inputs. Compilers may strip an input the entry point never reads. Metal does not compare `vertexInputLocations` with the compiled function: it reads the attributes the Metal compiler left active (`MTLFunction.vertexAttributes`). Vulkan accepts `vertexInputLocations` that list more locations than the SPIR-V entry point declares, but not fewer. On both, graphics pipelines match vertex layouts against the compiled inputs, so a stripped input needs no attribute; Direct3D 12 matches against `vertexInputLocations`.
-- **Push constants:** A shader interface may declare push-constant bytes the stage never reads (for example, a block shared by every entry point in a file), but it must declare every byte the stage does read. A pipeline layout must make every declared byte visible to that stage; it may also hold ranges, bytes, or stages that no shader reads, as in Vulkan.
+- **Vertex attribute locations:** `vertexInputLocations` must list every input location consumed by a vertex shader (`float4x4 world : TEXCOORD1` spans locations `1..4`; `float4 weights[2] : TEXCOORD1` spans `1..2`), and every location must be `< rachis::maxVertexAttributes` (`16`). Vulkan assigns vertex attribute locations strictly according to SPIR-V rules and rejects inputs exceeding the limit or struct-typed vertex inputs. Every backend checks the list against the bytecode in the same way: it must include every input the compiled shader reads, which is every `TEXCOORDn` input the DXIL input signature reads on Direct3D 12, every input of the SPIR-V entry point on Vulkan, and every active attribute of the `MTLFunction` (`vertexAttributes`) on Metal. A list that omits one fails with `ErrorCode::invalidArgument`. Compilers may remove an input the shader never reads, so the list may also name such inputs.
+- **Push constants:** `pushConstants` declares the push-constant bytes the stage reads. With `REFLECT`, an entry point that reads no push constants declares none, even when another entry point in the same source file reads a push-constant block.
 - **Specialization constants:** Only 32-bit scalar `SpecializationConstant` entries (`boolean`, `signedInt32`, `unsignedInt32`, `float32`) are supported. Vulkan rejects 8-bit, 16-bit, or 64-bit specialization entries with `ErrorCode::invalidArgument`; omit an entry to keep its shader default.
 - **Packed Metal libraries:** `.pnms` blobs combine `.metallib` bytecode with Metal reflection metadata and are produced exclusively by `RachisShaderBinaryTool`.
+
+**Modules are strict; pipelines accept supersets.** A shader module's contract is the same on every backend: its `ShaderModuleDesc` must describe what the bytecode uses, and `createShaderModule` rejects a description that omits something the bytecode reads instead of deriving the interface from the bytecode. Pipeline creation then checks the pipeline against those declared interfaces, and on every backend it accepts more than the shaders declare:
+
+- **Push constants:** the pipeline layout must make every push-constant byte a stage declares visible to that stage. It may also hold ranges, bytes, or stages that no shader declares, as in Vulkan.
+- **Vertex attributes:** the vertex layout must provide every location in the vertex shader's `vertexInputLocations`. Attributes at other locations are ignored.
+- **Bindings:** the binding layouts must hold every binding a shader declares, and may hold more.
+- **Stage outputs:** a stage may write outputs the next stage does not read (see [Stage inputs and outputs](#stage-inputs-and-outputs)).
+
+Anything a shader declares but the pipeline does not provide fails pipeline creation with `ErrorCode::validationError`.
 
 ### Cooking and reflecting shaders with CMake
 
@@ -291,11 +300,11 @@ For every vertex attribute format, alignment is $\min(4, \text{formatBytes})$ (`
 
 - `VertexAttribute::offset` must be a multiple of that attribute's alignment.
 - `VertexBufferLayout::stride` and `VertexBufferBinding::offset` must be multiples of the maximum alignment required by any attribute in that buffer slot. For example, three `unorm8x2` attributes permit stride `6`, whereas adding a `unorm8x4` attribute increases the required stride and binding offset multiple to `4`.
-- A non-zero stride must hold each of the slot's attributes (`offset` plus the format size). A stride of `0` feeds the same values to every vertex and instance, whatever the step mode (`MTLVertexStepFunctionConstant` on Metal, a zero binding stride on Vulkan, and a zero `StrideInBytes` on Direct3D 12); its attributes need only an `offset` within `maxAttributeOffset`.
+- A non-zero stride must hold each of the slot's attributes (`offset` plus the format size). A stride of `0` feeds the same values to every vertex and instance, whatever the step mode (`MTLVertexStepFunctionConstant` on Metal, a zero binding stride on Vulkan, and a zero `StrideInBytes` on Direct3D 12); its attributes need only an `offset` within `maxAttributeOffset`. On Metal, a zero-stride attribute must also end within `maxBufferStride` (2048 bytes), because Metal still needs a stride that holds it.
 
 Violations fail with `ErrorCode::invalidArgument`, and `bindVertexBuffers` updates bindings atomically (a failed call leaves prior bindings unchanged).
 
-A graphics pipeline's vertex layout must provide every location the vertex shader reads (on Metal, every attribute the compiler left active; on Vulkan, every input the SPIR-V declares). It may provide more: attributes at locations the shader does not read are ignored. A layout missing a read location fails with `ErrorCode::validationError`.
+A graphics pipeline's vertex layout must provide every location in the vertex shader's `vertexInputLocations`, including a declared input the compiler removed because the shader never reads it. It may provide more: attributes at other locations are ignored. A layout missing a declared location fails with `ErrorCode::validationError` on every backend.
 
 ---
 
