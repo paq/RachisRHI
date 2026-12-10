@@ -14,6 +14,8 @@ set(upstream_files_RachisVma
 set(upstream_files_D3D12MemoryAllocator
     D3D12MemoryAllocator-LICENSE.txt LICENSE.txt
     D3D12MemoryAllocator-NOTICES.txt NOTICES.txt)
+set(upstream_files_RachisSpirvCross
+    SPIRV-Cross-LICENSE.txt LICENSE)
 set(upstream_files_winpixeventruntime
     WinPixEventRuntime-LICENSE.txt license.txt
     WinPixEventRuntime-ThirdPartyNotices.txt ThirdPartyNotices.txt)

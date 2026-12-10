@@ -22,7 +22,7 @@ Building RachisRHI requires:
 - **Ninja** (repository presets use the `Ninja Multi-Config` generator)
 - **A C++23 compiler** (on Windows, run CMake from an **x64 Visual Studio developer shell**)
 
-RachisRHI compiles its internal shaders at build time and never invokes a shader compiler at run time. Consuming an installed package requires shader tools only if your project calls `rachis_add_shader` (see [Shaders](using.md#shaders)).
+RachisRHI compiles its internal shaders at build time and invokes a runtime shader compiler only for [runtime shader modules](using.md#runtime-shader-modules) (Metal `newLibraryWithSource`, and dynamically loaded `dxcompiler.dll` on Direct3D 12). Consuming an installed package requires build-time shader tools only if your project calls `rachis_add_shader` (see [Shaders](using.md#shaders)).
 
 | Backend | Required build tools |
 | --- | --- |
@@ -35,7 +35,7 @@ RachisRHI compiles its internal shaders at build time and never invokes a shader
 - **`slangc` lookup order:** CMake checks the `SLANGC` environment variable first, then `PATH`, then the SDK referenced by `VULKAN_SDK`.
 - **Linux presentation tests:** Require `wayland-scanner` and development packages for `wayland-client`, `xcb`, and `wayland-protocols`.
 
-During configuration, CMake downloads pinned revisions of Vulkan-Headers, volk, Vulkan Memory Allocator, D3D12 Memory Allocator, WinPixEventRuntime, and (when tests are enabled and Catch2 is not already installed) Catch2. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
+During configuration, CMake downloads pinned revisions of Vulkan-Headers, volk, Vulkan Memory Allocator, D3D12 Memory Allocator, WinPixEventRuntime, SPIRV-Cross (Metal and Direct3D 12 builds), and (when tests are enabled and Catch2 is not already installed) Catch2. See [`THIRD_PARTY_NOTICES.md`](../THIRD_PARTY_NOTICES.md).
 
 ### Nix development shell
 
@@ -182,17 +182,17 @@ cmake --install out/build/windows-x64-both-product --config Release --prefix out
 ```
 
 - Debug static libraries carry a `d` suffix (e.g., `RachisRHId.lib`, `Rachis/volkd.lib`, `libRachisRHId.a`), allowing side-by-side installation. `find_package(Rachis)` selects the matching configuration (`RelWithDebInfo` and `MinSizeRel` use Release).
-- The C ABI shared library has no configuration suffix (`rachis.dll`, `librachis.7.7.1.dylib`), so installing Release last ensures the redistributable DLL remains in the prefix. `Rachis::C` does not depend on the C runtime configuration and works with either.
+- The C ABI shared library has no configuration suffix (`rachis.dll`, `librachis.8.7.1.dylib`), so installing Release last ensures the redistributable DLL remains in the prefix. `Rachis::C` does not depend on the C runtime configuration and works with either.
 
 ### C ABI library version
 
-The C ABI shared library is versioned from `RACHIS_ABI_VERSION` in `rachis.h` (`<abi>.<package minor>.<package patch>`), not the package major version. For package `0.7.1` and C ABI `7`:
+The C ABI shared library is versioned from `RACHIS_ABI_VERSION` in `rachis.h` (`<abi>.<package minor>.<package patch>`), not the package major version. For package `0.7.1` and C ABI `8`:
 
 | Host | Library artifacts |
 | --- | --- |
-| **Linux** | `librachis.so.7.7.1`, `SONAME` `librachis.so.7`, symlinks `librachis.so.7` and `librachis.so` |
-| **macOS** | `librachis.7.7.1.dylib`, install name `@rpath/librachis.7.dylib`, compatibility `7.0.0`, current `7.7.1`, symlinks `librachis.7.dylib` and `librachis.dylib` |
-| **Windows** | `rachis.dll` with image version `7.7` |
+| **Linux** | `librachis.so.8.7.1`, `SONAME` `librachis.so.8`, symlinks `librachis.so.8` and `librachis.so` |
+| **macOS** | `librachis.8.7.1.dylib`, install name `@rpath/librachis.8.dylib`, compatibility `8.0.0`, current `8.7.1`, symlinks `librachis.8.dylib` and `librachis.dylib` |
+| **Windows** | `rachis.dll` with image version `8.7` |
 
 Different C ABI versions produce distinct `SONAME`s and install names so the dynamic loader never binds an incompatible version.
 

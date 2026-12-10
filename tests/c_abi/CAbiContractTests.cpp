@@ -1,5 +1,7 @@
 #include "Rachis/rachis.h"
 
+#include "../portable/RuntimeSpirvShaders.h"
+
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -5338,6 +5340,228 @@ TEST_CASE("C ABI compute push constants reach a dispatch and reject invalid writ
     requireNoValidationErrors(device.get(), error);
 }
 #endif
+
+TEST_CASE("C ABI creates SPIR-V compute modules at run time with derived interfaces and pipeline constants",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][compute][runtime-shader]")
+{
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+
+    const rachis_specialization_constant moduleDefault{7, RACHIS_SPECIALIZATION_UINT32, 5};
+    rachis_shader_module_desc shaderDesc{};
+    shaderDesc.struct_size = sizeof(shaderDesc);
+    shaderDesc.abi_version = RACHIS_ABI_VERSION;
+    shaderDesc.stage = RACHIS_SHADER_COMPUTE;
+    shaderDesc.bytecode = rachis::test::runtime_spirv::compute;
+    shaderDesc.bytecode_size = sizeof(rachis::test::runtime_spirv::compute);
+    shaderDesc.entry_point = "main";
+    shaderDesc.code_format = RACHIS_SHADER_CODE_SPIRV;
+    shaderDesc.reflect_interface = 1;
+    shaderDesc.specialization_constants = &moduleDefault;
+    shaderDesc.specialization_constant_count = 1;
+    rachis_handle shader = 0;
+    const auto created = rachis_shader_module_create(device.get(), &shaderDesc, &shader, &error);
+    requireOk(created, error);
+
+    rachis_shader_module_interface invalidLocations{};
+    invalidLocations.struct_size = sizeof(invalidLocations);
+    invalidLocations.vertex_input_location_capacity = 1;
+    CHECK(rachis_shader_module_get_interface(device.get(), shader, &invalidLocations, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+
+    rachis_shader_module_interface countOnly{};
+    countOnly.struct_size = sizeof(countOnly);
+    requireOk(rachis_shader_module_get_interface(device.get(), shader, &countOnly, &error), error);
+    CHECK(countOnly.binding_count == 2);
+    CHECK(countOnly.vertex_input_location_count == 0);
+    CHECK(countOnly.workgroup_x == valueCount);
+
+    std::array<rachis_shader_binding_requirement, 2> truncated{};
+    truncated[1].set = 0x55U;
+    truncated[1].binding = 0xAAU;
+    rachis_shader_module_interface truncatedInterface{};
+    truncatedInterface.struct_size = sizeof(truncatedInterface);
+    truncatedInterface.bindings = truncated.data();
+    truncatedInterface.binding_capacity = 1;
+    requireOk(rachis_shader_module_get_interface(device.get(), shader, &truncatedInterface, &error), error);
+    CHECK(truncatedInterface.binding_count == 2);
+    CHECK(truncated[0].binding == 13);
+    CHECK(truncated[1].set == 0x55U);
+    CHECK(truncated[1].binding == 0xAAU);
+
+    std::array<rachis_shader_binding_requirement, 4> reflected{};
+    rachis_shader_module_interface shaderInterface{};
+    shaderInterface.struct_size = sizeof(shaderInterface);
+    shaderInterface.bindings = reflected.data();
+    shaderInterface.binding_capacity = static_cast<std::uint32_t>(reflected.size());
+    requireOk(rachis_shader_module_get_interface(device.get(), shader, &shaderInterface, &error), error);
+    REQUIRE(shaderInterface.binding_count == 2);
+    CHECK(reflected[0].set == 0);
+    CHECK(reflected[0].binding == 13);
+    CHECK(reflected[0].type == RACHIS_BINDING_UNIFORM_BUFFER);
+    CHECK(reflected[1].binding == 40);
+    CHECK(reflected[1].type == RACHIS_BINDING_STORAGE_BUFFER);
+    CHECK(shaderInterface.push_constant_size == 0);
+    CHECK(shaderInterface.workgroup_x == valueCount);
+    CHECK(shaderInterface.workgroup_y == 1);
+    CHECK(shaderInterface.workgroup_z == 1);
+
+    const std::array entries{
+        rachis_binding_layout_entry{13, RACHIS_BINDING_UNIFORM_BUFFER, RACHIS_SHADER_COMPUTE, 1, 0},
+        rachis_binding_layout_entry{40, RACHIS_BINDING_STORAGE_BUFFER, RACHIS_SHADER_COMPUTE, 1, 0},
+    };
+    rachis_binding_layout_desc bindingLayoutDesc{};
+    bindingLayoutDesc.struct_size = sizeof(bindingLayoutDesc);
+    bindingLayoutDesc.abi_version = RACHIS_ABI_VERSION;
+    bindingLayoutDesc.entries = entries.data();
+    bindingLayoutDesc.entry_count = static_cast<std::uint32_t>(entries.size());
+    rachis_handle bindingLayout = 0;
+    requireOk(rachis_binding_layout_create(device.get(), &bindingLayoutDesc, &bindingLayout, &error), error);
+    const std::array poolSizes{
+        rachis_binding_pool_size{RACHIS_BINDING_UNIFORM_BUFFER, 1},
+        rachis_binding_pool_size{RACHIS_BINDING_STORAGE_BUFFER, 1},
+    };
+    rachis_binding_pool_desc bindingPoolDesc{};
+    bindingPoolDesc.struct_size = sizeof(bindingPoolDesc);
+    bindingPoolDesc.abi_version = RACHIS_ABI_VERSION;
+    bindingPoolDesc.max_binding_sets = 1;
+    bindingPoolDesc.sizes = poolSizes.data();
+    bindingPoolDesc.size_count = static_cast<std::uint32_t>(poolSizes.size());
+    rachis_handle bindingPool = 0;
+    requireOk(rachis_binding_pool_create(device.get(), &bindingPoolDesc, &bindingPool, &error), error);
+
+    constexpr std::uint32_t addend = 11;
+    constexpr std::uint64_t outputSize = valueCount * sizeof(std::uint32_t);
+    const auto params = createBuffer(device.get(), 256, RACHIS_BUFFER_CONSTANT, RACHIS_MEMORY_UPLOAD, error);
+    requireOk(rachis_buffer_write(device.get(), params, 0, &addend, sizeof(addend), &error), error);
+    const auto storage = createBuffer(
+        device.get(), outputSize, RACHIS_BUFFER_STORAGE | RACHIS_BUFFER_COPY_SOURCE, RACHIS_MEMORY_DEVICE_LOCAL, error);
+    const auto readback =
+        createBuffer(device.get(), outputSize, RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
+    std::array<rachis_buffer_binding, 2> writes{};
+    writes[0].binding = 13;
+    writes[0].buffer = params;
+    writes[0].size = 256;
+    writes[1].binding = 40;
+    writes[1].buffer = storage;
+    writes[1].size = outputSize;
+    rachis_binding_set_desc setDesc{};
+    setDesc.struct_size = sizeof(setDesc);
+    setDesc.abi_version = RACHIS_ABI_VERSION;
+    setDesc.layout = bindingLayout;
+    setDesc.pool = bindingPool;
+    setDesc.writes = writes.data();
+    setDesc.write_count = static_cast<std::uint32_t>(writes.size());
+    rachis_handle set = 0;
+    requireOk(rachis_binding_set_create(device.get(), &setDesc, &set, &error), error);
+
+    rachis_pipeline_layout_desc pipelineLayoutDesc{};
+    pipelineLayoutDesc.struct_size = sizeof(pipelineLayoutDesc);
+    pipelineLayoutDesc.abi_version = RACHIS_ABI_VERSION;
+    pipelineLayoutDesc.binding_layouts = &bindingLayout;
+    pipelineLayoutDesc.binding_layout_count = 1;
+    rachis_handle pipelineLayout = 0;
+    requireOk(rachis_pipeline_layout_create(device.get(), &pipelineLayoutDesc, &pipelineLayout, &error), error);
+
+    const rachis_specialization_constant tripled{7, RACHIS_SPECIALIZATION_UINT32, 3};
+    rachis_compute_pipeline_desc pipelineDesc{};
+    pipelineDesc.struct_size = sizeof(pipelineDesc);
+    pipelineDesc.abi_version = RACHIS_ABI_VERSION;
+    pipelineDesc.layout = pipelineLayout;
+    pipelineDesc.shader = shader;
+    pipelineDesc.specialization_constants = &tripled;
+    pipelineDesc.specialization_constant_count = 1;
+    rachis_handle pipeline = 0;
+    requireOk(rachis_compute_pipeline_create(device.get(), &pipelineDesc, &pipeline, &error), error);
+    const rachis_specialization_constant badFormat{7, 9, 3};
+    pipelineDesc.specialization_constants = &badFormat;
+    rachis_handle rejected = 0;
+    CHECK(rachis_compute_pipeline_create(device.get(), &pipelineDesc, &rejected, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+
+    rachis_handle pool = 0;
+    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+    requireOk(rachis_command_bind_compute_pipeline(device.get(), command, pipeline, &error), error);
+    requireOk(rachis_command_bind_compute_set(device.get(), command, 0, set, &error), error);
+    const auto toWrite = bufferBarrier(
+        storage, RACHIS_STAGE_ALL, RACHIS_ACCESS_COMMON, RACHIS_STAGE_COMPUTE_SHADER, RACHIS_ACCESS_UNORDERED_ACCESS);
+    requireOk(recordBarriers(device.get(), command, &toWrite, 1, nullptr, 0, error), error);
+    requireOk(rachis_command_dispatch(device.get(), command, 1, 1, 1, &error), error);
+    const auto toCopy = bufferBarrier(storage,
+                                      RACHIS_STAGE_COMPUTE_SHADER,
+                                      RACHIS_ACCESS_UNORDERED_ACCESS,
+                                      RACHIS_STAGE_COPY,
+                                      RACHIS_ACCESS_COPY_SOURCE);
+    requireOk(recordBarriers(device.get(), command, &toCopy, 1, nullptr, 0, error), error);
+    requireOk(rachis_command_copy_buffer(device.get(), command, storage, readback, 0, 0, outputSize, &error), error);
+    submitAndWait(device.get(), command, error);
+
+    std::array<std::uint32_t, valueCount> values{};
+    requireOk(rachis_buffer_read(device.get(), readback, 0, values.data(), outputSize, &error), error);
+    for (std::uint32_t index = 0; index < valueCount; ++index)
+    {
+        INFO("value " << index);
+        CHECK(values[index] == index * 3 + addend);
+    }
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_pipeline_destroy(device.get(), pipeline, &error), error);
+    requireOk(rachis_pipeline_layout_destroy(device.get(), pipelineLayout, &error), error);
+    requireOk(rachis_binding_set_destroy(device.get(), set, &error), error);
+    requireOk(rachis_binding_pool_destroy(device.get(), bindingPool, &error), error);
+    requireOk(rachis_binding_layout_destroy(device.get(), bindingLayout, &error), error);
+    requireOk(rachis_shader_module_destroy(device.get(), shader, &error), error);
+    for (const auto buffer : {params, storage, readback})
+    {
+        requireOk(rachis_buffer_destroy(device.get(), buffer, &error), error);
+    }
+
+    // Verify vertex_input_locations query (count-only, truncated, and full) on a vertex shader module.
+    std::ifstream vertexInput{RACHIS_CABI_INDEXED_VERTEX_PATH, std::ios::binary};
+    const std::vector<char> vertexBytecode{std::istreambuf_iterator<char>{vertexInput},
+                                           std::istreambuf_iterator<char>{}};
+    REQUIRE_FALSE(vertexBytecode.empty());
+    const std::array<std::uint32_t, 2> expectedLocations{0U, 1U};
+    rachis_shader_module_desc vertexDesc{};
+    vertexDesc.struct_size = sizeof(vertexDesc);
+    vertexDesc.abi_version = RACHIS_ABI_VERSION;
+    vertexDesc.stage = RACHIS_SHADER_VERTEX;
+    vertexDesc.bytecode = vertexBytecode.data();
+    vertexDesc.bytecode_size = vertexBytecode.size();
+    vertexDesc.entry_point = "vertexMain";
+    vertexDesc.vertex_input_locations = expectedLocations.data();
+    vertexDesc.vertex_input_location_count = static_cast<std::uint32_t>(expectedLocations.size());
+    rachis_handle vertexShader = 0;
+    requireOk(rachis_shader_module_create(device.get(), &vertexDesc, &vertexShader, &error), error);
+
+    rachis_shader_module_interface vertexCountOnly{};
+    vertexCountOnly.struct_size = sizeof(vertexCountOnly);
+    requireOk(rachis_shader_module_get_interface(device.get(), vertexShader, &vertexCountOnly, &error), error);
+    CHECK(vertexCountOnly.vertex_input_location_count == 2);
+
+    std::array<std::uint32_t, 2> truncatedLocs{0x55U, 0xAAU};
+    rachis_shader_module_interface vertexTruncated{};
+    vertexTruncated.struct_size = sizeof(vertexTruncated);
+    vertexTruncated.vertex_input_locations = truncatedLocs.data();
+    vertexTruncated.vertex_input_location_capacity = 1;
+    requireOk(rachis_shader_module_get_interface(device.get(), vertexShader, &vertexTruncated, &error), error);
+    CHECK(vertexTruncated.vertex_input_location_count == 2);
+    CHECK(truncatedLocs[0] == 0U);
+    CHECK(truncatedLocs[1] == 0xAAU);
+
+    std::array<std::uint32_t, 4> fullLocs{};
+    rachis_shader_module_interface vertexFull{};
+    vertexFull.struct_size = sizeof(vertexFull);
+    vertexFull.vertex_input_locations = fullLocs.data();
+    vertexFull.vertex_input_location_capacity = static_cast<std::uint32_t>(fullLocs.size());
+    requireOk(rachis_shader_module_get_interface(device.get(), vertexShader, &vertexFull, &error), error);
+    REQUIRE(vertexFull.vertex_input_location_count == 2);
+    CHECK(fullLocs[0] == 0U);
+    CHECK(fullLocs[1] == 1U);
+
+    requireOk(rachis_shader_module_destroy(device.get(), vertexShader, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
 
 TEST_CASE("C ABI reports diagnostics and rejects wrong output layouts",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")

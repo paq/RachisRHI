@@ -1,4 +1,4 @@
-RACHIS_ABI_VERSION=7
+RACHIS_ABI_VERSION=8
 rachis_abi_version
 rachis_binding_layout_create
 rachis_binding_layout_destroy
@@ -75,6 +75,7 @@ rachis_sampler_create
 rachis_sampler_destroy
 rachis_shader_module_create
 rachis_shader_module_destroy
+rachis_shader_module_get_interface
 rachis_surface_create
 rachis_surface_destroy
 rachis_surface_query_capabilities

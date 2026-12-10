@@ -1,5 +1,6 @@
 #include "D3D12/D3D12DxilSignature.h"
 #include "D3D12/D3D12PipelineInternal.h"
+#include "Internal/ShaderSpecialization.h"
 #include "Internal/TextureFormatRules.h"
 
 namespace rachis::d3d12
@@ -2415,8 +2416,446 @@ namespace rachis::d3d12
         return {};
     }
 
+    namespace
+    {
+
+        [[nodiscard]] bool precedesBySetAndBinding(const ShaderBindingRequirement& left,
+                                                   const ShaderBindingRequirement& right) noexcept
+        {
+            return left.set != right.set ? left.set < right.set : left.binding < right.binding;
+        }
+
+        [[nodiscard]] Status compareSpirvInterface(const ShaderInterfaceRecord& declared,
+                                                   const D3D12SpirvModuleReflection& reflected)
+        {
+            std::vector<ShaderBindingRequirement> bindings = declared.bindings;
+            std::ranges::sort(bindings, precedesBySetAndBinding);
+            const bool bindingsMatch =
+                std::ranges::equal(bindings,
+                                   reflected.bindings,
+                                   [](const ShaderBindingRequirement& left, const ShaderBindingRequirement& right) {
+                                       return left.set == right.set && left.binding == right.binding &&
+                                              left.type == right.type && left.count == right.count;
+                                   });
+            if (!bindingsMatch)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Declared shader bindings do not match the SPIR-V set, binding, type, or count.",
+                });
+            }
+            std::array<bool, maxPushConstantBytes / sizeof(std::uint32_t)> declaredWords{};
+            std::uint32_t declaredEnd = 0;
+            for (const auto& range : declared.pushConstants)
+            {
+                const auto firstWord = range.offset / sizeof(std::uint32_t);
+                const auto wordCount = range.size / sizeof(std::uint32_t);
+                std::ranges::fill(std::span(declaredWords).subspan(firstWord, wordCount), true);
+                declaredEnd = (std::max)(declaredEnd, range.offset + range.size);
+            }
+            const std::uint32_t reflectedWords =
+                (reflected.pushConstantBytes + sizeof(std::uint32_t) - 1U) / sizeof(std::uint32_t);
+            bool coversReflected =
+                (declaredEnd == 0) == (reflected.pushConstantBytes == 0) && declaredEnd >= reflected.pushConstantBytes;
+            for (std::uint32_t word = 0; coversReflected && word < reflectedWords; ++word)
+            {
+                coversReflected = declaredWords[word];
+            }
+            if (!coversReflected)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Declared push-constant ranges do not cover the SPIR-V push-constant block.",
+                });
+            }
+            if (declared.vertexInputLocations != reflected.vertexInputLocations)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "Declared vertex input locations do not match the SPIR-V locations.",
+                });
+            }
+            const auto sameWorkgroup = [](const ShaderWorkgroupSize& left, const ShaderWorkgroupSize& right) {
+                return left.x == right.x && left.y == right.y && left.z == right.z;
+            };
+            if (declared.workgroupSize.has_value() != reflected.workgroupSize.has_value() ||
+                (declared.workgroupSize.has_value() &&
+                 !sameWorkgroup(*declared.workgroupSize, *reflected.workgroupSize)))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "The declared workgroup size does not match the SPIR-V workgroup size.",
+                });
+            }
+            if (declared.drawIndex || declared.shaderRecordConstants.has_value())
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A SPIR-V module on Direct3D 12 reads neither the draw index nor shader-record constants.",
+                });
+            }
+            return {};
+        }
+
+        [[nodiscard]] const D3D12SpirvSpecializationConstant* findSpirvSpecConstant(const D3D12SpirvModuleState& spirv,
+                                                                                    std::uint32_t id) noexcept
+        {
+            const auto found =
+                std::ranges::lower_bound(spirv.declaredConstants, id, {}, &D3D12SpirvSpecializationConstant::id);
+            return found != spirv.declaredConstants.end() && found->id == id ? &*found : nullptr;
+        }
+
+        struct LibrarySpecQuery final
+        {
+            bool declared = false;
+            bool formatMatches = false;
+        };
+
+        [[nodiscard]] LibrarySpecQuery queryLibrarySpecConstant(const ShaderModuleRecord& module,
+                                                                const SpecializationConstant& constant) noexcept
+        {
+            if (module.library == nullptr)
+            {
+                return {};
+            }
+            LibrarySpecQuery result{};
+            for (const auto& entry : module.library->entries)
+            {
+                if (entry.stage != module.stage || entry.entryPoint != module.entryPoint)
+                {
+                    continue;
+                }
+                const auto found =
+                    std::ranges::find(entry.specializationConstants, constant.id, &SpecializationConstant::id);
+                if (found != entry.specializationConstants.end())
+                {
+                    result.declared = true;
+                    if (found->format == constant.format)
+                    {
+                        result.formatMatches = true;
+                    }
+                }
+            }
+            return result;
+        }
+
+        [[nodiscard]] bool libraryDeclaresSpecId(const ShaderModuleRecord& module, std::uint32_t id) noexcept
+        {
+            if (module.library == nullptr)
+            {
+                return false;
+            }
+            for (const auto& entry : module.library->entries)
+            {
+                if (entry.stage != module.stage || entry.entryPoint != module.entryPoint)
+                {
+                    continue;
+                }
+                if (std::ranges::find(entry.specializationConstants, id, &SpecializationConstant::id) !=
+                    entry.specializationConstants.end())
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        [[nodiscard]] Result<std::shared_ptr<const ShaderBytecode>> getOrCompileSpirvVariant(
+            const ShaderModuleRecord& module, const SpecializationSet& merged)
+        {
+            auto& spirv = *module.spirv;
+            {
+                const std::scoped_lock cacheLock(spirv.cacheMutex);
+                if (const auto found = spirv.specializedBytecodes.find(merged);
+                    found != spirv.specializedBytecodes.end())
+                {
+                    return found->second;
+                }
+            }
+            auto compiled = compileSpirvToDxil(
+                spirv.words, spirv.entryPoint, module.stage, merged, pushConstantRegister, pushConstantRegisterSpace);
+            if (!compiled)
+            {
+                return std::unexpected(std::move(compiled.error()));
+            }
+            auto owned = std::make_shared<const ShaderBytecode>(std::move(*compiled));
+            const std::scoped_lock cacheLock(spirv.cacheMutex);
+            const auto [it, inserted] = spirv.specializedBytecodes.emplace(merged, std::move(owned));
+            static_cast<void>(inserted);
+            return it->second;
+        }
+
+        [[nodiscard]] Status applyPipelineSpecialization(std::span<std::shared_ptr<ShaderModuleRecord>* const> stages,
+                                                         std::span<const SpecializationConstant> pipelineValues)
+        {
+            if (pipelineValues.empty())
+            {
+                return {};
+            }
+            auto normalized = detail::normalizeSpecializationConstants(pipelineValues);
+            if (!normalized)
+            {
+                return std::unexpected(std::move(normalized.error()));
+            }
+            const bool anySpecializable = std::ranges::any_of(stages, [](const auto* stagePtr) {
+                return stagePtr != nullptr && *stagePtr != nullptr &&
+                       ((*stagePtr)->spirv != nullptr || (*stagePtr)->library != nullptr);
+            });
+            if (!anySpecializable)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "Direct3D 12 has no specialization constants for direct DXIL bytecode; pass SPIR-V or select "
+                    "variants from a shader library.",
+                });
+            }
+            for (const auto& constant : *normalized)
+            {
+                bool declared = false;
+                for (const auto* stagePtr : stages)
+                {
+                    if (stagePtr == nullptr || *stagePtr == nullptr)
+                    {
+                        continue;
+                    }
+                    const auto& stage = **stagePtr;
+                    if (stage.spirv != nullptr)
+                    {
+                        const auto* entry = findSpirvSpecConstant(*stage.spirv, constant.id);
+                        if (entry == nullptr)
+                        {
+                            continue;
+                        }
+                        if (entry->format != constant.format)
+                        {
+                            return std::unexpected(Error{
+                                ErrorCode::invalidArgument,
+                                0,
+                                "A pipeline specialization constant format does not match the shader's declared scalar "
+                                "type.",
+                            });
+                        }
+                        if (std::ranges::binary_search(stage.spirv->interfaceShapingSpecIds, constant.id))
+                        {
+                            return std::unexpected(Error{
+                                ErrorCode::unsupported,
+                                0,
+                                "Direct3D 12 cannot override a workgroup-size specialization constant at pipeline "
+                                "creation; set it on the shader module.",
+                            });
+                        }
+                        declared = true;
+                    }
+                    else if (stage.library != nullptr)
+                    {
+                        const auto query = queryLibrarySpecConstant(stage, constant);
+                        if (!query.declared)
+                        {
+                            continue;
+                        }
+                        if (!query.formatMatches)
+                        {
+                            return std::unexpected(Error{
+                                ErrorCode::invalidArgument,
+                                0,
+                                "A pipeline specialization constant format does not match the shader library's "
+                                "declared scalar type.",
+                            });
+                        }
+                        declared = true;
+                    }
+                }
+                if (!declared)
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::invalidArgument,
+                        0,
+                        "A pipeline specialization constant ID is not declared by any shader stage of the pipeline.",
+                    });
+                }
+            }
+            for (auto* stagePtr : stages)
+            {
+                if (stagePtr == nullptr || *stagePtr == nullptr)
+                {
+                    continue;
+                }
+                const auto& stage = **stagePtr;
+                if (stage.spirv != nullptr)
+                {
+                    auto merged = detail::mergeSpecializationConstants(
+                        stage.specializationConstants, *normalized, [&](std::uint32_t id) {
+                            return findSpirvSpecConstant(*stage.spirv, id) != nullptr;
+                        });
+                    if (merged == stage.specializationConstants)
+                    {
+                        continue;
+                    }
+                    auto dxil = getOrCompileSpirvVariant(stage, merged);
+                    if (!dxil)
+                    {
+                        return std::unexpected(std::move(dxil.error()));
+                    }
+                    auto specialized = std::make_shared<ShaderModuleRecord>();
+                    specialized->stage = stage.stage;
+                    specialized->ownedSpecializedBytecode = std::move(*dxil);
+                    specialized->bytecode = specialized->ownedSpecializedBytecode.get();
+                    specialized->spirv = stage.spirv;
+                    specialized->entryPoint = stage.entryPoint;
+                    specialized->label = stage.label;
+                    specialized->shaderInterface = stage.shaderInterface;
+                    specialized->specializationConstants = std::move(merged);
+                    *stagePtr = std::move(specialized);
+                }
+                else if (stage.library != nullptr)
+                {
+                    auto merged = detail::mergeSpecializationConstants(
+                        stage.specializationConstants, *normalized, [&](std::uint32_t id) {
+                            return libraryDeclaresSpecId(stage, id);
+                        });
+                    if (merged == stage.specializationConstants)
+                    {
+                        continue;
+                    }
+                    const auto foundEntry =
+                        std::ranges::find_if(stage.library->entries, [&](const ShaderLibraryEntryRecord& entry) {
+                            return entry.stage == stage.stage && entry.entryPoint == stage.entryPoint &&
+                                   entry.specializationConstants == merged;
+                        });
+                    if (foundEntry == stage.library->entries.end())
+                    {
+                        return std::unexpected(Error{
+                            ErrorCode::invalidArgument,
+                            0,
+                            "The shader library does not contain the requested stage, entry point, and specialization "
+                            "values.",
+                        });
+                    }
+                    if (auto drawIndex = validateDrawIndexBytecode(
+                            foundEntry->bytecode, stage.entryPoint, stage.shaderInterface.drawIndex);
+                        !drawIndex)
+                    {
+                        return std::unexpected(std::move(drawIndex.error()));
+                    }
+                    auto specialized = std::make_shared<ShaderModuleRecord>();
+                    specialized->stage = stage.stage;
+                    specialized->bytecode = &foundEntry->bytecode;
+                    specialized->library = stage.library;
+                    specialized->entryPoint = stage.entryPoint;
+                    specialized->label = stage.label;
+                    specialized->shaderInterface = stage.shaderInterface;
+                    specialized->specializationConstants = std::move(merged);
+                    *stagePtr = std::move(specialized);
+                }
+            }
+            return {};
+        }
+
+    } // namespace
+
     Result<ShaderModuleHandle> PipelineManager::createShaderModule(const ShaderModuleDesc& desc)
     {
+        if (desc.codeFormat == ShaderCodeFormat::metalSource)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 does not compile Metal Shading Language; pass DXIL or SPIR-V.",
+            });
+        }
+        if (desc.codeFormat == ShaderCodeFormat::spirv)
+        {
+            if (!isSingleShaderStage(desc.stage) || desc.entryPoint.empty() || desc.bytecode.empty())
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A shader module requires exactly one stage, an entry point, and code.",
+                });
+            }
+            auto defaults = detail::normalizeSpecializationConstants(desc.specializationConstants);
+            if (!defaults)
+            {
+                return std::unexpected(std::move(defaults.error()));
+            }
+            auto reflection = reflectSpirvForD3D12(desc.bytecode, desc.entryPoint, desc.stage, *defaults);
+            if (!reflection)
+            {
+                return std::unexpected(std::move(reflection.error()));
+            }
+            std::vector<ShaderPushConstantRequirement> reflectedPushConstants;
+            if (reflection->pushConstantBytes != 0)
+            {
+                reflectedPushConstants.push_back({.offset = 0, .size = reflection->pushConstantBytes});
+            }
+            const ShaderInterfaceDesc effectiveDesc =
+                desc.reflectInterface ? ShaderInterfaceDesc{
+                                            .bindings = reflection->bindings,
+                                            .pushConstants = reflectedPushConstants,
+                                            .vertexInputLocations = reflection->vertexInputLocations,
+                                            .workgroupSize = reflection->workgroupSize,
+                                            .shaderRecordConstants = {},
+                                            .drawIndex = false,
+                                        }
+                                      : desc.shaderInterface;
+            auto shaderInterface = buildShaderInterface(desc.stage,
+                                                        effectiveDesc,
+                                                        impl_->maxComputeWorkgroupInvocations,
+                                                        impl_->maxComputeWorkgroupSize,
+                                                        impl_->meshShaderCapabilities);
+            if (!shaderInterface)
+            {
+                return std::unexpected(std::move(shaderInterface.error()));
+            }
+            if (!desc.reflectInterface)
+            {
+                if (auto matched = compareSpirvInterface(*shaderInterface, *reflection); !matched)
+                {
+                    return std::unexpected(std::move(matched.error()));
+                }
+            }
+            auto dxil = compileSpirvToDxil(reflection->words,
+                                           reflection->entryPoint,
+                                           desc.stage,
+                                           *defaults,
+                                           pushConstantRegister,
+                                           pushConstantRegisterSpace);
+            if (!dxil)
+            {
+                return std::unexpected(std::move(dxil.error()));
+            }
+            auto spirvState = std::make_shared<D3D12SpirvModuleState>();
+            spirvState->words = std::move(reflection->words);
+            spirvState->entryPoint = std::move(reflection->entryPoint);
+            spirvState->declaredConstants = std::move(reflection->declaredConstants);
+            spirvState->interfaceShapingSpecIds = std::move(reflection->interfaceShapingSpecIds);
+
+            auto record = std::make_shared<ShaderModuleRecord>();
+            record->stage = desc.stage;
+            record->directBytecode = std::move(*dxil);
+            record->bytecode = &record->directBytecode;
+            record->spirv = std::move(spirvState);
+            record->entryPoint = desc.entryPoint;
+            record->label = desc.label;
+            record->shaderInterface = std::move(*shaderInterface);
+            record->specializationConstants = std::move(*defaults);
+            const std::scoped_lock lock(impl_->mutex);
+            return impl_->shaderModules.emplace(std::move(record));
+        }
+        if (desc.reflectInterface)
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "Direct3D 12 derives a shader interface only from SPIR-V code; declare shaderInterface.",
+            });
+        }
         const bool hasDirectBytecode = !desc.bytecode.empty();
         const bool hasLibrary = desc.library.isValid();
         if (!isSingleShaderStage(desc.stage) || desc.entryPoint.empty() || hasDirectBytecode == hasLibrary)
@@ -2970,6 +3409,13 @@ namespace rachis::d3d12
         if (!resolved)
         {
             return std::unexpected(std::move(resolved.error()));
+        }
+        {
+            const std::array<std::shared_ptr<ShaderModuleRecord>*, 1> stages{&resolved->shader};
+            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            {
+                return std::unexpected(std::move(applied.error()));
+            }
         }
         auto interfaceValidation = validateShaderInterface(*resolved->shader, *resolved->layout);
         if (!interfaceValidation)
@@ -4385,6 +4831,21 @@ namespace rachis::d3d12
         if (!resolved)
         {
             return std::unexpected(std::move(resolved.error()));
+        }
+        {
+            const std::array<std::shared_ptr<ShaderModuleRecord>*, 7> stages{
+                &resolved->vertexShader,
+                &resolved->pixelShader,
+                &resolved->geometryShader,
+                &resolved->hullShader,
+                &resolved->domainShader,
+                &resolved->taskShader,
+                &resolved->meshShader,
+            };
+            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            {
+                return std::unexpected(std::move(applied.error()));
+            }
         }
         auto interfaceValidation = validateShaderInterfaces(*resolved);
         if (!interfaceValidation)

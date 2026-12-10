@@ -1370,6 +1370,29 @@ namespace
                                   : device->native.drawIndirect(commandBuffer, native));
         });
     }
+    [[nodiscard]] bool convertSpecializationConstants(const rachis_specialization_constant* values,
+                                                      std::uint32_t count,
+                                                      std::vector<rachis::SpecializationConstant>& output)
+    {
+        if (!validArray(values, count) || count > rachis::maxSpecializationConstants)
+        {
+            return false;
+        }
+        output.reserve(count);
+        for (std::uint32_t index = 0; index < count; ++index)
+        {
+            const auto& value = values[index];
+            if (value.format > RACHIS_SPECIALIZATION_UINT32)
+            {
+                return false;
+            }
+            output.push_back({.id = value.id,
+                              .format = static_cast<rachis::SpecializationConstantFormat>(value.format),
+                              .valueBits = value.value_bits});
+        }
+        return true;
+    }
+
 } // namespace
 
 extern "C"
@@ -3114,16 +3137,33 @@ extern "C"
             }
             const bool workgroupStage = desc->stage == RACHIS_SHADER_COMPUTE || desc->stage == RACHIS_SHADER_TASK ||
                                         desc->stage == RACHIS_SHADER_MESH;
+            const bool reflectInterface = desc->reflect_interface != 0;
+            const bool declaresWorkgroup = workgroupStage && !reflectInterface;
             if ((desc->stage != RACHIS_SHADER_VERTEX && desc->stage != RACHIS_SHADER_PIXEL && !workgroupStage) ||
                 !validHostByteSpan(desc->bytecode, desc->bytecode_size) ||
                 !validArray(desc->bindings, desc->binding_count) ||
                 !validArray(desc->push_constants, desc->push_constant_count) ||
                 !validArray(desc->vertex_input_locations, desc->vertex_input_location_count) ||
+                !validArray(desc->metal_source_bindings, desc->metal_source_binding_count) ||
                 desc->vertex_input_location_count > RACHIS_MAX_VERTEX_ATTRIBUTES || desc->draw_index > 1 ||
-                (workgroupStage && (desc->workgroup_x == 0 || desc->workgroup_y == 0 || desc->workgroup_z == 0)) ||
-                (!workgroupStage && (desc->workgroup_x != 0 || desc->workgroup_y != 0 || desc->workgroup_z != 0)))
+                desc->code_format > RACHIS_SHADER_CODE_METAL_SOURCE || desc->reflect_interface > 1 ||
+                (declaresWorkgroup && (desc->workgroup_x == 0 || desc->workgroup_y == 0 || desc->workgroup_z == 0)) ||
+                (!declaresWorkgroup && (desc->workgroup_x != 0 || desc->workgroup_y != 0 || desc->workgroup_z != 0)))
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader descriptor");
+            }
+            std::vector<rachis::SpecializationConstant> specializationConstants;
+            if (!convertSpecializationConstants(
+                    desc->specialization_constants, desc->specialization_constant_count, specializationConstants))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader specialization constants");
+            }
+            std::vector<rachis::MetalSourceBinding> metalSourceBindings;
+            metalSourceBindings.reserve(desc->metal_source_binding_count);
+            for (std::uint32_t i = 0; i < desc->metal_source_binding_count; ++i)
+            {
+                const auto& value = desc->metal_source_bindings[i];
+                metalSourceBindings.push_back({.set = value.set, .binding = value.binding, .index = value.index});
             }
             std::vector<rachis::ShaderBindingRequirement> bindings;
             bindings.reserve(desc->binding_count);
@@ -3167,12 +3207,17 @@ extern "C"
                     native.shaderInterface.vertexInputLocations =
                         std::span<const std::uint32_t>{desc->vertex_input_locations, desc->vertex_input_location_count};
                 }
-                if (workgroupStage)
+                if (declaresWorkgroup)
                 {
                     native.shaderInterface.workgroupSize =
                         rachis::ShaderWorkgroupSize{desc->workgroup_x, desc->workgroup_y, desc->workgroup_z};
                 }
                 native.shaderInterface.drawIndex = desc->draw_index != 0;
+                native.specializationConstants = specializationConstants;
+                native.codeFormat = static_cast<rachis::ShaderCodeFormat>(desc->code_format);
+                native.reflectInterface = reflectInterface;
+                native.metalSource.bindings = metalSourceBindings;
+                native.metalSource.pushConstantBufferIndex = desc->metal_push_constant_buffer_index;
                 return device->native.createShaderModule(native);
             });
         });
@@ -3189,6 +3234,78 @@ extern "C"
             return destroyToken(*device, TokenKind::shaderModule, shader, error, [&](std::uint64_t native) {
                 return device->native.destroyShaderModule(rachis::ShaderModuleHandle{native});
             });
+        });
+    }
+
+    rachis_status rachis_shader_module_get_interface(rachis_device* device,
+                                                     rachis_handle shader,
+                                                     rachis_shader_module_interface* output,
+                                                     rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr || output == nullptr)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or interface output is null");
+            }
+            if (output->struct_size != sizeof(*output))
+            {
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid shader interface output layout");
+            }
+            if (!validArray(output->bindings, output->binding_capacity))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader interface binding array");
+            }
+            if (!validArray(output->vertex_input_locations, output->vertex_input_location_capacity))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader interface vertex location array");
+            }
+            std::scoped_lock const lock(device->mutex);
+            if (const auto lost = rejectLostDevice(*device, error))
+            {
+                return *lost;
+            }
+            const auto* token = findToken(device->tokens, shader, TokenKind::shaderModule);
+            if (token == nullptr)
+            {
+                return invalidHandle(error);
+            }
+            auto snapshot = device->native.shaderModuleInterface(rachis::ShaderModuleHandle{token->native});
+            if (!snapshot)
+            {
+                return result(error, snapshot.error());
+            }
+            const auto bindingCount = static_cast<std::uint32_t>(snapshot->bindings.size());
+            const auto written = std::min(bindingCount, output->binding_capacity);
+            for (std::uint32_t i = 0; i < written; ++i)
+            {
+                const auto& binding = snapshot->bindings[i];
+                output->bindings[i] = rachis_shader_binding_requirement{
+                    .set = binding.set,
+                    .binding = binding.binding,
+                    .type = static_cast<std::uint32_t>(binding.type),
+                    .count = binding.count,
+                };
+            }
+            output->binding_count = bindingCount;
+            const auto locationCount = static_cast<std::uint32_t>(snapshot->vertexInputLocations.size());
+            const auto writtenLocations = std::min(locationCount, output->vertex_input_location_capacity);
+            for (std::uint32_t i = 0; i < writtenLocations; ++i)
+            {
+                output->vertex_input_locations[i] = snapshot->vertexInputLocations[i];
+            }
+            output->vertex_input_location_count = locationCount;
+            std::uint32_t pushConstantSize = 0;
+            for (const auto& range : snapshot->pushConstants)
+            {
+                pushConstantSize = std::max(pushConstantSize, range.offset + range.size);
+            }
+            output->push_constant_size = pushConstantSize;
+            const auto workgroup = snapshot->workgroupSize.value_or(rachis::ShaderWorkgroupSize{});
+            output->workgroup_x = workgroup.x;
+            output->workgroup_y = workgroup.y;
+            output->workgroup_z = workgroup.z;
+            output->draw_index = snapshot->drawIndex ? 1U : 0U;
+            return RACHIS_STATUS_OK;
         });
     }
 
@@ -3296,6 +3413,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported compute pipeline descriptor");
             }
+            std::vector<rachis::SpecializationConstant> specializationConstants;
+            if (!convertSpecializationConstants(
+                    desc->specialization_constants, desc->specialization_constant_count, specializationConstants))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid pipeline specialization constants");
+            }
             std::scoped_lock const lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
@@ -3315,6 +3438,7 @@ extern "C"
                 native.computeShader = nativeShader;
                 native.label = optionalString(desc->label);
                 native.requiredSubgroupSize = desc->required_subgroup_size;
+                native.specializationConstants = specializationConstants;
                 return device->native.createComputePipeline(native);
             });
         });
@@ -3464,6 +3588,12 @@ extern "C"
                 desc->strip_index_format == RACHIS_STRIP_INDEX_NONE
                     ? rachis::StripIndexFormat{}
                     : rachis::StripIndexFormat{static_cast<rachis::IndexFormat>(desc->strip_index_format - 1U)};
+            std::vector<rachis::SpecializationConstant> specializationConstants;
+            if (!convertSpecializationConstants(
+                    desc->specialization_constants, desc->specialization_constant_count, specializationConstants))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid pipeline specialization constants");
+            }
             std::scoped_lock const lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
@@ -3509,6 +3639,7 @@ extern "C"
                     .colorTargets = colorTargets,
                     .depthStencil = depthStencil,
                     .label = optionalString(desc->label),
+                    .specializationConstants = specializationConstants,
                 });
             });
         });

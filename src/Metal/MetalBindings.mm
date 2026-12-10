@@ -245,29 +245,58 @@ namespace rachis::metal
             friend constexpr auto operator<=>(const MetalSlotAddress&, const MetalSlotAddress&) noexcept = default;
         };
 
-        [[nodiscard]] MetalBindingSlot metalEmptySlot(const BindingLayoutEntry& entry, std::uint32_t arrayElement)
+        [[nodiscard]] MetalBindingSlot metalEmptySlot(const BindingLayoutEntry& entry,
+                                                      std::uint32_t arrayElement,
+                                                      std::uint32_t firstMetalIndex)
         {
             return MetalBindingSlot{
                 .type = entry.type,
                 .binding = entry.binding,
                 .arrayElement = arrayElement,
-                .metalIndex = entry.binding + arrayElement,
+                .metalIndex = firstMetalIndex + arrayElement,
             };
+        }
+
+        [[nodiscard]] std::vector<std::uint32_t> metalAssignTableIndices(const std::vector<BindingLayoutEntry>& entries,
+                                                                         std::uint32_t variableDescriptorCount)
+        {
+            std::vector<std::size_t> order(entries.size());
+            for (std::size_t index = 0; index < order.size(); ++index)
+            {
+                order[index] = index;
+            }
+            std::ranges::sort(order, {}, [&](std::size_t index) { return entries[index].binding; });
+            std::array<std::uint32_t, 3> nextIndex{};
+            std::vector<std::uint32_t> firstIndices(entries.size(), 0);
+            for (const auto index : order)
+            {
+                const auto& entry = entries[index];
+                if (hasAny(entry.flags, BindingFlag::variableDescriptorCount))
+                {
+                    continue;
+                }
+                auto& next = nextIndex[metalRangeClassIndex(entry.type)];
+                firstIndices[index] = next;
+                next += metalLogicalDescriptorCount(entry, variableDescriptorCount);
+            }
+            return firstIndices;
         }
 
         [[nodiscard]] MetalSlotTables metalMakeSlots(const std::vector<BindingLayoutEntry>& entries,
                                                      std::uint32_t variableDescriptorCount)
         {
             MetalSlotTables tables;
-            for (const auto& entry : entries)
+            const auto firstIndices = metalAssignTableIndices(entries, variableDescriptorCount);
+            for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
             {
-                auto& slots =
-                    hasAny(entry.flags, BindingFlag::variableDescriptorCount) ? tables.elements : tables.fixed;
+                const auto& entry = entries[entryIndex];
+                const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
+                auto& slots = variable ? tables.elements : tables.fixed;
                 const auto count = metalLogicalDescriptorCount(entry, variableDescriptorCount);
                 slots.reserve(slots.size() + count);
                 for (std::uint32_t index = 0; index < count; ++index)
                 {
-                    slots.push_back(metalEmptySlot(entry, index));
+                    slots.push_back(metalEmptySlot(entry, index, variable ? 0U : firstIndices[entryIndex]));
                 }
             }
             return tables;
@@ -671,8 +700,7 @@ namespace rachis::metal
             {
                 if (slot.metalIndex >= metalArgumentLimit(slot.type))
                 {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::invalidArgument, "The resource index exceeds Metal's argument-table capacity."));
+                    return {};
                 }
                 const auto index = slot.metalIndex + 1;
                 if (metalIsBufferType(slot.type))
@@ -750,7 +778,7 @@ namespace rachis::metal
                     "Binding layout entries require a non-empty register range, valid visibility, and valid flags."));
             }
             const auto limit = metalArgumentLimit(entry.type);
-            if ((!variable && entry.binding >= limit) || (!variable && entry.count > limit - entry.binding))
+            if (!variable && entry.count > limit)
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "The binding layout exceeds Metal's argument-table capacity."));
@@ -1343,7 +1371,7 @@ namespace rachis::metal
                     continue;
                 }
                 const auto limit = metalArgumentLimit(entry.type);
-                if (entry.binding >= limit || count > limit - entry.binding)
+                if (count > limit)
                 {
                     return std::unexpected(metalSelectionError(
                         ErrorCode::invalidArgument, "The binding range exceeds Metal's argument-table capacity."));
@@ -1606,7 +1634,7 @@ namespace rachis::metal
                 }
                 prepared.staged.push_back(MetalStagedElementWrite{
                     .element = write.arrayElement,
-                    .slot = metalEmptySlot(*entry, write.arrayElement),
+                    .slot = metalEmptySlot(*entry, write.arrayElement, 0),
                 });
                 if (auto applied = metalWriteSlot(native, layout.entries, write, prepared.staged.back().slot); !applied)
                 {

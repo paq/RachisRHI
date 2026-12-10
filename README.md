@@ -13,9 +13,9 @@ The C++23 API may change between minor releases before `1.0.0`.
 
 | Backend | Tested hosts | Minimum details & notes |
 | --- | --- | --- |
-| **Direct3D 12** | Windows 11 (`x64`) | Native DXIL via `dxc`; optional WARP software adapter |
-| **Vulkan 1.3** | Windows 11 (`x64`), Linux (`x64`) | SPIR-V via Vulkan SDK `dxc` + `spirv-val`; rejects layered Vulkan-on-D3D12 |
-| **Metal 4** | macOS 26+ (Apple silicon) | Packed metallib (`.pnms`) via `slangc` + `RachisShaderBinaryTool` |
+| **Direct3D 12** | Windows 11 (`x64`) | Native DXIL via `dxc`, or runtime SPIR-V via SPIRV-Cross + `dxcompiler.dll`; optional WARP software adapter |
+| **Vulkan 1.3** | Windows 11 (`x64`), Linux (`x64`) | SPIR-V (cooked via Vulkan SDK `dxc` + `spirv-val`, or runtime SPIR-V); rejects layered Vulkan-on-D3D12 |
+| **Metal 4** | macOS 26+ (Apple silicon) | Packed metallib (`.pnms`) via `slangc` + `RachisShaderBinaryTool`, or runtime SPIR-V / MSL |
 
 Each row has been tested on GPU hardware. GitHub Actions has no GPU, so CI runs the Direct3D 12 tests on WARP and only the GPU-less tests for Vulkan and Metal. The rows list what was tested, not a minimum; see [Platforms](docs/platforms.md) for backend requirements and what older OS versions would need.
 
@@ -91,8 +91,8 @@ target_link_libraries(your_app PRIVATE Rachis::RHI)  # or Rachis::C for the C11 
 ```
 
 - **Installed package vs. source tree:** Pass `-DCMAKE_PREFIX_PATH=<prefix>` from a Release product preset build ([Installing](docs/building.md#installing)), or embed directly via `add_subdirectory` with no Rachis tests or install rules added by default ([Using the source tree directly](docs/building.md#using-the-source-tree-directly)).
-- **Shader cooking:** Use `rachis_add_shader` to compile HLSL or Slang at build time for every backend enabled in the package, or GLSL for Vulkan ([Shaders](docs/using.md#shaders) · [Examples](examples/README.md)).
-- **Windows runtime DLLs:** Copy `WinPixEventRuntime.dll` (and `rachis.dll` when linking `Rachis::C`) from `<prefix>/bin` beside the executable; [Windows runtime DLLs](docs/using.md#windows-runtime-dlls) shows the CMake copy step.
+- **Shaders:** Use `rachis_add_shader` to cook HLSL or Slang at build time for every enabled backend (or GLSL for Vulkan), or pass runtime SPIR-V (`ShaderCodeFormat::spirv` on every backend) / Metal Shading Language (`ShaderCodeFormat::metalSource` on Metal) directly to `createShaderModule` ([Shaders](docs/using.md#shaders) · [Examples](examples/README.md)).
+- **Windows runtime DLLs:** Copy `WinPixEventRuntime.dll` (and `rachis.dll` when linking `Rachis::C`) from `<prefix>/bin` beside the executable; [Windows runtime DLLs](docs/using.md#windows-runtime-dlls) shows the CMake copy step. Direct3D 12 runtime SPIR-V (`ShaderCodeFormat::spirv`) dynamically loads `dxcompiler.dll` (and `dxil.dll` for signed DXIL) when used.
 
 ---
 

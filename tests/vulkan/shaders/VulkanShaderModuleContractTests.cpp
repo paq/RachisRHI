@@ -3552,3 +3552,162 @@ TEST_CASE(
         CHECK(mismatched.error().code == rachis::ErrorCode::invalidArgument);
     }
 }
+
+TEST_CASE(
+    "Vulkan shader reflection sorts non-32-bit spec IDs, tracks shaping IDs, and rejects shader-record reflection",
+    "[size:small][rhi][vulkan][shader][module]")
+{
+    auto op = [](std::uint32_t opcode, std::initializer_list<std::uint32_t> operands) {
+        std::vector<std::uint32_t> words;
+        words.reserve(1 + operands.size());
+        words.push_back((static_cast<std::uint32_t>(1 + operands.size()) << 16U) | opcode);
+        words.insert(words.end(), operands.begin(), operands.end());
+        return words;
+    };
+    auto append = [](std::vector<std::uint32_t>& dst, const std::vector<std::uint32_t>& src) {
+        dst.insert(dst.end(), src.begin(), src.end());
+    };
+    auto toBytes = [](const std::vector<std::uint32_t>& words) {
+        std::vector<std::byte> bytes(words.size() * sizeof(std::uint32_t));
+        std::memcpy(bytes.data(), words.data(), bytes.size());
+        return bytes;
+    };
+
+    rachis::DeviceCapabilities capabilities{};
+    capabilities.limits.maxComputeWorkgroupSize = {1024, 1024, 64};
+    capabilities.limits.maxComputeWorkgroupInvocations = 1024;
+    capabilities.shaderInt16 = true;
+    capabilities.shaderInt64 = true;
+    capabilities.rayTracing = true;
+    VolkDeviceTable table{};
+    table.vkCreateShaderModule = &fakeCreateShaderModule;
+    table.vkDestroyShaderModule = &fakeDestroyShaderModule;
+    rachis::vulkan::VulkanShaderManager shaders;
+    shaders.initialize(reinterpret_cast<VkDevice>(std::uintptr_t{0x4100}), &table, capabilities);
+
+    SECTION("non-32-bit spec IDs are sorted and workgroup-shaping spec IDs are recorded")
+    {
+        constexpr std::uint32_t spvOpCapability = 17;
+        constexpr std::uint32_t spvOpMemoryModel = 14;
+        constexpr std::uint32_t spvOpEntryPoint = 15;
+        constexpr std::uint32_t spvOpDecorate = 71;
+        constexpr std::uint32_t spvOpTypeVoid = 19;
+        constexpr std::uint32_t spvOpTypeFunction = 33;
+        constexpr std::uint32_t spvOpTypeInt = 21;
+        constexpr std::uint32_t spvOpTypeVector = 23;
+        constexpr std::uint32_t spvOpConstant = 43;
+        constexpr std::uint32_t spvOpSpecConstant = 50;
+        constexpr std::uint32_t spvOpSpecConstantComposite = 51;
+        constexpr std::uint32_t spvOpSpecConstantOp = 52;
+        constexpr std::uint32_t spvOpFunction = 54;
+        constexpr std::uint32_t spvOpLabel = 248;
+        constexpr std::uint32_t spvOpReturn = 253;
+        constexpr std::uint32_t spvOpFunctionEnd = 56;
+        constexpr std::uint32_t spvOpIAdd = 128;
+
+        std::vector<std::uint32_t> words{0x07230203U, 0x00010300U, 0U, 40U, 0U};
+        append(words, op(spvOpCapability, {1U}));
+        append(words, op(spvOpCapability, {22U}));
+        append(words, op(spvOpCapability, {11U}));
+        append(words, op(spvOpMemoryModel, {0U, 1U}));
+        append(words, op(spvOpEntryPoint, {5U, 4U, 0x6E69616DU, 0U}));
+        append(words, op(spvOpDecorate, {10U, 1U, 10U}));
+        append(words, op(spvOpDecorate, {11U, 1U, 2U}));
+        append(words, op(spvOpDecorate, {12U, 1U, 100U}));
+        append(words, op(spvOpDecorate, {13U, 1U, 3U}));
+        append(words, op(spvOpDecorate, {15U, 1U, 7U}));
+        append(words, op(spvOpDecorate, {18U, 11U, 25U}));
+        append(words, op(spvOpTypeVoid, {1U}));
+        append(words, op(spvOpTypeFunction, {2U, 1U}));
+        append(words, op(spvOpTypeInt, {3U, 32U, 0U}));
+        append(words, op(spvOpTypeVector, {5U, 3U, 3U}));
+        append(words, op(spvOpTypeInt, {6U, 16U, 0U}));
+        append(words, op(spvOpTypeInt, {7U, 64U, 0U}));
+        append(words, op(spvOpSpecConstant, {6U, 10U, 1U}));
+        append(words, op(spvOpSpecConstant, {6U, 11U, 2U}));
+        append(words, op(spvOpSpecConstant, {7U, 12U, 3U, 0U}));
+        append(words, op(spvOpSpecConstant, {7U, 13U, 4U, 0U}));
+        append(words, op(spvOpConstant, {3U, 14U, 1U}));
+        append(words, op(spvOpSpecConstant, {3U, 15U, 3U}));
+        append(words, op(spvOpSpecConstantOp, {3U, 16U, spvOpIAdd, 15U, 14U}));
+        append(words, op(spvOpSpecConstantComposite, {5U, 18U, 16U, 14U, 14U}));
+        append(words, op(spvOpFunction, {1U, 4U, 0U, 2U}));
+        append(words, op(spvOpLabel, {20U}));
+        append(words, op(spvOpReturn, {}));
+        append(words, op(spvOpFunctionEnd, {}));
+
+        const auto bytes = toBytes(words);
+        auto module = shaders.createShaderModule({
+            .stage = rachis::ShaderStage::compute,
+            .bytecode = bytes,
+            .entryPoint = "main",
+            .codeFormat = rachis::ShaderCodeFormat::spirv,
+            .reflectInterface = true,
+        });
+        REQUIRE(module.has_value());
+        auto native = shaders.nativeShaderModule(*module);
+        REQUIRE(native.has_value());
+        CHECK(std::ranges::is_sorted(native->non32BitSpecIds));
+        CHECK(native->non32BitSpecIds == std::vector<std::uint32_t>{2U, 3U, 10U, 100U});
+        CHECK(std::ranges::binary_search(native->interfaceShapingSpecIds, 7U));
+        CHECK(shaders.destroyShaderModule(*module).has_value());
+    }
+
+    SECTION("reflectInterface rejects ray-tracing shader-record constant buffers")
+    {
+        constexpr std::uint32_t spvOpCapability = 17;
+        constexpr std::uint32_t spvOpMemoryModel = 14;
+        constexpr std::uint32_t spvOpEntryPoint = 15;
+        constexpr std::uint32_t spvOpDecorate = 71;
+        constexpr std::uint32_t spvOpMemberDecorate = 72;
+        constexpr std::uint32_t spvOpTypeVoid = 19;
+        constexpr std::uint32_t spvOpTypeFunction = 33;
+        constexpr std::uint32_t spvOpTypeInt = 21;
+        constexpr std::uint32_t spvOpTypeStruct = 30;
+        constexpr std::uint32_t spvOpTypePointer = 32;
+        constexpr std::uint32_t spvOpConstant = 43;
+        constexpr std::uint32_t spvOpVariable = 59;
+        constexpr std::uint32_t spvOpAccessChain = 65;
+        constexpr std::uint32_t spvOpLoad = 61;
+        constexpr std::uint32_t spvOpFunction = 54;
+        constexpr std::uint32_t spvOpLabel = 248;
+        constexpr std::uint32_t spvOpReturn = 253;
+        constexpr std::uint32_t spvOpFunctionEnd = 56;
+        constexpr std::uint32_t spvCapabilityRayTracingKHR = 4479;
+        constexpr std::uint32_t spvExecutionModelRayGenerationKHR = 5313;
+        constexpr std::uint32_t spvStorageClassShaderRecordBufferKHR = 5343;
+
+        std::vector<std::uint32_t> words{0x07230203U, 0x00010500U, 0U, 30U, 0U};
+        append(words, op(spvOpCapability, {1U}));
+        append(words, op(spvOpCapability, {spvCapabilityRayTracingKHR}));
+        append(words, op(spvOpMemoryModel, {0U, 1U}));
+        append(words, op(spvOpEntryPoint, {spvExecutionModelRayGenerationKHR, 4U, 0x6E69616DU, 0U}));
+        append(words, op(spvOpDecorate, {6U, 2U}));
+        append(words, op(spvOpMemberDecorate, {6U, 0U, 35U, 0U}));
+        append(words, op(spvOpTypeVoid, {1U}));
+        append(words, op(spvOpTypeFunction, {2U, 1U}));
+        append(words, op(spvOpTypeInt, {3U, 32U, 0U}));
+        append(words, op(spvOpTypeStruct, {6U, 3U}));
+        append(words, op(spvOpTypePointer, {7U, spvStorageClassShaderRecordBufferKHR, 6U}));
+        append(words, op(spvOpTypePointer, {8U, spvStorageClassShaderRecordBufferKHR, 3U}));
+        append(words, op(spvOpConstant, {3U, 9U, 0U}));
+        append(words, op(spvOpVariable, {7U, 10U, spvStorageClassShaderRecordBufferKHR}));
+        append(words, op(spvOpFunction, {1U, 4U, 0U, 2U}));
+        append(words, op(spvOpLabel, {11U}));
+        append(words, op(spvOpAccessChain, {8U, 12U, 10U, 9U}));
+        append(words, op(spvOpLoad, {3U, 13U, 12U}));
+        append(words, op(spvOpReturn, {}));
+        append(words, op(spvOpFunctionEnd, {}));
+
+        const auto bytes = toBytes(words);
+        auto rejected = shaders.createShaderModule({
+            .stage = rachis::ShaderStage::rayGeneration,
+            .bytecode = bytes,
+            .entryPoint = "main",
+            .codeFormat = rachis::ShaderCodeFormat::spirv,
+            .reflectInterface = true,
+        });
+        REQUIRE_FALSE(rejected.has_value());
+        CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+    }
+}

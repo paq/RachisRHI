@@ -188,6 +188,55 @@ namespace rachis
         bool drawIndex = false;
     };
 
+    enum class ShaderCodeFormat : std::uint8_t
+    {
+        native,
+
+        spirv,
+
+        metalSource,
+    };
+
+    enum class ShaderStageComponentType : std::uint8_t
+    {
+        float16,
+        float32,
+        sint16,
+        sint32,
+        uint16,
+        uint32,
+    };
+
+    struct ShaderStageVariable final
+    {
+        std::uint32_t location = 0;
+        std::uint32_t firstComponent = 0;
+        std::uint32_t componentCount = 4;
+        ShaderStageComponentType componentType = ShaderStageComponentType::float32;
+    };
+
+    struct ShaderStageInterfaceDesc final
+    {
+        std::span<const ShaderStageVariable> inputs = {};
+        std::span<const ShaderStageVariable> outputs = {};
+    };
+
+    struct MetalSourceBinding final
+    {
+        std::uint32_t set = 0;
+        std::uint32_t binding = 0;
+        std::uint32_t index = 0;
+    };
+
+    struct MetalSourceInterface final
+    {
+        std::span<const MetalSourceBinding> bindings = {};
+
+        std::uint32_t pushConstantBufferIndex = 0;
+
+        std::optional<ShaderStageInterfaceDesc> stageInterface = {};
+    };
+
     struct ShaderModuleDesc final
     {
         ShaderStage stage = ShaderStage::none;
@@ -199,6 +248,12 @@ namespace rachis
         ShaderInterfaceDesc shaderInterface = {};
 
         std::span<const SpecializationConstant> specializationConstants = {};
+
+        ShaderCodeFormat codeFormat = ShaderCodeFormat::native;
+
+        bool reflectInterface = false;
+
+        MetalSourceInterface metalSource = {};
     };
 
     struct PushConstantRange final
@@ -236,6 +291,8 @@ namespace rachis
         PipelineCachePolicy cachePolicy = PipelineCachePolicy::populate;
 
         std::uint32_t requiredSubgroupSize = 0;
+
+        std::span<const SpecializationConstant> specializationConstants = {};
     };
 
     enum class RayTracingShaderGroupType : std::uint8_t
@@ -696,6 +753,8 @@ namespace rachis
         PipelineCacheHandle cache = {};
         PipelineCacheKey cacheKey = {};
         PipelineCachePolicy cachePolicy = PipelineCachePolicy::populate;
+
+        std::span<const SpecializationConstant> specializationConstants = {};
     };
 
 } // namespace rachis

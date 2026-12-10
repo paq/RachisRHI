@@ -21,6 +21,7 @@
 #include "Internal/MetalMacosProfile.h"
 #include "Internal/MetalShaderBinding.h"
 #include "Internal/MetalShaderManifest.h"
+#include "Internal/MetalSpirvTranslation.h"
 #include "Internal/TextureFormatRules.h"
 #include "Internal/TimelinePointAccess.h"
 #include "Internal/VertexInputValidation.h"
@@ -413,6 +414,10 @@ namespace rachis::metal
         std::shared_ptr<MetalShaderLibraryRecord> sourceLibrary;
         std::string entryPoint;
         std::string label;
+        bool runtimeCode = false;
+        std::vector<MetalSpirvSpecializationConstant> declaredConstants{};
+        std::vector<std::uint32_t> workgroupSizeSpecIds{};
+        std::vector<SpecializationConstant> specialization{};
     };
 
     struct MetalBindingLayoutRecord final

@@ -1,5 +1,7 @@
 #include "Metal/MetalInternal.h"
 
+#include "Internal/ShaderSpecialization.h"
+
 #include <CommonCrypto/CommonDigest.h>
 #include <initializer_list>
 #include <type_traits>
@@ -856,6 +858,133 @@ namespace rachis::metal
             return descriptor;
         }
 
+        [[nodiscard]] MTLFunctionConstantValues* metalFunctionConstantValues(
+            std::span<const MetalSpirvSpecializationConstant> declared, std::span<const SpecializationConstant> values)
+        {
+            MTLFunctionConstantValues* const constantValues = [MTLFunctionConstantValues new];
+            for (const auto& value : values)
+            {
+                const auto found = std::ranges::find(declared, value.id, &MetalSpirvSpecializationConstant::id);
+                if (found == declared.end())
+                {
+                    continue;
+                }
+                const auto index = static_cast<NSUInteger>(value.id);
+                switch (found->format)
+                {
+                case SpecializationConstantFormat::boolean: {
+                    const bool flag = value.valueBits != 0;
+                    [constantValues setConstantValue:&flag type:MTLDataTypeBool atIndex:index];
+                    break;
+                }
+                case SpecializationConstantFormat::float32: {
+                    const float number = std::bit_cast<float>(value.valueBits);
+                    [constantValues setConstantValue:&number type:MTLDataTypeFloat atIndex:index];
+                    break;
+                }
+                case SpecializationConstantFormat::signedInt32: {
+                    const auto number = std::bit_cast<std::int32_t>(value.valueBits);
+                    [constantValues setConstantValue:&number type:MTLDataTypeInt atIndex:index];
+                    break;
+                }
+                case SpecializationConstantFormat::unsignedInt32: {
+                    const std::uint32_t number = value.valueBits;
+                    [constantValues setConstantValue:&number type:MTLDataTypeUInt atIndex:index];
+                    break;
+                }
+                }
+            }
+            return constantValues;
+        }
+
+        [[nodiscard]] MTL4FunctionDescriptor* metalShaderFunctionDescriptor(const MetalShaderModuleRecord& shader)
+        {
+            MTL4LibraryFunctionDescriptor* const function =
+                metalLibraryFunctionDescriptor(shader.library, shader.entryPoint);
+            if (!shader.runtimeCode || shader.declaredConstants.empty())
+            {
+                return function;
+            }
+            MTL4SpecializedFunctionDescriptor* const specialized = [MTL4SpecializedFunctionDescriptor new];
+            specialized.functionDescriptor = function;
+            specialized.constantValues = metalFunctionConstantValues(shader.declaredConstants, shader.specialization);
+            return specialized;
+        }
+
+        [[nodiscard]] Status metalApplyPipelineSpecialization(std::span<MetalShaderModuleRecord* const> stages,
+                                                              std::span<const SpecializationConstant> pipelineValues)
+        {
+            if (pipelineValues.empty())
+            {
+                return {};
+            }
+            auto normalized = rachis::detail::normalizeSpecializationConstants(pipelineValues);
+            if (!normalized)
+            {
+                return std::unexpected(std::move(normalized.error()));
+            }
+            const auto findDeclared = [](const MetalShaderModuleRecord& stage,
+                                         std::uint32_t id) -> const MetalSpirvSpecializationConstant* {
+                if (!stage.runtimeCode)
+                {
+                    return nullptr;
+                }
+                const auto found =
+                    std::ranges::lower_bound(stage.declaredConstants, id, {}, &MetalSpirvSpecializationConstant::id);
+                return found != stage.declaredConstants.end() && found->id == id ? &*found : nullptr;
+            };
+            for (const auto& constant : *normalized)
+            {
+                bool declared = false;
+                for (const auto* stage : stages)
+                {
+                    if (stage == nullptr)
+                    {
+                        continue;
+                    }
+                    const auto* entry = findDeclared(*stage, constant.id);
+                    if (entry == nullptr)
+                    {
+                        continue;
+                    }
+                    if (entry->format != constant.format)
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument,
+                            "A pipeline specialization constant format does not match the shader's declared scalar "
+                            "type."));
+                    }
+                    if (std::ranges::binary_search(stage->workgroupSizeSpecIds, constant.id))
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::unsupported,
+                            "Metal cannot override a workgroup-size specialization constant at pipeline creation; set "
+                            "it on the shader module."));
+                    }
+                    declared = true;
+                }
+                if (!declared)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "A pipeline specialization constant ID is not declared by any runtime shader module of the "
+                        "pipeline."));
+                }
+            }
+            for (auto* stage : stages)
+            {
+                if (stage == nullptr || !stage->runtimeCode)
+                {
+                    continue;
+                }
+                stage->specialization = rachis::detail::mergeSpecializationConstants(
+                    stage->specialization, *normalized, [&](std::uint32_t id) {
+                        return findDeclared(*stage, id) != nullptr;
+                    });
+            }
+            return {};
+        }
+
         [[nodiscard]] constexpr bool metalWorkgroupFits(const ShaderWorkgroupSize& workgroup,
                                                         std::uint32_t maxInvocations) noexcept
         {
@@ -1665,6 +1794,622 @@ namespace rachis::metal
             return record;
         }
 
+        struct MetalRuntimeShaderCode final
+        {
+            std::string source;
+            std::string entryPoint;
+            MetalResolvedStageBindings stageBindings{};
+            std::optional<MetalReflectedStageInterface> stageInterface{};
+            ShaderInterfaceSnapshot snapshot{};
+            std::vector<MetalSpirvSpecializationConstant> declaredConstants{};
+            std::vector<std::uint32_t> workgroupSizeSpecIds{};
+            std::vector<SpecializationConstant> defaults{};
+        };
+
+        [[nodiscard]] bool metalPrecedesBySetAndBinding(const ShaderBindingRequirement& left,
+                                                        const ShaderBindingRequirement& right) noexcept
+        {
+            return left.set != right.set ? left.set < right.set : left.binding < right.binding;
+        }
+
+        struct MetalPushConstantCoverage final
+        {
+            std::uint32_t end = 0;
+            std::array<bool, maxPushConstantBytes / sizeof(std::uint32_t)> words{};
+        };
+
+        [[nodiscard]] Result<MetalPushConstantCoverage> metalValidatePushConstantRanges(
+            std::span<const ShaderPushConstantRequirement> ranges)
+        {
+            MetalPushConstantCoverage coverage{};
+            for (const auto& range : ranges)
+            {
+                if (range.size == 0 || (range.offset % sizeof(std::uint32_t)) != 0 ||
+                    (range.size % sizeof(std::uint32_t)) != 0 || range.offset > maxPushConstantBytes ||
+                    range.size > maxPushConstantBytes - range.offset)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "Push-constant ranges must be non-empty, 4-byte aligned, and within 128 bytes."));
+                }
+                const auto firstWord = range.offset / sizeof(std::uint32_t);
+                const auto wordCount = range.size / sizeof(std::uint32_t);
+                for (std::uint32_t word = firstWord; word < firstWord + wordCount; ++word)
+                {
+                    if (coverage.words[word])
+                    {
+                        return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                                   "Declared push-constant ranges must not overlap."));
+                    }
+                    coverage.words[word] = true;
+                }
+                coverage.end = (std::max)(coverage.end, range.offset + range.size);
+            }
+            return coverage;
+        }
+
+        [[nodiscard]] Status metalCompareSpirvInterface(const ShaderInterfaceDesc& declared,
+                                                        const ShaderInterfaceSnapshot& derived)
+        {
+            std::vector<ShaderBindingRequirement> bindings{declared.bindings.begin(), declared.bindings.end()};
+            std::ranges::sort(bindings, metalPrecedesBySetAndBinding);
+            const bool bindingsMatch =
+                std::ranges::equal(bindings,
+                                   derived.bindings,
+                                   [](const ShaderBindingRequirement& left, const ShaderBindingRequirement& right) {
+                                       return left.set == right.set && left.binding == right.binding &&
+                                              left.type == right.type && left.count == right.count;
+                                   });
+            if (!bindingsMatch)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "Declared shader bindings do not match the SPIR-V set, binding, type, or count."));
+            }
+            auto declaredPush = metalValidatePushConstantRanges(declared.pushConstants);
+            if (!declaredPush)
+            {
+                return std::unexpected(std::move(declaredPush.error()));
+            }
+            const std::uint32_t derivedBytes = derived.pushConstants.empty() ? 0U : derived.pushConstants.front().size;
+            const std::uint32_t derivedWords = (derivedBytes + sizeof(std::uint32_t) - 1U) / sizeof(std::uint32_t);
+            bool coversDerived = (declaredPush->end == 0) == (derivedBytes == 0) && declaredPush->end >= derivedBytes;
+            for (std::uint32_t word = 0; coversDerived && word < derivedWords; ++word)
+            {
+                coversDerived = declaredPush->words[word];
+            }
+            if (!coversDerived)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "Declared push-constant ranges do not cover the SPIR-V push-constant block."));
+            }
+            std::vector<std::uint32_t> locations{declared.vertexInputLocations.begin(),
+                                                 declared.vertexInputLocations.end()};
+            std::ranges::sort(locations);
+            if (locations != derived.vertexInputLocations)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "Declared vertex input locations do not match the SPIR-V locations."));
+            }
+            const auto sameWorkgroup = [](const ShaderWorkgroupSize& left, const ShaderWorkgroupSize& right) {
+                return left.x == right.x && left.y == right.y && left.z == right.z;
+            };
+            if (declared.workgroupSize.has_value() != derived.workgroupSize.has_value() ||
+                (declared.workgroupSize.has_value() && !sameWorkgroup(*declared.workgroupSize, *derived.workgroupSize)))
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "The declared workgroup size does not match the SPIR-V workgroup size."));
+            }
+            if (declared.drawIndex || declared.shaderRecordConstants.has_value())
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "A SPIR-V module on Metal reads neither the draw index nor shader-record constants."));
+            }
+            return {};
+        }
+
+        [[nodiscard]] Result<MetalRuntimeShaderCode> metalPrepareSpirvShaderCode(
+            const ShaderModuleDesc& desc,
+            std::vector<SpecializationConstant>&& defaults,
+            const DeviceCapabilities& capabilities)
+        {
+            auto translation = translateSpirvToMetal(desc.bytecode, desc.entryPoint, desc.stage, defaults);
+            if (!translation)
+            {
+                return std::unexpected(std::move(translation.error()));
+            }
+            MetalRuntimeShaderCode code;
+            code.snapshot.stage = desc.stage;
+            code.stageBindings.resources.reserve(translation->bindings.size());
+            for (const auto& binding : translation->bindings)
+            {
+                code.snapshot.bindings.push_back(binding.binding);
+                code.stageBindings.resources.push_back(MetalResolvedResourceBinding{
+                    .set = binding.binding.set,
+                    .binding = binding.binding.binding,
+                    .type = binding.binding.type,
+                    .count = binding.binding.count,
+                    .metalIndex = binding.metalIndex,
+                });
+            }
+            if (translation->pushConstantBytes != 0)
+            {
+                code.snapshot.pushConstants.push_back({.offset = 0, .size = translation->pushConstantBytes});
+                code.stageBindings.usesPushConstants = true;
+                code.stageBindings.pushConstantBytes = translation->pushConstantBytes;
+                code.stageBindings.pushConstantMetalIndex = translation->pushConstantMetalIndex;
+            }
+            code.snapshot.vertexInputLocations = std::move(translation->vertexInputLocations);
+            code.snapshot.workgroupSize = translation->workgroupSize;
+            if (code.snapshot.workgroupSize.has_value())
+            {
+                if (auto valid = metalValidateWorkgroupSize(*code.snapshot.workgroupSize, capabilities); !valid)
+                {
+                    return std::unexpected(std::move(valid.error()));
+                }
+            }
+            if (!desc.reflectInterface)
+            {
+                if (auto matched = metalCompareSpirvInterface(desc.shaderInterface, code.snapshot); !matched)
+                {
+                    return std::unexpected(std::move(matched.error()));
+                }
+                code.snapshot.bindings.assign(desc.shaderInterface.bindings.begin(),
+                                              desc.shaderInterface.bindings.end());
+                code.snapshot.pushConstants.assign(desc.shaderInterface.pushConstants.begin(),
+                                                   desc.shaderInterface.pushConstants.end());
+                code.snapshot.vertexInputLocations.assign(desc.shaderInterface.vertexInputLocations.begin(),
+                                                          desc.shaderInterface.vertexInputLocations.end());
+            }
+            code.stageInterface = MetalReflectedStageInterface{
+                .inputs = std::move(translation->stageInputs),
+                .outputs = std::move(translation->stageOutputs),
+            };
+            code.source = std::move(translation->source);
+            code.entryPoint = std::move(translation->entryPoint);
+            code.declaredConstants = std::move(translation->specializationConstants);
+            code.workgroupSizeSpecIds = std::move(translation->workgroupSizeSpecIds);
+            code.defaults = std::move(defaults);
+            return code;
+        }
+
+        [[nodiscard]] std::optional<std::size_t> metalSourceArgumentClass(ShaderResourceType type) noexcept
+        {
+            switch (type)
+            {
+            case ShaderResourceType::uniformBuffer:
+            case ShaderResourceType::readOnlyStorageBuffer:
+            case ShaderResourceType::storageBuffer:
+                return 0;
+            case ShaderResourceType::sampledTexture:
+            case ShaderResourceType::storageTexture:
+                return 1;
+            case ShaderResourceType::sampler:
+                return 2;
+            default:
+                return std::nullopt;
+            }
+        }
+
+        [[nodiscard]] Result<detail::StageComponentType> metalStageComponentType(ShaderStageComponentType type)
+        {
+            switch (type)
+            {
+            case ShaderStageComponentType::float16:
+                return detail::StageComponentType::float16;
+            case ShaderStageComponentType::float32:
+                return detail::StageComponentType::float32;
+            case ShaderStageComponentType::sint16:
+                return detail::StageComponentType::sint16;
+            case ShaderStageComponentType::sint32:
+                return detail::StageComponentType::sint32;
+            case ShaderStageComponentType::uint16:
+                return detail::StageComponentType::uint16;
+            case ShaderStageComponentType::uint32:
+                return detail::StageComponentType::uint32;
+            }
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidArgument, "A stage variable has an invalid component type."));
+        }
+
+        [[nodiscard]] Result<std::vector<detail::StageInterfaceVariable>> metalStageVariables(
+            std::span<const ShaderStageVariable> variables)
+        {
+            std::vector<detail::StageInterfaceVariable> converted;
+            converted.reserve(variables.size());
+            for (const auto& variable : variables)
+            {
+                auto type = metalStageComponentType(variable.componentType);
+                if (!type)
+                {
+                    return std::unexpected(std::move(type.error()));
+                }
+                const detail::StageInterfaceVariable result{
+                    .location = variable.location,
+                    .firstComponent = variable.firstComponent,
+                    .componentCount = variable.componentCount,
+                    .componentType = *type,
+                };
+                if (!detail::isValidStageInterfaceVariable(result))
+                {
+                    return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                               "A stage variable has an invalid component range."));
+                }
+                converted.push_back(result);
+            }
+            return converted;
+        }
+
+        [[nodiscard]] Status metalClaimSourceIndices(std::array<std::vector<bool>, 3>& occupied,
+                                                     std::size_t argumentClass,
+                                                     std::uint32_t first,
+                                                     std::uint32_t count)
+        {
+            constexpr std::array<std::uint32_t, 3> limits{
+                metalMaxBufferArguments,
+                metalMaxTextureArguments,
+                metalMaxSamplerArguments,
+            };
+            if (count == 0 || first >= limits[argumentClass] || count > limits[argumentClass] - first)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "A Metal source binding index is outside Metal's argument table."));
+            }
+            auto& slots = occupied[argumentClass];
+            slots.resize(limits[argumentClass], false);
+            for (std::uint32_t index = first; index < first + count; ++index)
+            {
+                if (slots[index])
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument, "Two Metal source bindings share an argument-table index."));
+                }
+                slots[index] = true;
+            }
+            return {};
+        }
+
+        [[nodiscard]] Status metalValidateSourceInterface(const ShaderModuleDesc& desc,
+                                                          const DeviceCapabilities& capabilities)
+        {
+            const auto& shaderInterface = desc.shaderInterface;
+            if (shaderInterface.drawIndex || shaderInterface.shaderRecordConstants.has_value())
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported,
+                    "A Metal Shading Language module cannot read the draw index or shader-record constants."));
+            }
+            if (auto workgroup = metalValidateShaderInterfaceWorkgroupSize(desc, capabilities); !workgroup)
+            {
+                return workgroup;
+            }
+            if (shaderInterface.workgroupSize.has_value())
+            {
+                return metalValidateWorkgroupSize(*shaderInterface.workgroupSize, capabilities);
+            }
+            return {};
+        }
+
+        [[nodiscard]] Result<MetalRuntimeShaderCode> metalPrepareSourceShaderCode(
+            const ShaderModuleDesc& desc,
+            std::vector<SpecializationConstant>&& defaults,
+            const DeviceCapabilities& capabilities)
+        {
+            if (auto valid = metalValidateSourceInterface(desc, capabilities); !valid)
+            {
+                return std::unexpected(std::move(valid.error()));
+            }
+            const auto& shaderInterface = desc.shaderInterface;
+            const auto& source = desc.metalSource;
+            if (source.bindings.size() != shaderInterface.bindings.size())
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "A Metal Shading Language module needs one Metal source binding for each declared binding."));
+            }
+            MetalRuntimeShaderCode code;
+            std::array<std::vector<bool>, 3> occupied{};
+            auto pushCoverage = metalValidatePushConstantRanges(shaderInterface.pushConstants);
+            if (!pushCoverage)
+            {
+                return std::unexpected(std::move(pushCoverage.error()));
+            }
+            const auto pushBytes = pushCoverage->end;
+            if (pushBytes != 0)
+            {
+                if (auto claimed = metalClaimSourceIndices(occupied, 0, source.pushConstantBufferIndex, 1); !claimed)
+                {
+                    return std::unexpected(std::move(claimed.error()));
+                }
+                code.stageBindings.usesPushConstants = true;
+                code.stageBindings.pushConstantBytes = pushBytes;
+                code.stageBindings.pushConstantMetalIndex = source.pushConstantBufferIndex;
+            }
+            for (const auto& binding : shaderInterface.bindings)
+            {
+                const auto argumentClass = metalSourceArgumentClass(binding.type);
+                if (!argumentClass.has_value() || binding.count == 0 || binding.count == unboundedBindingCount ||
+                    binding.set >= maxBindingSets)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::unsupported,
+                        "A Metal Shading Language module takes bounded buffer, texture, and sampler bindings in sets "
+                        "0 to 3."));
+                }
+                const auto matches = std::ranges::count_if(source.bindings, [&](const MetalSourceBinding& slot) {
+                    return slot.set == binding.set && slot.binding == binding.binding;
+                });
+                if (matches != 1)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "Each declared binding needs exactly one Metal source binding with the same set and binding."));
+                }
+                const auto slot = std::ranges::find_if(source.bindings, [&](const MetalSourceBinding& candidate) {
+                    return candidate.set == binding.set && candidate.binding == binding.binding;
+                });
+                if (auto claimed = metalClaimSourceIndices(occupied, *argumentClass, slot->index, binding.count);
+                    !claimed)
+                {
+                    return std::unexpected(std::move(claimed.error()));
+                }
+                code.stageBindings.resources.push_back(MetalResolvedResourceBinding{
+                    .set = binding.set,
+                    .binding = binding.binding,
+                    .type = binding.type,
+                    .count = binding.count,
+                    .metalIndex = slot->index,
+                });
+            }
+            code.snapshot.stage = desc.stage;
+            code.snapshot.bindings.assign(shaderInterface.bindings.begin(), shaderInterface.bindings.end());
+            code.snapshot.pushConstants.assign(shaderInterface.pushConstants.begin(),
+                                               shaderInterface.pushConstants.end());
+            code.snapshot.vertexInputLocations.assign(shaderInterface.vertexInputLocations.begin(),
+                                                      shaderInterface.vertexInputLocations.end());
+            code.snapshot.workgroupSize = shaderInterface.workgroupSize;
+            if (source.stageInterface.has_value())
+            {
+                auto inputs = metalStageVariables(source.stageInterface->inputs);
+                auto outputs = metalStageVariables(source.stageInterface->outputs);
+                if (!inputs || !outputs)
+                {
+                    return std::unexpected(std::move(!inputs ? inputs.error() : outputs.error()));
+                }
+                code.stageInterface =
+                    MetalReflectedStageInterface{.inputs = std::move(*inputs), .outputs = std::move(*outputs)};
+            }
+            code.source.assign(reinterpret_cast<const char*>(desc.bytecode.data()), desc.bytecode.size());
+            code.entryPoint = std::string(desc.entryPoint);
+            code.defaults = std::move(defaults);
+            return code;
+        }
+
+        [[nodiscard]] std::optional<SpecializationConstantFormat> metalConstantFormat(MTLDataType type) noexcept
+        {
+            switch (type)
+            {
+            case MTLDataTypeBool:
+                return SpecializationConstantFormat::boolean;
+            case MTLDataTypeFloat:
+                return SpecializationConstantFormat::float32;
+            case MTLDataTypeInt:
+                return SpecializationConstantFormat::signedInt32;
+            case MTLDataTypeUInt:
+                return SpecializationConstantFormat::unsignedInt32;
+            default:
+                return std::nullopt;
+            }
+        }
+
+        [[nodiscard]] Result<id<MTLLibrary>> metalCompileRuntimeLibrary(id<MTLDevice> device,
+                                                                        const MetalRuntimeShaderCode& code,
+                                                                        bool fromSpirv)
+        {
+            NSString* const source = [[NSString alloc] initWithBytes:code.source.data()
+                                                              length:code.source.size()
+                                                            encoding:NSUTF8StringEncoding];
+            if (source == nil)
+            {
+                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                           "Metal Shading Language source must be UTF-8 text."));
+            }
+            MTLCompileOptions* const options = [MTLCompileOptions new];
+            options.languageVersion = MTLLanguageVersion3_2;
+            if (fromSpirv)
+            {
+                options.mathMode = MTLMathModeSafe;
+            }
+            NSError* error = nil;
+            id<MTLLibrary> const library = [device newLibraryWithSource:source options:options error:&error];
+            if (library == nil)
+            {
+                return std::unexpected(metalNsError(ErrorCode::invalidArgument, error, "newLibraryWithSource"));
+            }
+            return library;
+        }
+
+        [[nodiscard]] Status metalReflectSourceConstants(id<MTLFunction> function, MetalRuntimeShaderCode& code)
+        {
+            for (NSString* name in function.functionConstantsDictionary)
+            {
+                MTLFunctionConstant* const constant = function.functionConstantsDictionary[name];
+                const auto format = metalConstantFormat(constant.type);
+                if (format.has_value())
+                {
+                    code.declaredConstants.push_back(
+                        {.id = static_cast<std::uint32_t>(constant.index), .format = *format});
+                }
+            }
+            std::ranges::sort(code.declaredConstants, {}, &MetalSpirvSpecializationConstant::id);
+            for (const auto& value : code.defaults)
+            {
+                const auto found = std::ranges::lower_bound(
+                    code.declaredConstants, value.id, {}, &MetalSpirvSpecializationConstant::id);
+                if (found == code.declaredConstants.end() || found->id != value.id)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "A specialization constant ID is not a bool, float, int, or uint function constant of the "
+                        "Metal function."));
+                }
+                if (found->format != value.format)
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "A specialization constant format does not match the Metal function constant's scalar type."));
+                }
+            }
+            return {};
+        }
+
+        [[nodiscard]] MTLFunctionType metalExpectedFunctionType(ShaderStage stage) noexcept
+        {
+            switch (stage)
+            {
+            case ShaderStage::vertex:
+                return MTLFunctionTypeVertex;
+            case ShaderStage::pixel:
+                return MTLFunctionTypeFragment;
+            case ShaderStage::compute:
+                return MTLFunctionTypeKernel;
+            default:
+                return MTLFunctionTypeKernel;
+            }
+        }
+
+        [[nodiscard]] Result<MetalShaderEntryFunction> metalRuntimeEntryFunction(id<MTLLibrary> library,
+                                                                                 MetalRuntimeShaderCode& code,
+                                                                                 ShaderStage stage,
+                                                                                 bool fromSpirv)
+        {
+            NSString* const name = metalNsString(code.entryPoint);
+            id<MTLFunction> function = [library newFunctionWithName:name];
+            if (function == nil)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "The Metal library does not contain the requested entry point."));
+            }
+            if (function.functionType != metalExpectedFunctionType(stage))
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "The Metal entry point function type does not match the requested shader stage."));
+            }
+            if (!fromSpirv)
+            {
+                if (auto reflected = metalReflectSourceConstants(function, code); !reflected)
+                {
+                    return std::unexpected(std::move(reflected.error()));
+                }
+            }
+            if (!code.declaredConstants.empty())
+            {
+                NSError* error = nil;
+                id<MTLFunction> const specialized =
+                    [library newFunctionWithName:name
+                                  constantValues:metalFunctionConstantValues(code.declaredConstants, code.defaults)
+                                           error:&error];
+                if (specialized != nil)
+                {
+                    function = specialized;
+                }
+                else if (fromSpirv)
+                {
+                    return std::unexpected(
+                        metalNsError(ErrorCode::invalidArgument, error, "newFunctionWithName:constantValues:"));
+                }
+            }
+            return MetalShaderEntryFunction{.function = function, .name = code.entryPoint};
+        }
+
+        [[nodiscard]] Result<ShaderModuleHandle> metalCreateRuntimeShaderModule(
+            rachis::detail::TimedMutex& deviceMutex,
+            const std::shared_ptr<MetalDeviceNative>& native,
+            const DeviceCapabilities& capabilities,
+            const ShaderModuleDesc& desc)
+        {
+            const auto stageBits = static_cast<std::uint16_t>(desc.stage);
+            const bool singleStage = stageBits != 0 && (stageBits & (stageBits - 1U)) == 0;
+            if (!singleStage || desc.entryPoint.empty() || desc.bytecode.empty())
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "A shader module requires exactly one stage, an entry point, and code."));
+            }
+            if (desc.stage != ShaderStage::vertex && desc.stage != ShaderStage::pixel &&
+                desc.stage != ShaderStage::compute)
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported,
+                    "Metal creates runtime shader modules for vertex, pixel, and compute shaders only."));
+            }
+            auto defaults = rachis::detail::normalizeSpecializationConstants(desc.specializationConstants);
+            if (!defaults)
+            {
+                return std::unexpected(std::move(defaults.error()));
+            }
+            const bool fromSpirv = desc.codeFormat == ShaderCodeFormat::spirv;
+            auto code = fromSpirv ? metalPrepareSpirvShaderCode(desc, std::move(*defaults), capabilities)
+                                  : metalPrepareSourceShaderCode(desc, std::move(*defaults), capabilities);
+            if (!code)
+            {
+                return std::unexpected(std::move(code.error()));
+            }
+            const auto codeDigest = metalShaderCodeDigest(std::span<const std::byte>{
+                reinterpret_cast<const std::byte*>(code->source.data()), code->source.size()});
+
+            std::scoped_lock const lock(deviceMutex);
+            if (native == nullptr || native->device == nil)
+            {
+                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                           "Metal createShaderModule requires an active device."));
+            }
+            @autoreleasepool
+            {
+                auto library = metalCompileRuntimeLibrary(native->device, *code, fromSpirv);
+                if (!library)
+                {
+                    return std::unexpected(std::move(library.error()));
+                }
+                auto entry = metalRuntimeEntryFunction(*library, *code, desc.stage, fromSpirv);
+                if (!entry)
+                {
+                    return std::unexpected(std::move(entry.error()));
+                }
+                if (desc.stage == ShaderStage::vertex)
+                {
+                    if (auto inputs =
+                            metalValidateDeclaredVertexInputs(entry->function, code->snapshot.vertexInputLocations);
+                        !inputs)
+                    {
+                        return std::unexpected(std::move(inputs.error()));
+                    }
+                }
+                MetalShaderModuleRecord record{};
+                record.library = *library;
+                record.function = entry->function;
+                record.codeDigest = codeDigest;
+                record.snapshot = std::move(code->snapshot);
+                record.stageBindings = std::move(code->stageBindings);
+                record.stageInterface = std::move(code->stageInterface);
+                record.entryPoint = std::move(entry->name);
+                record.label = std::string(desc.label);
+                record.runtimeCode = true;
+                record.declaredConstants = std::move(code->declaredConstants);
+                record.workgroupSizeSpecIds = std::move(code->workgroupSizeSpecIds);
+                record.specialization = std::move(code->defaults);
+                if (!record.label.empty())
+                {
+                    record.library.label = metalNsString(record.label);
+                }
+                return native->shaderModules.emplace(std::move(record));
+            }
+        }
+
     } // namespace
 
     Result<ShaderModuleHandle> MetalDevice::createShaderModule(const ShaderModuleDesc& desc)
@@ -1672,6 +2417,16 @@ namespace rachis::metal
         if (auto blocked = requireActive(); !blocked)
         {
             return std::unexpected(std::move(blocked.error()));
+        }
+        if (desc.codeFormat != ShaderCodeFormat::native)
+        {
+            return metalCreateRuntimeShaderModule(mutex_, native_, capabilities_, desc);
+        }
+        if (desc.reflectInterface)
+        {
+            return std::unexpected(metalSelectionError(
+                ErrorCode::unsupported,
+                "Metal derives a shader interface only from SPIR-V code; declare shaderInterface."));
         }
         auto specializationConstants = metalValidateShaderModuleDesc(desc, capabilities_);
         if (!specializationConstants)
@@ -2135,6 +2890,12 @@ namespace rachis::metal
             {
                 write(shader.codeDigest);
                 writeText(shader.entryPoint);
+                write(static_cast<std::uint64_t>(shader.specialization.size()));
+                for (const auto& constant : shader.specialization)
+                {
+                    write(constant.id);
+                    write(constant.valueBits);
+                }
             }
 
             [[nodiscard]] std::vector<std::byte> take() noexcept
@@ -2285,7 +3046,7 @@ namespace rachis::metal
             const MetalShaderModuleRecord& shader, const ShaderWorkgroupSize& workgroup, std::string_view label)
         {
             MTL4ComputePipelineDescriptor* const pipelineDesc = [MTL4ComputePipelineDescriptor new];
-            pipelineDesc.computeFunctionDescriptor = metalLibraryFunctionDescriptor(shader.library, shader.entryPoint);
+            pipelineDesc.computeFunctionDescriptor = metalShaderFunctionDescriptor(shader);
             pipelineDesc.requiredThreadsPerThreadgroup = MTLSizeMake(workgroup.x, workgroup.y, workgroup.z);
             pipelineDesc.maxTotalThreadsPerThreadgroup =
                 static_cast<NSUInteger>(workgroup.x) * workgroup.y * workgroup.z;
@@ -2456,6 +3217,13 @@ namespace rachis::metal
         if (!inputs)
         {
             return std::unexpected(std::move(inputs.error()));
+        }
+        {
+            const std::array<MetalShaderModuleRecord*, 1> stages{&inputs->shader};
+            if (auto applied = metalApplyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            {
+                return std::unexpected(std::move(applied.error()));
+            }
         }
         auto workgroup = metalValidateComputeShaderInterfaceAndWorkgroup(*inputs, capabilities_);
         if (!workgroup)
@@ -2641,6 +3409,12 @@ namespace rachis::metal
         {
             if (!vertex.stageInterface || !pixel.stageInterface)
             {
+                const bool vertexMissing = !vertex.stageInterface.has_value();
+                const bool pixelMissing = !pixel.stageInterface.has_value();
+                if ((!vertexMissing || vertex.runtimeCode) && (!pixelMissing || pixel.runtimeCode))
+                {
+                    return {};
+                }
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument,
                     "A graphics pipeline's vertex and pixel shader manifests must record their stage inputs and "
@@ -2939,17 +3713,14 @@ namespace rachis::metal
             MTL4MeshRenderPipelineDescriptor* const pipelineDesc = [MTL4MeshRenderPipelineDescriptor new];
             if (inputs.hasTask)
             {
-                pipelineDesc.objectFunctionDescriptor =
-                    metalLibraryFunctionDescriptor(inputs.task.library, inputs.task.entryPoint);
+                pipelineDesc.objectFunctionDescriptor = metalShaderFunctionDescriptor(inputs.task);
                 pipelineDesc.maxTotalThreadsPerObjectThreadgroup = metalWorkgroupThreads(inputs.task.snapshot);
             }
-            pipelineDesc.meshFunctionDescriptor =
-                metalLibraryFunctionDescriptor(inputs.mesh.library, inputs.mesh.entryPoint);
+            pipelineDesc.meshFunctionDescriptor = metalShaderFunctionDescriptor(inputs.mesh);
             pipelineDesc.maxTotalThreadsPerMeshThreadgroup = metalWorkgroupThreads(inputs.mesh.snapshot);
             if (inputs.hasPixel)
             {
-                pipelineDesc.fragmentFunctionDescriptor =
-                    metalLibraryFunctionDescriptor(inputs.pixel.library, inputs.pixel.entryPoint);
+                pipelineDesc.fragmentFunctionDescriptor = metalShaderFunctionDescriptor(inputs.pixel);
             }
             pipelineDesc.rasterSampleCount = desc.sampleCount;
             pipelineDesc.alphaToCoverageState =
@@ -2973,12 +3744,10 @@ namespace rachis::metal
                 return metalMakeMeshRenderPipelineDescriptor(desc, inputs);
             }
             MTL4RenderPipelineDescriptor* const pipelineDesc = [MTL4RenderPipelineDescriptor new];
-            pipelineDesc.vertexFunctionDescriptor =
-                metalLibraryFunctionDescriptor(inputs.vertex.library, inputs.vertex.entryPoint);
+            pipelineDesc.vertexFunctionDescriptor = metalShaderFunctionDescriptor(inputs.vertex);
             if (inputs.hasPixel)
             {
-                pipelineDesc.fragmentFunctionDescriptor =
-                    metalLibraryFunctionDescriptor(inputs.pixel.library, inputs.pixel.entryPoint);
+                pipelineDesc.fragmentFunctionDescriptor = metalShaderFunctionDescriptor(inputs.pixel);
             }
             pipelineDesc.vertexDescriptor = metalMakeVertexDescriptor(desc.vertexBuffers, vertexBufferBaseIndex);
             pipelineDesc.rasterSampleCount = desc.sampleCount;
@@ -3272,6 +4041,18 @@ namespace rachis::metal
         if (!inputs)
         {
             return std::unexpected(std::move(inputs.error()));
+        }
+        {
+            const std::array<MetalShaderModuleRecord*, 4> stages{
+                inputs->usesMesh ? nullptr : &inputs->vertex,
+                inputs->hasPixel ? &inputs->pixel : nullptr,
+                inputs->hasTask ? &inputs->task : nullptr,
+                inputs->usesMesh ? &inputs->mesh : nullptr,
+            };
+            if (auto applied = metalApplyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            {
+                return std::unexpected(std::move(applied.error()));
+            }
         }
         if (auto interfaces = metalValidateGraphicsShaderInterfaces(*inputs, *locations); !interfaces)
         {

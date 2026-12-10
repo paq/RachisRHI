@@ -7,6 +7,7 @@ The C ABI lives in the `rachis` shared library (`Rachis::C` in CMake) and export
 ## Contents
 
 - [Version](#version)
+- [Runtime shader modules](#runtime-shader-modules)
 - [Creating a device](#creating-a-device)
 - [Descriptors and errors](#descriptors-and-errors)
 - [Coverage](#coverage)
@@ -27,6 +28,14 @@ The C ABI lives in the `rachis` shared library (`Rachis::C` in CMake) and export
 ## Version
 
 Call `rachis_abi_version()` before creating a device and abort unless it equals the `RACHIS_ABI_VERSION` your module compiled against. ABI versions are not backwards-compatible.
+
+## Runtime shader modules
+
+Set `rachis_shader_module_desc::code_format` to `RACHIS_SHADER_CODE_SPIRV` or `RACHIS_SHADER_CODE_METAL_SOURCE` for runtime shader modules (see [Using: Runtime shader modules](using.md#runtime-shader-modules)). For `RACHIS_SHADER_CODE_METAL_SOURCE`, supply one `rachis_metal_source_binding` per binding entry and set `metal_push_constant_buffer_index`; the C ABI omits stage linkage metadata for MSL modules.
+
+With `reflect_interface` set, leave `bindings`, `push_constants`, `vertex_input_locations`, the workgroup size, and `draw_index` zero. `rachis_shader_module_get_interface` returns a binding, vertex-input, and workgroup summary for any module: set `struct_size`, point `bindings` at an array of `binding_capacity` entries (or `NULL` and `0` to query `binding_count` only), and point `vertex_input_locations` at an array of `vertex_input_location_capacity` entries (or `NULL` and `0` to query `vertex_input_location_count` only); the call writes at most each buffer's capacity and always populates `binding_count`, `vertex_input_location_count`, `push_constant_size` (the highest end offset), workgroup dimensions, and `draw_index`.
+
+`specialization_constants` sets module defaults on `rachis_shader_module_desc` and per-pipeline overrides on `rachis_compute_pipeline_desc` and `rachis_graphics_pipeline_desc`. Each entry carries an ID, a `RACHIS_SPECIALIZATION_*` format matching the shader's declared scalar type, and 32 value bits.
 
 ## Creating a device
 
@@ -71,9 +80,9 @@ For a complete end-to-end C sample (buffer upload, copy, submit, wait, readback)
 - **Diagnostics:** `diagnostic_callback` receives each complete message as a NUL-terminated UTF-8 string valid only for the duration of the callback (truncated like `rachis_error` only on out-of-memory).
 - **Caller-owned inputs:** Strings, shader bytecode, and input arrays remain caller-owned and need only stay valid for the duration of the call.
 - **Shader bytecode rules:**
-  - Bytecode must already be compiled for the selected backend.
-  - **Vulkan SPIR-V** must pass `spirv-val`. The backend validates structural elements it reflects (function boundaries, entry points, declared interface, and targets of entry points/execution modes/calls/names/decorations) rather than the entire module. Compile HLSL with `dxc -fvk-support-nonzero-base-vertex -fvk-support-nonzero-base-instance` so `SV_VertexID` and `SV_InstanceID` start at `0` as on D3D12 (see [Shaders](using.md#shaders)).
-  - **Metal** requires a packed Metal library (`.metallib` plus reflection) produced by `RachisShaderBinaryTool`; passing a plain `.metallib` fails with `RACHIS_STATUS_INVALID_ARGUMENT`. Since `rachis_add_shader` generates C++ headers, pure C modules invoke `RachisShaderBinaryTool` directly (see [Shaders](using.md#shaders)).
+  - For `RACHIS_SHADER_CODE_NATIVE`, bytecode must already be compiled for the selected backend (see [Runtime shader modules](#runtime-shader-modules) for SPIR-V and Metal Shading Language).
+  - **Vulkan SPIR-V** (both native and `RACHIS_SHADER_CODE_SPIRV`) must pass `spirv-val`. The backend validates structural elements it reflects (function boundaries, entry points, declared interface, and targets of entry points/execution modes/calls/names/decorations) rather than the entire module. Compile HLSL with `dxc -fvk-support-nonzero-base-vertex -fvk-support-nonzero-base-instance` so `SV_VertexID` and `SV_InstanceID` start at `0` as on D3D12 (see [Shaders](using.md#shaders)).
+  - **Metal** requires a packed Metal library (`.metallib` plus reflection) produced by `RachisShaderBinaryTool` for `RACHIS_SHADER_CODE_NATIVE`; passing a plain `.metallib` fails with `RACHIS_STATUS_INVALID_ARGUMENT`. Since `rachis_add_shader` generates C++ headers, pure C modules invoke `RachisShaderBinaryTool` directly (see [Shaders](using.md#shaders)).
 - **Buffer I/O size:** `rachis_buffer_write` and `rachis_buffer_read` copy `size` bytes literally and reject `RACHIS_WHOLE_SIZE` (which is valid only where this page says so: buffer bindings, barriers, `rachis_buffer_map`, and mapped ranges).
 
 ## Coverage
