@@ -3724,12 +3724,18 @@ namespace rachis::vulkan
                 });
             }
 
-            if (declared.vertexInputLocations != reflected.vertexInputLocations)
+            // The compiler strips inputs an entry point never reads, so declared locations may list more than the
+            // SPIR-V inputs, but never fewer.
+            const bool declaresEveryInput =
+                std::ranges::all_of(reflected.vertexInputLocations, [&](std::uint32_t location) {
+                    return std::ranges::binary_search(declared.vertexInputLocations, location);
+                });
+            if (!declaresEveryInput)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
-                    "Declared vertex input locations do not match the reflected SPIR-V locations.",
+                    "Declared vertex input locations omit a location the SPIR-V entry point declares.",
                 });
             }
             if (declared.drawIndex != reflected.readsDrawIndex)

@@ -816,6 +816,15 @@ namespace rachis::shader_tool
             return std::unexpected(std::move(blocks.error()));
         }
         reflected.blocks = std::move(*blocks);
+        const bool readsPushConstants = std::ranges::any_of(
+            reflected.blocks, [](const DataBlock& block) { return block.resource.usage == DataUsage::pushConstants; });
+        if (!readsPushConstants)
+        {
+            // The entry point reads no push constants, so its interface declares none.
+            std::erase_if(reflected.dataResources,
+                          [](const DataResource& resource) { return resource.usage == DataUsage::pushConstants; });
+            reflected.pushConstantBytes = 0;
+        }
         detail::fitPushConstants(reflected);
         return {};
     }
@@ -1124,9 +1133,16 @@ namespace rachis::shader_tool
         }
     } // namespace detail
 
-    [[nodiscard]] inline std::expected<bool, std::string> metalManifestReadsDrawIndex(std::span<const std::byte> pnms,
-                                                                                      std::string_view entryPoint,
-                                                                                      InterfaceStage stage)
+    // What a PNMS manifest records about one entry point's use of its bindings.
+    struct MetalManifestUsage final
+    {
+        bool drawIndex = false;
+        // Bindings the manifest lists for the entry point but marks unused.
+        std::vector<std::string> unusedBindings;
+    };
+
+    [[nodiscard]] inline std::expected<MetalManifestUsage, std::string> metalManifestEntryUsage(
+        std::span<const std::byte> pnms, std::string_view entryPoint, InterfaceStage stage)
     {
         constexpr std::size_t headerBytes = 16;
         constexpr std::uint32_t manifestVersion = 1;
@@ -1187,35 +1203,69 @@ namespace rachis::shader_tool
             return std::unexpected("The PNMS entry point '" + std::string(entryPoint) + "' is not a " +
                                    std::string(interfaceStageName(stage)) + " shader.");
         }
+        MetalManifestUsage usage;
         const auto* active = entry->find("bindings");
         if (active == nullptr)
         {
-            return false;
+            return usage;
         }
         if (active->asArray() == nullptr)
         {
             return std::unexpected("The PNMS entry point bindings are not an array.");
         }
         const auto* annotations = root->find("rachisBindings");
-        return std::ranges::any_of(*active->asArray(), [&](const detail::JsonValue& binding) {
+        for (const auto& binding : *active->asArray())
+        {
             const auto name = detail::jsonString(binding.find("name"));
+            const auto records = detail::bindingRecords(binding);
+            if (!records.empty() && std::ranges::none_of(records, [](const detail::JsonValue* record) {
+                    return record->find("used") == nullptr || detail::isUsedRecord(*record);
+                }))
+            {
+                usage.unusedBindings.emplace_back(name);
+            }
             if (!detail::isAnnotatedDrawIndex(annotations, name))
             {
-                return false;
+                continue;
             }
             const auto* record = detail::findBindingOfKind(binding, "constantBuffer");
             const auto* used = record != nullptr ? record->find("used") : nullptr;
-            if (used == nullptr)
-            {
-                return record != nullptr;
-            }
-            if (const auto* flag = used->asBool(); flag != nullptr)
-            {
-                return *flag;
-            }
-            const auto value = used->asUint32();
-            return value.has_value() && *value != 0;
+            usage.drawIndex = usage.drawIndex || (used == nullptr ? record != nullptr : detail::isUsedRecord(*record));
+        }
+        return usage;
+    }
+
+    [[nodiscard]] inline std::expected<bool, std::string> metalManifestReadsDrawIndex(std::span<const std::byte> pnms,
+                                                                                      std::string_view entryPoint,
+                                                                                      InterfaceStage stage)
+    {
+        auto usage = metalManifestEntryUsage(pnms, entryPoint, stage);
+        if (!usage)
+        {
+            return std::unexpected(std::move(usage.error()));
+        }
+        return usage->drawIndex;
+    }
+
+    // Drops the push constants of a Metal interface whose entry point leaves its push-constant block unused, such as
+    // a block only another entry point in the same source reads, so the interface declares none.
+    inline void dropUnusedMetalPushConstants(ReflectedInterface& reflected, const MetalManifestUsage& usage)
+    {
+        const auto unused = [&](const std::string& name) {
+            return std::ranges::find(usage.unusedBindings, name) != usage.unusedBindings.end();
+        };
+        std::erase_if(reflected.dataResources, [&](const DataResource& resource) {
+            return resource.usage == DataUsage::pushConstants && unused(resource.name);
         });
+        const bool keepsPushConstants = std::ranges::any_of(reflected.dataResources, [](const DataResource& resource) {
+            return resource.usage == DataUsage::pushConstants;
+        });
+        if (!keepsPushConstants)
+        {
+            std::erase_if(reflected.blocks,
+                          [](const DataBlock& block) { return block.resource.usage == DataUsage::pushConstants; });
+            reflected.pushConstantBytes = 0;
+        }
     }
 
     [[nodiscard]] inline std::expected<ReflectedInterface, std::string> reflectSpirvShaderInterface(

@@ -1830,7 +1830,7 @@ TEST_CASE("Vulkan shader modules reflect every location that matrix, array, and 
         {
             CHECK(rejected.error().code == rachis::ErrorCode::invalidArgument);
             CHECK(rejected.error().message ==
-                  "Declared vertex input locations do not match the reflected SPIR-V locations.");
+                  "Declared vertex input locations omit a location the SPIR-V entry point declares.");
         }
     }
 }

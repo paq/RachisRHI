@@ -1592,6 +1592,12 @@ namespace rachis::shader_tool
                 module->blockType(resource.usage == DataUsage::pushConstants, resource.set, resource.binding);
             if (!blockId.has_value())
             {
+                // The compiler strips a push-constant block that the entry point never reads, such as one only
+                // another entry point in the same source reads.
+                if (resource.usage == DataUsage::pushConstants)
+                {
+                    continue;
+                }
                 return std::unexpected("The SPIR-V module has no block for the resource '" + resource.name + "'.");
             }
             std::uint32_t typeId = *blockId;

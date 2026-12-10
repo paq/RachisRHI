@@ -134,11 +134,14 @@ namespace rachis::metal
                 const auto count = range.size / sizeof(std::uint32_t);
                 std::ranges::fill(std::span(layoutWords).subspan(first, count), true);
             }
-            if (requiredWords != layoutWords)
+            for (std::size_t word = 0; word < requiredWords.size(); ++word)
             {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::validationError,
-                    "The pipeline layout's stage-visible push constants do not exactly match the shader interface."));
+                if (requiredWords[word] && !layoutWords[word])
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::validationError,
+                        "The pipeline layout's stage-visible push constants do not cover the shader interface."));
+                }
             }
             return {};
         }
@@ -1032,15 +1035,14 @@ namespace rachis::metal
         [[nodiscard]] Status metalValidateVertexInterface(const ShaderInterfaceSnapshot& shader,
                                                           std::span<const std::uint32_t> declaredLocations)
         {
-            std::vector<std::uint32_t> declared{declaredLocations.begin(), declaredLocations.end()};
-            std::ranges::sort(declared);
-            auto expected = shader.vertexInputLocations;
-            std::ranges::sort(expected);
-            if (declared != expected)
+            for (const auto location : shader.vertexInputLocations)
             {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::validationError,
-                    "The graphics pipeline's vertex locations do not exactly match the shader interface."));
+                if (std::ranges::find(declaredLocations, location) == declaredLocations.end())
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::validationError,
+                        "The graphics pipeline's vertex layout omits a location the vertex shader declares."));
+                }
             }
             return {};
         }
@@ -1066,7 +1068,7 @@ namespace rachis::metal
                         "Graphics pipelines require valid attachment, rasterization, and multisample state."));
                 }
                 if (!buffer.attributes.empty() &&
-                    (buffer.stride == 0 || buffer.stride > caps.maxBufferStride ||
+                    (buffer.stride > caps.maxBufferStride ||
                      (buffer.stepMode == VertexStepMode::vertex && buffer.instanceStepRate != 1) ||
                      (buffer.stepMode == VertexStepMode::instance &&
                       (buffer.instanceStepRate == 0 || buffer.instanceStepRate > caps.maxInstanceStepRate))))
@@ -1078,8 +1080,15 @@ namespace rachis::metal
                 for (const auto& attribute : buffer.attributes)
                 {
                     if (attribute.shaderLocation >= maxVertexAttributes || !caps.supports(attribute.format) ||
-                        attribute.offset > caps.maxAttributeOffset || attribute.offset > buffer.stride ||
-                        metalVertexFormatSize(attribute.format) > buffer.stride - attribute.offset ||
+                        attribute.offset > caps.maxAttributeOffset ||
+                        (buffer.stride != 0 &&
+                         (attribute.offset > buffer.stride ||
+                          metalVertexFormatSize(attribute.format) > buffer.stride - attribute.offset)) ||
+                        // A zero stride becomes a constant-step layout whose stride must hold every attribute
+                        // and stay within the stride limit.
+                        (buffer.stride == 0 &&
+                         (attribute.offset > caps.maxBufferStride ||
+                          metalVertexFormatSize(attribute.format) > caps.maxBufferStride - attribute.offset)) ||
                         metalVertexFormat(attribute.format) == MTLVertexFormatInvalid)
                     {
                         return std::unexpected(metalSelectionError(
@@ -1126,9 +1135,27 @@ namespace rachis::metal
                 }
                 auto* const layout = descriptor.layouts[bufferBaseIndex + bufferIndex];
                 layout.stride = buffer.stride;
-                layout.stepFunction = buffer.stepMode == VertexStepMode::instance ? MTLVertexStepFunctionPerInstance
-                                                                                  : MTLVertexStepFunctionPerVertex;
-                layout.stepRate = buffer.instanceStepRate;
+                if (buffer.stride == 0)
+                {
+                    // A zero stride repeats one element for every vertex and instance. Metal never advances a
+                    // constant-step buffer, but its descriptor still needs a stride that holds every attribute.
+                    NSUInteger extent = 4;
+                    for (const auto& attribute : buffer.attributes)
+                    {
+                        extent = (std::max)(extent,
+                                            static_cast<NSUInteger>(attribute.offset) +
+                                                metalVertexFormatSize(attribute.format));
+                    }
+                    layout.stride = (extent + 3U) & ~NSUInteger{3U};
+                    layout.stepFunction = MTLVertexStepFunctionConstant;
+                    layout.stepRate = 0;
+                }
+                else
+                {
+                    layout.stepFunction = buffer.stepMode == VertexStepMode::instance ? MTLVertexStepFunctionPerInstance
+                                                                                      : MTLVertexStepFunctionPerVertex;
+                    layout.stepRate = buffer.instanceStepRate;
+                }
                 for (const auto& attribute : buffer.attributes)
                 {
                     auto* const native = descriptor.attributes[attribute.shaderLocation];
@@ -1576,6 +1603,27 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Status metalValidateDeclaredVertexInputs(const ShaderModuleDesc& desc)
+        {
+            const auto& locations = desc.shaderInterface.vertexInputLocations;
+            if (desc.stage != ShaderStage::vertex && !locations.empty())
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "Only vertex shader modules declare vertex input locations."));
+            }
+            std::array<bool, maxVertexAttributes> seen{};
+            for (const auto location : locations)
+            {
+                if (location >= maxVertexAttributes || seen[location])
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument, "Vertex input locations must be unique and below the limit."));
+                }
+                seen[location] = true;
+            }
+            return {};
+        }
+
         [[nodiscard]] Result<MetalSpecializationSet> metalValidateShaderModuleDesc(
             const ShaderModuleDesc& desc, const DeviceCapabilities& capabilities)
         {
@@ -1592,6 +1640,10 @@ namespace rachis::metal
             if (auto workgroup = metalValidateShaderInterfaceWorkgroupSize(desc, capabilities); !workgroup)
             {
                 return std::unexpected(std::move(workgroup.error()));
+            }
+            if (auto locations = metalValidateDeclaredVertexInputs(desc); !locations)
+            {
+                return std::unexpected(std::move(locations.error()));
             }
             auto specializationConstants = metalBuildSpecializationSet(desc.specializationConstants);
             if (!specializationConstants)
@@ -1726,25 +1778,21 @@ namespace rachis::metal
             return MetalShaderEntryFunction{.function = function, .name = std::move(functionName)};
         }
 
-        [[nodiscard]] Status metalValidateDeclaredVertexInputs(id<MTLFunction> function,
-                                                               std::span<const std::uint32_t> declaredLocations)
+        // The Metal compiler drops inputs a vertex function never reads, so declared locations may list more than
+        // the active attributes, but never fewer.
+        [[nodiscard]] Status metalValidateActiveVertexInputs(id<MTLFunction> function,
+                                                             std::span<const std::uint32_t> declaredLocations)
         {
-            std::vector<std::uint32_t> active;
             for (MTLVertexAttribute* attribute in function.vertexAttributes)
             {
-                if (attribute.active)
+                if (attribute.active &&
+                    std::ranges::find(declaredLocations, static_cast<std::uint32_t>(attribute.attributeIndex)) ==
+                        declaredLocations.end())
                 {
-                    active.push_back(static_cast<std::uint32_t>(attribute.attributeIndex));
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "Declared vertex input locations omit an active attribute of the Metal vertex function."));
                 }
-            }
-            std::ranges::sort(active);
-            std::vector<std::uint32_t> declared{declaredLocations.begin(), declaredLocations.end()};
-            std::ranges::sort(declared);
-            if (declared != active)
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument,
-                    "Declared vertex input locations do not match the Metal vertex function's active attributes."));
             }
             return {};
         }
@@ -2383,7 +2431,7 @@ namespace rachis::metal
                 if (desc.stage == ShaderStage::vertex)
                 {
                     if (auto inputs =
-                            metalValidateDeclaredVertexInputs(entry->function, code->snapshot.vertexInputLocations);
+                            metalValidateActiveVertexInputs(entry->function, code->snapshot.vertexInputLocations);
                         !inputs)
                     {
                         return std::unexpected(std::move(inputs.error()));
@@ -2481,7 +2529,7 @@ namespace rachis::metal
                 return std::unexpected(std::move(entry.error()));
             }
             if (auto inputs =
-                    metalValidateDeclaredVertexInputs(entry->function, desc.shaderInterface.vertexInputLocations);
+                    metalValidateActiveVertexInputs(entry->function, desc.shaderInterface.vertexInputLocations);
                 !inputs)
             {
                 return std::unexpected(std::move(inputs.error()));

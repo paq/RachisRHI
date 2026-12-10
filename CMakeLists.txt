@@ -2710,6 +2710,7 @@ if(rachis_build_tests)
         tests/portable/PortableBackendContractTests.cpp
         tests/portable/PortableCompressedAndDepth16ContractTests.cpp
         tests/portable/PortableViewFormatContractTests.cpp
+        tests/portable/PortablePipelineRelaxationContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
         tests/portable/RuntimeShaderModuleTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
@@ -3028,6 +3029,7 @@ if(rachis_build_tests)
             tests/portable/PortableBackendContractTests.cpp
             tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
+            tests/portable/PortablePipelineRelaxationContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
@@ -3201,6 +3203,7 @@ if(rachis_build_tests)
             tests/portable/PortableBackendContractTests.cpp
             tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
+            tests/portable/PortablePipelineRelaxationContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/internals/VulkanCachingAndRetentionContractTests.cpp
@@ -3333,6 +3336,31 @@ if(rachis_build_tests)
                     REFLECT)
             endforeach()
         endif()
+        # Shaders for PortablePipelineRelaxationContractTests.cpp.
+        rachis_add_shader(RachisRHITests
+            NAME RelaxationConstantColorVertex
+            SOURCE tests/shaders/PipelineRelaxation.hlsl
+            ENTRY constantColorVertex
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME RelaxationUnreadInputVertex
+            SOURCE tests/shaders/PipelineRelaxation.hlsl
+            ENTRY unreadInputVertex
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME RelaxationPushAddPixel
+            SOURCE tests/shaders/PipelineRelaxation.hlsl
+            ENTRY pushAddPixel
+            STAGE pixel
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME RelaxationSampleCubeFaces
+            SOURCE tests/shaders/CubeViewSample.hlsl
+            ENTRY sampleCubeFaces
+            STAGE compute
+            REFLECT)
         rachis_add_shader(RachisRHITests
             NAME TexelLoad
             SOURCE tests/shaders/TexelLoad.hlsl

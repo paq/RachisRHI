@@ -1597,6 +1597,17 @@ namespace
                 return 1;
             }
             target->reflected.drawIndex = *drawIndex;
+            if (backend == rachis::shader_tool::InterfaceBackend::metal)
+            {
+                const auto usage =
+                    rachis::shader_tool::metalManifestEntryUsage(*bytes, options->entryPoint, options->stage);
+                if (!usage.has_value())
+                {
+                    std::cerr << path << ": " << usage.error() << '\n';
+                    return 1;
+                }
+                rachis::shader_tool::dropUnusedMetalPushConstants(target->reflected, *usage);
+            }
             if (backend == rachis::shader_tool::InterfaceBackend::d3d12)
             {
                 if (const auto placed = rachis::shader_tool::placeEntryParametersFromDxil(target->reflected, *bytes);

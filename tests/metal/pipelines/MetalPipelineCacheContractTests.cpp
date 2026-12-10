@@ -526,7 +526,7 @@ TEST_CASE("Metal pipeline caches persist keyed entries without owning live pipel
 
     auto incompatibleLayout = device.createPipelineLayout({
         .bindingLayouts = bindingLayouts,
-        .pushConstantRanges = std::array{rachis::PushConstantRange{rachis::ShaderStage::compute, 0, 24}},
+        .pushConstantRanges = std::array{rachis::PushConstantRange{rachis::ShaderStage::compute, 0, 8}},
     });
     REQUIRE(incompatibleLayout);
     const auto incompatiblePipeline = device.createComputePipeline({
