@@ -15,6 +15,7 @@
 #include <crtdbg.h>
 #endif
 
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstddef>
@@ -965,14 +966,20 @@ TEST_CASE("Vulkan binding set updates count every variable descriptor they repub
     {
         return;
     }
+    // One fixed storage buffer shares the per-stage and per-set limits with the array.
+    const auto bufferLimit = capabilities.limits.maxVariableBufferDescriptors;
+    if (rachis::test::skipUnlessReferenceDesktopAdvertises(bufferLimit >= 2, "two variable buffer descriptors"))
+    {
+        return;
+    }
+    const auto variableCount = std::min(64U, bufferLimit - 1);
     auto values = device.createBuffer({
-        .size = 64 * sliceSize,
+        .size = (variableCount + 1) * sliceSize,
         .usage = rachis::BufferUsage::storage,
         .label = "Vulkan variable-count statistics values",
     });
     REQUIRE(values.has_value());
 
-    constexpr std::uint32_t variableCount = 64;
     const std::array entries{
         rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute, 1},
         rachis::BindingLayoutEntry{1,

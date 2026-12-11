@@ -942,6 +942,19 @@ namespace rachis::vulkan
             .bindingCount = static_cast<std::uint32_t>(native->bindings.size()),
             .pBindings = native->bindings.empty() ? nullptr : native->bindings.data(),
         };
+        if (table_->vkGetDescriptorSetLayoutSupport != nullptr)
+        {
+            VkDescriptorSetLayoutSupport support{.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_SUPPORT};
+            table_->vkGetDescriptorSetLayoutSupport(device_, &createInfo, &support);
+            if (!support.supported)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::unsupported,
+                    0,
+                    "The Vulkan device does not support this descriptor set layout.",
+                });
+            }
+        }
         auto keepAlive = std::make_shared<LayoutKeepAlive>();
         keepAlive->device = device_;
         keepAlive->table = table_;

@@ -4149,6 +4149,13 @@ namespace
     {
     }
 
+    VKAPI_ATTR void VKAPI_CALL mockDescriptorLayoutSupport(VkDevice,
+                                                           const VkDescriptorSetLayoutCreateInfo* info,
+                                                           VkDescriptorSetLayoutSupport* support)
+    {
+        support->supported = info->bindingCount == 1 && info->pBindings[0].descriptorCount <= 8;
+    }
+
     [[nodiscard]] VolkDeviceTable makeMockDescriptorTable() noexcept
     {
         VolkDeviceTable table{};
@@ -4165,6 +4172,28 @@ namespace
     }
 
 } // namespace
+
+TEST_CASE("Vulkan checks descriptor set layout support before native creation",
+          "[size:small][rhi][vulkan][vuid][bindings-mock]")
+{
+    MockDescriptorDispatch mock;
+    gDescriptorMock = &mock;
+    auto table = makeMockDescriptorTable();
+    table.vkGetDescriptorSetLayoutSupport = &mockDescriptorLayoutSupport;
+    rachis::vulkan::VulkanBindingManager bindings;
+    bindings.initialize(fakeHandle<VkDevice>(0x40), &table, {});
+    std::array entries{
+        rachis::BindingLayoutEntry{0, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute, 9}};
+    auto rejected = bindings.createBindingLayout({.entries = entries});
+    REQUIRE_FALSE(rejected.has_value());
+    CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+    CHECK(mock.setLayouts.empty());
+    entries[0].count = 8;
+    auto accepted = bindings.createBindingLayout({.entries = entries});
+    REQUIRE(accepted.has_value());
+    CHECK(mock.setLayouts.size() == 1);
+    REQUIRE(bindings.destroyBindingLayout(*accepted).has_value());
+}
 
 TEST_CASE("Vulkan binding pools size native pools for every admitted copy-on-write version and report exhaustion",
           "[size:small][rhi][vulkan][vuid][bindings-mock]")
