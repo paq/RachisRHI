@@ -1777,6 +1777,8 @@ namespace rachis::metal
             state.lastSubmitted.store(submittedValue, std::memory_order_release);
             for (std::size_t index = 0; index < batch.entries.size(); ++index)
             {
+                // The queue has consumed its drawable waits. Keeping these here can delay layer recycling.
+                batch.entries[index]->waitedDrawables.clear();
                 batch.entries[index]->inFlight = true;
                 state.pending[state.pending.size() - batch.entries.size() + index].timelineValue = submittedValue;
             }

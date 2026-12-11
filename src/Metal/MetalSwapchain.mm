@@ -2004,8 +2004,8 @@ namespace rachis::metal
             {
                 id<CAMetalDrawable> const drawable = record.drawable;
                 const auto submittedValue = timeline.nextValue;
-                record.inFlight.push_back(MetalInFlightPresent{
-                    .imageIndex = record.acquiredImageIndex, .timelineValue = submittedValue, .drawable = drawable});
+                record.inFlight.push_back(
+                    MetalInFlightPresent{.imageIndex = record.acquiredImageIndex, .timelineValue = submittedValue});
                 if (renderComplete.isValid())
                 {
                     auto& waited = native.timelines[metalQueueIndex(renderComplete.queueType())];

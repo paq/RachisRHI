@@ -1150,7 +1150,6 @@ namespace rachis::metal
     {
         std::uint32_t imageIndex = 0;
         std::uint64_t timelineValue = 0;
-        __strong id<CAMetalDrawable> drawable = nil;
     };
 
     struct MetalDrawableFetch final
