@@ -515,6 +515,16 @@ Using an invalid transfer target or releasing from a non-`common` layout returns
 
 ## Variable-count binding arrays
 
+Each descriptor array occupies one logical binding number. For example, a texture
+array at binding 0 with four elements can sit next to another texture at binding
+1. Select an array element with `BindingWrite::arrayElement`. Pool capacity
+counts every descriptor. Vulkan uses the logical binding directly and Metal
+assigns native slots per shader argument class. D3D12 packs ascending bindings
+separately for each register class and set, placing each at the greater of its
+logical number and the first free register after the preceding range. For
+precompiled DXIL, use those native HLSL registers and declare logical numbers in
+the shader interface. Runtime SPIR-V translation applies the mapping automatically.
+
 Declare an unbounded trailing binding with `BindingFlag::variableDescriptorCount` and `unboundedBindingCount`, then supply the concrete allocation size in `BindingSetDesc::variableDescriptorCount`:
 
 - Query `DeviceLimits::maxVariableBufferDescriptors`, `maxVariableSamplerDescriptors`, and `maxVariableResourceDescriptors` before choosing array capacities.
@@ -522,6 +532,22 @@ Declare an unbounded trailing binding with `BindingFlag::variableDescriptorCount
 - Exceeding per-type variable limits fails with `ErrorCode::invalidArgument`; combining sets in `createPipelineLayout` beyond cross-set limits fails with `ErrorCode::unsupported`.
 
 ---
+
+## Clearing buffers and textures outside rendering
+
+Use `Device::fillBuffer` with a zero pattern to clear a four-byte-aligned range
+in a buffer with storage and copy-destination usage. `Device::clearTexture` takes a texture handle,
+mip and array-layer range, and a clear value. Record on the graphics queue
+outside rendering. Transition the selected subresources to `copyDestination`
+with copy-stage destination access. Color textures need copy-destination usage.
+Depth/stencil textures also carry their ordinary depth-stencil usage.
+
+Use a float clear for normalized or floating-point color, or the matching signed
+or unsigned integer clear for integer color. The transfer clear supports
+single-sampled R, RG, RGBA, and BGRA formats with ordinary 8-, 16-, or 32-bit
+channels. For depth or stencil, select the aspect in `TextureSubresourceRange`
+and supply `depth` in [0, 1] or `stencil` in [0, 255]. Clear both aspects
+with two calls. A range on a 3D texture covers every depth slice of each mip.
 
 ## Direct3D 12 without enhanced barriers
 

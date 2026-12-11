@@ -146,7 +146,9 @@ TEST_CASE("Vulkan binding layouts, pools, and immutable sets reject malformed st
         rachis::BindingLayoutEntry{1, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 4},
         rachis::BindingLayoutEntry{3, rachis::BindingType::readOnlyStorageBuffer},
     };
-    CHECK_FALSE(device.createBindingLayout({.entries = overlappingRegisters}).has_value());
+    auto denseLayout = device.createBindingLayout({.entries = overlappingRegisters});
+    REQUIRE(denseLayout);
+    REQUIRE(device.destroyBindingLayout(*denseLayout));
     const std::array zeroCount{
         rachis::BindingLayoutEntry{0, rachis::BindingType::sampler, rachis::ShaderStage::pixel, 0},
     };

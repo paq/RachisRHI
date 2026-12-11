@@ -36,6 +36,7 @@ namespace rachis::d3d12
     {
         BindingLayoutEntry entry;
         D3D12_DESCRIPTOR_RANGE_TYPE rangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+        std::uint32_t shaderRegister = 0;
         std::uint32_t descriptorOffset = 0;
     };
 

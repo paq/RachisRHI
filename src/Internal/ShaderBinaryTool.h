@@ -1274,13 +1274,6 @@ namespace rachis::shader_tool
             return firstStart < secondEnd && secondStart < firstEnd;
         }
 
-        [[nodiscard]] inline bool logicalRangesOverlap(const LogicalBindingCandidate& first,
-                                                       const LogicalBindingCandidate& second) noexcept
-        {
-            return bindingRangesOverlap(
-                first.logicalBinding, first.metal.count, second.logicalBinding, second.metal.count);
-        }
-
         [[nodiscard]] inline bool metalRangesOverlap(const LogicalBindingCandidate& first,
                                                      const LogicalBindingCandidate& second) noexcept
         {
@@ -1306,7 +1299,7 @@ namespace rachis::shader_tool
             {
                 const auto& other = candidates[otherIndex];
                 if (otherIndex == index || !isDescriptorInSameSetAndKindClass(other, candidate) ||
-                    !logicalRangesOverlap(candidate, other))
+                    candidate.logicalBinding != other.logicalBinding)
                 {
                     continue;
                 }

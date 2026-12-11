@@ -2257,6 +2257,32 @@ namespace rachis
         });
     }
 
+    Status Device::clearTexture(CommandBuffer& command,
+                                TextureHandle texture,
+                                const TextureSubresourceRange& range,
+                                const TextureClearValue& value)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto valid = validateOwnedCommandBuffer(
+                    backend_.get(), command.backend_.get(), "A texture clear requires an owned command buffer.");
+                !valid)
+                return valid;
+            if (auto ready = validateRecordingState(*command.backend_,
+                                                    detail::requireOutsideRendering,
+                                                    "A texture clear requires a command outside rendering.");
+                !ready)
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(ready.error())));
+            if (auto valid = rejectInsideConditionalExecution(
+                    *backend_, *command.backend_, "A texture clear cannot be conditional.");
+                !valid)
+                return valid;
+            if (command.backend_->queueType() != QueueType::graphics)
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument, 0, "Texture clears require a graphics command buffer."});
+            return backend_->clearTexture(*command.backend_, texture, range, value);
+        });
+    }
+
     Status Device::clearStorageTexture(CommandBuffer& commandBuffer,
                                        TextureViewHandle view,
                                        const StorageTextureClearValue& value)

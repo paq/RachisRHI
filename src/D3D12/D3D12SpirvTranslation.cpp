@@ -724,7 +724,8 @@ namespace rachis::d3d12
             ShaderStage stage,
             std::span<const SpecializationConstant> specializationConstants,
             std::uint32_t pushRegister,
-            std::uint32_t pushRegisterSpace)
+            std::uint32_t pushRegisterSpace,
+            std::span<const D3D12RegisterRemap> remaps)
         {
             auto model = executionModelFor(stage);
             if (!model)
@@ -750,6 +751,15 @@ namespace rachis::d3d12
             const auto active = compiler.get_active_interface_variables();
             compiler.set_enabled_interface_variables(active);
 
+            for (const auto& remap : remaps)
+            {
+                sc::HLSLResourceBinding mapping{};
+                mapping.stage = *model;
+                mapping.desc_set = remap.set;
+                mapping.binding = remap.binding;
+                mapping.cbv = mapping.srv = mapping.uav = mapping.sampler = {remap.set, remap.shaderRegister};
+                compiler.add_hlsl_resource_binding(mapping);
+            }
             sc::HLSLResourceBinding pushBinding{};
             pushBinding.stage = *model;
             pushBinding.desc_set = sc::ResourceBindingPushConstantDescriptorSet;
@@ -795,12 +805,13 @@ namespace rachis::d3d12
                                                       ShaderStage stage,
                                                       std::span<const SpecializationConstant> specializationConstants,
                                                       std::uint32_t pushRegister,
-                                                      std::uint32_t pushRegisterSpace)
+                                                      std::uint32_t pushRegisterSpace,
+                                                      std::span<const D3D12RegisterRemap> remaps)
     {
         try
         {
             return translateAndCompile(
-                spirvWords, entryPoint, stage, specializationConstants, pushRegister, pushRegisterSpace);
+                spirvWords, entryPoint, stage, specializationConstants, pushRegister, pushRegisterSpace, remaps);
         }
         catch (const std::bad_alloc&)
         {

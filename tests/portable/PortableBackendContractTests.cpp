@@ -3129,8 +3129,9 @@ TEST_CASE("Portable samplers, binding layouts, pools, and sets enforce capacity 
         rachis::BindingLayoutEntry{1, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 4},
         rachis::BindingLayoutEntry{3, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 1},
     };
-    CHECK(device.createBindingLayout({.entries = overlappingArrayBindings}).error().code ==
-          rachis::ErrorCode::invalidArgument);
+    auto denseLayout = device.createBindingLayout({.entries = overlappingArrayBindings});
+    REQUIRE(denseLayout);
+    REQUIRE(device.destroyBindingLayout(*denseLayout));
 
     const std::array zeroCountBinding{
         rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 0},
@@ -5963,6 +5964,105 @@ TEST_CASE("Portable stencil-only attachments store a clear in a one-byte plane",
         for (std::size_t x = 0; x < 4; ++x)
             CHECK(bytes[y * layout->bytesPerRow + x] == std::byte{37});
     checkNoDiagnosticsErrors(device);
+}
+
+TEST_CASE("Portable transfer texture clears cover color depth and stencil outside rendering",
+          RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    using namespace rachis;
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    auto device = createPortableDeviceOrSkip(spec);
+    if (!device)
+        SKIP("No graphics device is available.");
+    const auto format =
+        GENERATE(Format::rgba8Unorm, Format::r32Uint, Format::rgba16Float, Format::d32Float, Format::d32FloatS8Uint);
+    CAPTURE(spec.name, static_cast<int>(format));
+    const bool stencil = format == Format::d32FloatS8Uint;
+    const auto aspect = stencil                      ? TextureAspect::stencil
+                        : format == Format::d32Float ? TextureAspect::depth
+                                                     : TextureAspect::color;
+    const auto properties = device->queryFormatProperties(format);
+    if (!hasAny(properties.features, FormatFeature::copySource) ||
+        !hasAny(properties.features, FormatFeature::copyDestination))
+        SKIP("The adapter cannot transfer this format.");
+    auto texture = device->createTexture(
+        {.width = 8,
+         .height = 8,
+         .depthOrArrayLayers = 2,
+         .mipLevels = 2,
+         .format = format,
+         .usage = TextureUsage::copySource | TextureUsage::copyDestination |
+                  (aspect == TextureAspect::color ? TextureUsage::none : TextureUsage::depthStencil)});
+    REQUIRE(texture);
+    auto pool = device->createCommandPool(
+        {.queueType = QueueType::graphics, .maxCommandBuffers = 1, .flags = CommandPoolFlag::unretainedResources});
+    REQUIRE(pool);
+    auto cmd = device->acquireCommandBuffer(*pool);
+    REQUIRE(cmd);
+    const TextureSubresourceRange subresources{
+        .firstMipLevel = 1, .mipLevelCount = 1, .firstArrayLayer = 1, .arrayLayerCount = 1, .aspect = aspect};
+    REQUIRE(device->textureBarrier(*cmd,
+                                   {.texture = *texture,
+                                    .stagesBefore = PipelineStage::none,
+                                    .stagesAfter = PipelineStage::copy,
+                                    .accessBefore = Access::none,
+                                    .accessAfter = Access::copyDestination,
+                                    .layoutBefore = TextureLayout::undefined,
+                                    .layoutAfter = TextureLayout::copyDestination,
+                                    .subresources = subresources}));
+    TextureClearValue clear{.depth = 0.25F, .stencil = 123};
+    if (format == Format::r32Uint)
+    {
+        clear.color.type = StorageTextureClearType::uint32;
+        clear.color.uint32[0] = 0xdeadbeefU;
+    }
+    else
+        clear.color.float32 = {0.25F, 1.0F, 0.0F, 1.0F};
+    auto badRange = subresources;
+    badRange.arrayLayerCount = 2;
+    CHECK_FALSE(device->clearTexture(*cmd, *texture, badRange, clear));
+    auto cleared = device->clearTexture(*cmd, *texture, subresources, clear);
+    INFO((cleared ? std::string{} : cleared.error().message));
+    REQUIRE(cleared);
+    REQUIRE(device->textureBarrier(*cmd,
+                                   {.texture = *texture,
+                                    .stagesBefore = PipelineStage::copy,
+                                    .stagesAfter = PipelineStage::copy,
+                                    .accessBefore = Access::copyDestination,
+                                    .accessAfter = Access::copySource,
+                                    .layoutBefore = TextureLayout::copyDestination,
+                                    .layoutAfter = TextureLayout::copySource,
+                                    .subresources = subresources}));
+    const BufferTextureCopyRegion region{.textureSubresource = {1, 1, aspect}, .extent = {4, 4, 1}};
+    const auto layout = device->queryTextureTransferLayout(*texture, region);
+    REQUIRE(layout);
+    const auto buffer = device->createBuffer({.size = layout->requiredBufferSize,
+                                              .usage = BufferUsage::copyDestination,
+                                              .memoryType = MemoryType::readback});
+    REQUIRE(buffer);
+    auto copy = region;
+    copy.bytesPerRow = layout->bytesPerRow;
+    copy.rowsPerImage = layout->rowsPerImage;
+    REQUIRE(device->copyTextureToBuffer(*cmd, *texture, *buffer, std::span{&copy, 1}));
+    auto submission = device->submit(std::move(*cmd));
+    REQUIRE(submission);
+    REQUIRE(device->wait(*submission));
+    std::array<std::byte, 8> pixel{};
+    const auto bytesPerTexel = layout->rowDataSize / 4;
+    REQUIRE(device->readBuffer(
+        *buffer, 3 * layout->bytesPerRow + 3 * bytesPerTexel, std::span{pixel}.first(bytesPerTexel)));
+    std::uint32_t bits = 0;
+    std::memcpy(&bits, pixel.data(), sizeof(bits));
+    if (stencil)
+        CHECK(pixel[0] == std::byte{123});
+    else if (format == Format::d32Float)
+        CHECK(std::bit_cast<float>(bits) == 0.25F);
+    else if (format == Format::r32Uint)
+        CHECK(bits == 0xdeadbeefU);
+    else if (format == Format::rgba16Float)
+        CHECK(bits == 0x3c003400U);
+    else
+        CHECK(bits == 0xff00ff40U);
 }
 
 TEST_CASE("Portable upscaler reconstructs a known green frame", RACHIS_PORTABLE_CONTRACT_TAGS)

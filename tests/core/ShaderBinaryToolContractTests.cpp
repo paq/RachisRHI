@@ -1759,7 +1759,7 @@ TEST_CASE("ShaderBinaryTool keeps binding ranges that end past 2^32 from wrappin
     CHECK(atlasPlanned->bindings[0].name == "atlas");
     CHECK(atlasPlanned->bindings[0].binding == 1U);
     CHECK(atlasPlanned->bindings[1].name == "lut");
-    CHECK(atlasPlanned->bindings[1].binding == 0U);
+    CHECK(atlasPlanned->bindings[1].binding == 2U);
 
     constexpr std::string_view farIndexMetalJson = R"({
         "parameters": [

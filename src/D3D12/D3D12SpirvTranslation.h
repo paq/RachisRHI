@@ -3,6 +3,7 @@
 #include "Rachis/Error.h"
 #include "Rachis/Pipeline.h"
 
+#include <compare>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -13,6 +14,14 @@
 
 namespace rachis::d3d12
 {
+
+    struct D3D12RegisterRemap final
+    {
+        std::uint32_t set;
+        std::uint32_t binding;
+        std::uint32_t shaderRegister;
+        friend auto operator<=>(const D3D12RegisterRemap&, const D3D12RegisterRemap&) = default;
+    };
 
     struct D3D12SpirvSpecializationConstant final
     {
@@ -44,6 +53,7 @@ namespace rachis::d3d12
         ShaderStage stage,
         std::span<const SpecializationConstant> specializationConstants,
         std::uint32_t pushRegister,
-        std::uint32_t pushRegisterSpace);
+        std::uint32_t pushRegisterSpace,
+        std::span<const D3D12RegisterRemap> remaps);
 
 } // namespace rachis::d3d12

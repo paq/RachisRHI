@@ -1,3 +1,5 @@
+#include "Internal/TextureClear.h"
+
 #include "Internal/FillAndClearValidation.h"
 #include "MetalInternal.h"
 
@@ -397,6 +399,46 @@ RACHIS_CLEAR_KERNELS(Sint, int, clear.s)
                                       MTLSizeMake(kMetalFillThreadgroupSize, 1, 1));
         }
         return {};
+    }
+
+    Status MetalDevice::clearTexture(detail::BackendCommandBuffer& cmd,
+                                     TextureHandle texture,
+                                     const TextureSubresourceRange& range,
+                                     const TextureClearValue& value)
+    {
+        const MetalAutoreleasePool autoreleasePool;
+        if (auto active = requireActive(); !active)
+            return active;
+        TextureDesc desc{};
+        std::uint64_t token = 0;
+        {
+            const std::scoped_lock lock(mutex_);
+            auto* record = native_->textures.find(texture);
+            if (!record)
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument, "A texture clear references a stale texture."));
+            desc = record->desc;
+            token = native_->deviceToken;
+        }
+        auto* command = asMetalCommand(cmd, token);
+        if (!command || !command->owner())
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidArgument, "A texture clear requires an owned command."));
+        return detail::uploadTextureClear(*this, cmd, texture, desc, range, value, [&](BufferHandle upload) -> Status {
+            std::shared_ptr<void> owner;
+            {
+                const std::scoped_lock lock(mutex_);
+                auto* buffer = native_->buffers.find(upload);
+                if (!buffer)
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::invalidArgument, "The texture clear upload is stale."));
+                owner = buffer->owner;
+            }
+            const std::scoped_lock lock(command->owner()->mutex);
+            if (auto ready = metalRecordingReady(*command); !ready)
+                return ready;
+            return retainMetalUtilityResource(*command, std::move(owner));
+        });
     }
 
     Status MetalDevice::clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,

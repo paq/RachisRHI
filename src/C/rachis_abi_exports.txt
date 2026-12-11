@@ -1,4 +1,4 @@
-RACHIS_ABI_VERSION=13
+RACHIS_ABI_VERSION=14
 rachis_abi_version
 rachis_binding_layout_create
 rachis_binding_layout_destroy
@@ -28,6 +28,7 @@ rachis_command_bind_graphics_set
 rachis_command_bind_index_buffer
 rachis_command_bind_vertex_buffers
 rachis_command_clear_storage_texture
+rachis_command_clear_texture
 rachis_command_copy_buffer
 rachis_command_copy_buffer_to_texture
 rachis_command_copy_texture_to_buffer

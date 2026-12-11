@@ -427,6 +427,11 @@ namespace rachis::vulkan
                                         std::uint64_t size,
                                         std::uint32_t value,
                                         std::vector<std::shared_ptr<void>>* retained = nullptr);
+        [[nodiscard]] Status clearTexture(VulkanTrackedCommand,
+                                          TextureHandle,
+                                          const TextureSubresourceRange&,
+                                          const TextureClearValue&,
+                                          std::vector<std::shared_ptr<void>>* retained);
         [[nodiscard]] Status clearStorageTexture(VulkanTrackedCommand command,
                                                  TextureViewHandle view,
                                                  const StorageTextureClearValue& value,
