@@ -248,13 +248,33 @@ namespace
     [[nodiscard]] rachis::Result<rachis::AcquiredSwapchainImage> acquireFrame(rachis::Device& device,
                                                                               rachis::SwapchainHandle swapchain)
     {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
-        while (true)
+        const auto started = std::chrono::steady_clock::now();
+        const auto deadline = started + std::chrono::seconds(10);
+        for (std::uint64_t attempts = 1;; ++attempts)
         {
             auto acquired = device.acquireNextImage(swapchain);
-            if (acquired || acquired.error().code != rachis::ErrorCode::notReady ||
-                std::chrono::steady_clock::now() >= deadline)
+            if (acquired)
             {
+                return acquired;
+            }
+            const auto now = std::chrono::steady_clock::now();
+            if (acquired.error().code != rachis::ErrorCode::notReady || now >= deadline)
+            {
+                auto& error = acquired.error();
+                std::ostringstream context;
+                context << error.message << " (RHI code " << static_cast<int>(error.code) << ", VkResult "
+                        << error.nativeCode << ", attempts " << attempts << ", elapsed "
+                        << std::chrono::duration_cast<std::chrono::milliseconds>(now - started).count() << " ms";
+                if (const auto timing = device.querySwapchainFrameTiming(swapchain))
+                {
+                    context << ", generation " << timing->presentationGeneration << ", in flight "
+                            << timing->inFlightPresents << ", completed " << timing->presentsCompleted
+                            << ", presentation feedback " << timing->presentationSupported << ", submitted sequence "
+                            << timing->submittedPresentationSequence << ", displayed sequence "
+                            << timing->displayedPresentationSequence;
+                }
+                context << ')';
+                error.message = context.str();
                 return acquired;
             }
         }
@@ -847,6 +867,7 @@ namespace
                 REQUIRE(device.resizeSwapchain(swapchain, live.width, live.height).has_value());
                 ++resizes;
             }
+            CAPTURE(host.name, resizes, generation, mode);
             const auto presented = presentFrame(device, swapchain);
             if (frame % 60 == 0)
             {
