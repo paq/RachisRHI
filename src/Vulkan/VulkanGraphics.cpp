@@ -889,6 +889,7 @@ namespace rachis::vulkan
             const VulkanResourceAllocator& resources;
             const DeviceCapabilities& capabilities;
             VulkanRenderingScope& rendering;
+            const VulkanPhysicalDeviceRecord* physical;
             bool extentInitialized = false;
             std::vector<std::shared_ptr<VulkanSwapchainImageLease>> swapchainLeases{};
         };
@@ -994,6 +995,60 @@ namespace rachis::vulkan
             };
         }
 
+        [[nodiscard]] Status attachResolveTarget(RenderingScopeBuilder& builder,
+                                                 const VulkanResourceAllocator::ResolvedRenderAttachment& source,
+                                                 TextureViewHandle handle,
+                                                 ResolveMode mode,
+                                                 TextureAspect aspect,
+                                                 VkRenderingAttachmentInfo& info)
+        {
+            if (!handle)
+                return {};
+            auto target = builder.resources.resolveRenderAttachment(handle);
+            if (!target)
+                return std::unexpected(std::move(target.error()));
+            if (source.usage != target->usage || source.sampleCount <= 1 || target->sampleCount != 1 ||
+                source.format != target->format || source.width != target->width || source.height != target->height ||
+                source.layerCount != target->layerCount)
+                return std::unexpected(Error{ErrorCode::invalidArgument,
+                                             0,
+                                             "Resolve views need matching formats, extents and layers, a multisampled "
+                                             "source and a single-sample destination."});
+            if (aspect == TextureAspect::color)
+            {
+                const auto properties = builder.resources.queryFormatProperties(source.format);
+                if (mode != ResolveMode::average || !supportsResolveMode(properties.colorResolveModes, mode) ||
+                    validation_detail::colorClearEncoding(source.format).numericType !=
+                        validation_detail::ColorClearNumericType::floatingPoint)
+                    return std::unexpected(Error{ErrorCode::unsupported,
+                                                 0,
+                                                 "Vulkan color attachment averaging is unavailable for this format."});
+                info.resolveMode = VK_RESOLVE_MODE_AVERAGE_BIT;
+            }
+            else
+            {
+                const auto native = mode == ResolveMode::minimum ? VK_RESOLVE_MODE_MIN_BIT : VK_RESOLVE_MODE_MAX_BIT;
+                if (!builder.physical || (mode != ResolveMode::minimum && mode != ResolveMode::maximum) ||
+                    !((aspect == TextureAspect::depth ? builder.physical->depthResolveModes
+                                                      : builder.physical->stencilResolveModes) &
+                      native) ||
+                    (detail::formatHasDepth(source.format) && detail::formatHasStencil(source.format) &&
+                     !builder.physical->independentResolveNone && !builder.physical->independentResolve))
+                    return std::unexpected(
+                        Error{ErrorCode::unsupported,
+                              0,
+                              "The Vulkan device cannot resolve the requested depth/stencil aspect and mode."});
+                info.resolveMode = native;
+            }
+            info.resolveImageView = target->view;
+            info.resolveImageLayout = info.imageLayout;
+            if (target->swapchainLease)
+                builder.swapchainLeases.push_back(target->swapchainLease);
+            builder.rendering.attachments.push_back(target->keepAlive);
+            builder.rendering.attachments.push_back(target->textureKeepAlive);
+            return {};
+        }
+
         [[nodiscard]] Status addColorAttachment(RenderingScopeBuilder& builder, const ColorAttachment& attachment)
         {
             if (auto validOperations = validateColorAttachmentOperations(attachment); !validOperations)
@@ -1024,7 +1079,12 @@ namespace rachis::vulkan
             rendering.colorFormats.push_back(view->format);
             rendering.colorAttachments.push_back(
                 makeColorAttachmentInfo(attachment, view->view, view->format, builder.capabilities));
-            return {};
+            return attachResolveTarget(builder,
+                                       *view,
+                                       attachment.resolveView,
+                                       attachment.resolveMode,
+                                       TextureAspect::color,
+                                       rendering.colorAttachments.back());
         }
 
         [[nodiscard]] Status validateDepthStencilAttachmentOperations(const DepthStencilAttachment& attachment)
@@ -1152,6 +1212,24 @@ namespace rachis::vulkan
                 stencilInfo.storeOp = vulkanRenderingStoreOp(attachment.stencilStoreOperation, builder.capabilities);
                 rendering.stencilAttachment = stencilInfo;
             }
+            if (attachment.resolveView)
+            {
+                if ((attachment.resolveAspect != TextureAspect::depth &&
+                     attachment.resolveAspect != TextureAspect::stencil) ||
+                    !(attachment.resolveAspect == TextureAspect::depth ? rendering.depthAttachment
+                                                                       : rendering.stencilAttachment))
+                    return std::unexpected(Error{ErrorCode::invalidArgument,
+                                                 0,
+                                                 "The depth/stencil attachment lacks the requested resolve aspect."});
+                auto& infoToResolve = attachment.resolveAspect == TextureAspect::depth ? *rendering.depthAttachment
+                                                                                       : *rendering.stencilAttachment;
+                return attachResolveTarget(builder,
+                                           *view,
+                                           attachment.resolveView,
+                                           attachment.resolveMode,
+                                           attachment.resolveAspect,
+                                           infoToResolve);
+            }
             return {};
         }
 
@@ -1190,7 +1268,8 @@ namespace rachis::vulkan
                                            bool depthBiasClamp,
                                            VulkanBufferBindingLimits bufferLimits,
                                            std::uint32_t maxDrawIndirectCount,
-                                           bool clipScissorsToRenderArea) noexcept
+                                           bool clipScissorsToRenderArea,
+                                           const VulkanPhysicalDeviceRecord* physical) noexcept
     {
         device_ = device;
         table_ = table;
@@ -1211,6 +1290,7 @@ namespace rachis::vulkan
         };
         maxDrawIndirectCount_ = maxDrawIndirectCount;
         clipScissorsToRenderArea_ = clipScissorsToRenderArea;
+        physical_ = physical;
     }
 
     std::vector<std::shared_ptr<void>>* VulkanGraphicsEncoder::retainSink(
@@ -1296,6 +1376,7 @@ namespace rachis::vulkan
             .resources = *resources_,
             .capabilities = *capabilities_,
             .rendering = *rendering,
+            .physical = physical_,
         };
         for (const auto& attachment : desc.colorAttachments)
         {

@@ -13,6 +13,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <limits>
 #include <memory>
 #include <optional>
@@ -336,6 +337,10 @@ namespace rachis::d3d12
                                                 TextureHandle source,
                                                 TextureHandle destination,
                                                 std::span<const TextureCopyRegion> regions);
+        [[nodiscard]] Result<std::function<void()>> prepareAttachmentDepthResolve(QueueManager& queues,
+                                                                                  BindingManager& bindings,
+                                                                                  detail::BackendCommandBuffer& command,
+                                                                                  const TextureResolve& resolve);
         [[nodiscard]] Status resolveTexture(QueueManager& queues,
                                             BindingManager& bindings,
                                             PipelineManager& pipelines,
