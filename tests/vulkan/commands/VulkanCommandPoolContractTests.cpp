@@ -205,7 +205,7 @@ TEST_CASE("Vulkan command-pool reset waits while a live recording's state lock i
     {
         std::jthread resetter;
         const auto held = native->lockRecordingState();
-        REQUIRE(held.ownsLock());
+        REQUIRE(held.owns_lock());
         resetter = std::jthread([&] {
             reset = device.resetCommandPool(*pool);
             resetReturned.store(true, std::memory_order_release);
