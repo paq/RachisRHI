@@ -808,9 +808,9 @@ namespace rachis::vulkan
             VkExportSemaphoreCreateInfo exportInfo{
                 .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
                 .pNext = {},
-                .handleTypes = exportType_ == SharedHandleType::windowsD3D12
-                                   ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
-                                   : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleTypes = static_cast<VkExternalSemaphoreHandleTypeFlags>(
+                    exportType_ == SharedHandleType::windowsD3D12 ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
+                                                                  : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT),
             };
             if (exportable)
             {

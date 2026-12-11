@@ -1511,7 +1511,7 @@ namespace rachis::vulkan
             const VkExternalMemoryBufferCreateInfo external{
                 .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                 .pNext = {},
-                .handleTypes = externalMemoryType(type),
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(externalMemoryType(type)),
             };
             createInfo.pNext = &external;
             return table.vkCreateBuffer(device, &createInfo, nullptr, &buffer);
@@ -1586,7 +1586,7 @@ namespace rachis::vulkan
             const VkExportMemoryAllocateInfo exportAlloc{
                 .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
                 .pNext = &dedicatedAlloc,
-                .handleTypes = externalMemoryType(type),
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(externalMemoryType(type)),
             };
             return allocateDedicatedMemory(table, device, request, &exportAlloc, memory);
         }
@@ -4232,7 +4232,7 @@ namespace rachis::vulkan
             const VkExternalMemoryImageCreateInfo external{
                 .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
                 .pNext = {},
-                .handleTypes = externalMemoryType(type),
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(externalMemoryType(type)),
             };
             const VkImageFormatListCreateInfo list{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
