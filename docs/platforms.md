@@ -137,6 +137,8 @@ All backends clip scissor rectangles to the render target. However, when the cli
 
 ## Shared resources
 
+On Linux, Vulkan exports dedicated buffer and texture allocations as DMA-BUF FDs when the driver supports the corresponding resource. Imports borrow the FD and require matching resource descriptions on the same physical device. Texture sharing uses the driver’s optimal tiling.
+
 Linux Vulkan devices that support import and export of opaque timeline semaphore file descriptors expose `sharedTimelineHandles`. An exported `SharedTimelinePoint` owns its POSIX FD. Import borrows the FD, so callers can enqueue multiple waits and close the exported handle after the calls return.
 
 Shared buffers and textures move between two devices using the release/acquire barriers described in [Sharing resources](using.md#sharing-resources):

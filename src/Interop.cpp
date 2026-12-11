@@ -32,7 +32,8 @@ namespace rachis
                 static_cast<void>(CloseHandle(std::bit_cast<HANDLE>(handle.value)));
             }
 #elif defined(__unix__) || defined(__APPLE__)
-            if (handle.type == SharedHandleType::posixFd && handle.isValid())
+            if ((handle.type == SharedHandleType::posixFd || handle.type == SharedHandleType::dmaBuf) &&
+                handle.isValid())
                 static_cast<void>(::close(static_cast<int>(handle.value)));
 #else
             static_cast<void>(handle);

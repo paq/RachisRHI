@@ -412,7 +412,8 @@ namespace rachis::vulkan
                                                        record_.minAccelerationStructureScratchOffsetAlignment,
                                                        enabledShaderStages(capabilities_),
                                                        record_.imageViewFormatReinterpretation,
-                                                       record_.d3d12SharedHandles);
+                                                       record_.d3d12SharedHandles,
+                                                       capabilities_.sharedTextureHandles);
 #ifdef RACHIS_TESTING
         if (initialized)
         {

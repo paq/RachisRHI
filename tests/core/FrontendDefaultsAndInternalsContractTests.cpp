@@ -852,9 +852,9 @@ TEST_CASE("SharedHandleView accepts only known handle types with a usable native
         SharedHandleView{.type = SharedHandleType::unknown, .value = 4},
         SharedHandleView{.type = SharedHandleType::windowsNt, .value = 0},
         SharedHandleView{.type = SharedHandleType::windowsNt, .value = invalidHandleValue},
-        SharedHandleView{.type = static_cast<SharedHandleType>(4), .value = 4},
+        SharedHandleView{.type = static_cast<SharedHandleType>(5), .value = 4},
         SharedHandleView{.type = static_cast<SharedHandleType>(255), .value = 4},
-        SharedHandleView{.type = static_cast<SharedHandleType>(4), .value = invalidHandleValue},
+        SharedHandleView{.type = static_cast<SharedHandleType>(5), .value = invalidHandleValue},
     };
     for (const auto view : rejected)
     {
