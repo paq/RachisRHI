@@ -255,6 +255,7 @@ namespace rachis
 
         MetalSourceInterface metalSource = {};
         bool flipMetalSpirvVertexY = false;
+        bool metalFramebufferFetch = false;
     };
 
     struct PushConstantRange final

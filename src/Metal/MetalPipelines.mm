@@ -1957,8 +1957,12 @@ namespace rachis::metal
             std::vector<SpecializationConstant>&& defaults,
             const DeviceCapabilities& capabilities)
         {
-            auto translation =
-                translateSpirvToMetal(desc.bytecode, desc.entryPoint, desc.stage, defaults, desc.flipMetalSpirvVertexY);
+            auto translation = translateSpirvToMetal(desc.bytecode,
+                                                     desc.entryPoint,
+                                                     desc.stage,
+                                                     defaults,
+                                                     desc.flipMetalSpirvVertexY,
+                                                     desc.metalFramebufferFetch);
             if (!translation)
             {
                 return std::unexpected(std::move(translation.error()));

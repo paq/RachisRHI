@@ -240,7 +240,8 @@ namespace
                                                                rachis::BindingSetHandle set,
                                                                std::span<const std::byte> push,
                                                                const ColorTarget& target,
-                                                               std::uint32_t row = targetSize / 2)
+                                                               std::uint32_t row = targetSize / 2,
+                                                               rachis::ClearColor clear = {0, 0, 0, 0})
     {
         auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
         REQUIRE(command.has_value());
@@ -256,7 +257,7 @@ namespace
         const std::array attachment{rachis::ColorAttachment{
             .view = target.view,
             .loadOperation = rachis::LoadOperation::clear,
-            .clearValue = {.red = 0.0F, .green = 0.0F, .blue = 0.0F, .alpha = 0.0F},
+            .clearValue = clear,
         }};
         REQUIRE(device.beginRendering(*command, {.colorAttachments = attachment}).has_value());
         REQUIRE(device.bindGraphicsPipeline(*command, pipeline).has_value());
@@ -950,6 +951,25 @@ TEST_CASE("Runtime SPIR-V reads a stored subpass input at the fragment coordinat
         CHECK(device.diagnosticCounts().errors == 0);
         if (!metal)
             continue;
+        auto fetchDesc = spirvModule(ShaderStage::pixel, spirvBytes(spirv::storedInputPixel), "Framebuffer fetch");
+        fetchDesc.metalFramebufferFetch = true;
+        auto fetch = device.createShaderModule(fetchDesc);
+        if (!fetch)
+            FAIL(fetch.error().message);
+        const auto fetchLayout = createDerivedLayout(device, std::array{*vertex, *fetch});
+        const std::array half{0.5F, 0.5F, 0.5F, 1.F};
+        const auto halfTint = createUploadBuffer(device, std::as_bytes(std::span{half}), "Fetch tint");
+        const std::array fetchWrites{BindingWrite{.binding = 13, .resource = BufferBinding{.buffer = halfTint}}};
+        const auto fetchSet = createSet(device, fetchLayout, 0, fetchWrites);
+        auto fetchPipeline = device.createGraphicsPipeline({.layout = fetchLayout.pipelineLayout,
+                                                            .vertexShader = *vertex,
+                                                            .pixelShader = *fetch,
+                                                            .cullMode = CullMode::none,
+                                                            .colorTargets = colors});
+        if (!fetchPipeline)
+            FAIL(fetchPipeline.error().message);
+        CHECK(near(drawAndReadPixel(device, *fetchPipeline, fetchSet.set, {}, target, targetSize / 4, {1, 0, 0, 1}),
+                   {128, 0, 0, 255}));
         vertexDesc.flipMetalSpirvVertexY = true;
         auto flipped = device.createShaderModule(vertexDesc);
         REQUIRE(flipped);

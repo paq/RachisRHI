@@ -718,7 +718,8 @@ namespace rachis::metal
                                                               std::string_view entryPoint,
                                                               ShaderStage stage,
                                                               std::span<const SpecializationConstant> moduleDefaults,
-                                                              bool flipVertexY)
+                                                              bool flipVertexY,
+                                                              bool framebufferFetch)
         {
             auto model = executionModelFor(stage);
             if (!model)
@@ -747,10 +748,13 @@ namespace rachis::metal
             options.set_msl_version(3, 2);
             options.enable_decoration_binding = false;
             options.argument_buffers = false;
+            options.use_framebuffer_fetch_subpasses = framebufferFetch;
             compiler.set_msl_options(options);
 
             const auto active = compiler.get_active_interface_variables();
-            const auto resources = compiler.get_shader_resources(active);
+            auto resources = compiler.get_shader_resources(active);
+            if (framebufferFetch)
+                resources.subpass_inputs.clear(); // The fragment function reads color attachments without descriptors.
             compiler.set_enabled_interface_variables(active);
             if (auto status = rejectUnsupportedResources(resources); !status)
             {
@@ -845,7 +849,8 @@ namespace rachis::metal
                                                         std::string_view entryPoint,
                                                         ShaderStage stage,
                                                         std::span<const SpecializationConstant> moduleDefaults,
-                                                        bool flipVertexY)
+                                                        bool flipVertexY,
+                                                        bool framebufferFetch)
     {
         auto words = spirvWords(spirv);
         if (!words)
@@ -854,7 +859,7 @@ namespace rachis::metal
         }
         try
         {
-            return translate(std::move(*words), entryPoint, stage, moduleDefaults, flipVertexY);
+            return translate(std::move(*words), entryPoint, stage, moduleDefaults, flipVertexY, framebufferFetch);
         }
         catch (const std::bad_alloc&)
         {
