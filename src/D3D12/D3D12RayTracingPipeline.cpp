@@ -1586,7 +1586,7 @@ namespace rachis::d3d12
         for (std::size_t index = 0; index < activeSets.size(); ++index)
         {
             const auto& slot = pipeline->layout->slots[firstSet + index];
-            applyComputeRootBindings(**commandList, slot, activeSets[index]);
+            applyComputeRootBindings(**commandList, slot, activeSets[index].roots);
             state.boundBindingSets[firstSet + index] = true;
         }
         return {};

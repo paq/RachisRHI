@@ -10,11 +10,13 @@
 #include <compare>
 #include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <initializer_list>
 #include <iterator>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <span>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -302,12 +304,46 @@ namespace rachis::detail
         BindingSetMask boundBindingSets;
     };
 
+    template<class Slots, class Equal = std::equal_to<>>
+    [[nodiscard]] std::size_t compatibleSetPrefix(const Slots& previous,
+                                                  const Slots& next,
+                                                  std::span<const PushConstantRange> previousRanges,
+                                                  std::span<const PushConstantRange> nextRanges,
+                                                  Equal equal = {})
+    {
+        const auto sameRange = [](const PushConstantRange& a, const PushConstantRange& b) {
+            return a.offset == b.offset && a.size == b.size && a.visibility == b.visibility;
+        };
+        if (!std::ranges::is_permutation(previousRanges, nextRanges, sameRange))
+        {
+            return 0;
+        }
+        return std::ranges::mismatch(previous, next, equal).in1 - previous.begin();
+    }
+
     struct GraphicsCommandState final
     {
         std::shared_ptr<void> renderingOwner;
         std::shared_ptr<void> pipelineOwner;
         BindingSetMask boundBindingSets;
         VertexBufferMask boundVertexBuffers;
+        std::array<VertexBufferBinding, maxVertexBuffers> vertexBindings{};
+        std::optional<IndexFormat> indexFormat;
+
+        void selectVertexSlots(std::span<const std::uint32_t> alignments)
+        {
+            boundVertexBuffers.assign(alignments.size(), false);
+            for (std::size_t i = 0; i < alignments.size(); ++i)
+                boundVertexBuffers[i] =
+                    vertexBindings[i].buffer.isValid() && vertexBindings[i].offset % alignments[i] == 0;
+        }
+
+        void setVertexSlot(std::size_t slot, VertexBufferBinding binding)
+        {
+            vertexBindings[slot] = binding;
+            if (slot < boundVertexBuffers.size())
+                boundVertexBuffers[slot] = true;
+        }
         StreamOutputBufferMask boundStreamOutputBuffers;
         bool indexBufferBound = false;
         std::uint32_t viewportCount = 0;

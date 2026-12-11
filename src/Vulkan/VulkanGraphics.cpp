@@ -1514,15 +1514,21 @@ namespace rachis::vulkan
             retained->push_back(std::const_pointer_cast<void>(std::static_pointer_cast<const void>(bound)));
         }
 
+        const auto* previous = static_cast<const VulkanNativePipeline*>(state.pipelineOwner.get());
+        const auto prefix = previous ? detail::compatibleSetPrefix(previous->setLayouts,
+                                                                   bound->setLayouts,
+                                                                   previous->nativePushConstantRanges,
+                                                                   bound->nativePushConstantRanges)
+                                     : 0;
         state.pipelineOwner = std::const_pointer_cast<VulkanNativePipeline>(bound);
+        const auto oldSets = state.boundBindingSets;
         state.boundBindingSets.clear();
-        for (const auto required : bound->setRequired)
+        for (std::size_t i = 0; i < bound->setRequired.size(); ++i)
         {
-            state.boundBindingSets.push_back(required == 0);
+            state.boundBindingSets.push_back(bound->setRequired[i] == 0 || (i < prefix && oldSets[i]));
         }
-        state.boundVertexBuffers.assign(bound->vertexStrides.size(), false);
+        state.selectVertexSlots(bound->vertexAlignments);
         state.boundStreamOutputBuffers.clear();
-        state.indexBufferBound = false;
         state.blendConstantsRequired = bound->usesBlendConstants;
         state.blendConstantsSet = false;
         state.depthBiasRequired = bound->dynamicDepthBias;
@@ -1847,22 +1853,24 @@ namespace rachis::vulkan
                                                     std::uint32_t firstSlot,
                                                     std::span<const VertexBufferBinding> bindings)
     {
-        if (auto pipelineState = requireBoundPipeline(commandBuffer); !pipelineState)
-        {
-            return pipelineState;
-        }
+        if (!commandBuffer.graphicsState().renderingOwner)
+            return std::unexpected(
+                Error{ErrorCode::invalidState, 0, "Input buffers require a graphics rendering scope."});
         auto* const pipeline =
             static_cast<const VulkanNativePipeline*>(commandBuffer.graphicsState().pipelineOwner.get());
-        if (bindings.empty() || firstSlot >= pipeline->vertexStrides.size() ||
-            bindings.size() > pipeline->vertexStrides.size() - firstSlot)
+        if (bindings.empty() || firstSlot >= maxVertexBuffers || bindings.size() > maxVertexBuffers - firstSlot)
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
                 0,
-                "The vertex-buffer batch is empty or exceeds the pipeline's declared slots.",
+                "The vertex-buffer batch is empty or exceeds the portable vertex-buffer slot limit.",
             });
         }
-        if (auto aligned = detail::validateVertexBufferOffsetAlignment(pipeline->vertexAlignments, firstSlot, bindings);
+        if (auto aligned = detail::validateVertexBufferOffsetAlignment(
+                pipeline ? std::span<const std::uint32_t>(pipeline->vertexAlignments)
+                         : std::span<const std::uint32_t>{},
+                firstSlot,
+                bindings);
             !aligned)
         {
             return aligned;
@@ -1927,7 +1935,7 @@ namespace rachis::vulkan
         auto& state = commandBuffer.graphicsState();
         for (std::size_t index = 0; index < bindings.size(); ++index)
         {
-            state.boundVertexBuffers[firstSlot + index] = true;
+            state.setVertexSlot(firstSlot + index, bindings[index]);
         }
         return {};
     }
@@ -1937,10 +1945,9 @@ namespace rachis::vulkan
                                                   IndexFormat format,
                                                   std::uint64_t offset)
     {
-        if (auto pipelineState = requireBoundPipeline(commandBuffer); !pipelineState)
-        {
-            return pipelineState;
-        }
+        if (!commandBuffer.graphicsState().renderingOwner)
+            return std::unexpected(
+                Error{ErrorCode::invalidState, 0, "Input buffers require a graphics rendering scope."});
         if (format != IndexFormat::uint16 && format != IndexFormat::uint32)
         {
             return std::unexpected(Error{
