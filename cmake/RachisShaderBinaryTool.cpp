@@ -1514,7 +1514,8 @@ namespace
                     return 1;
                 }
                 const auto attached = backend == rachis::shader_tool::InterfaceBackend::vulkan
-                                          ? rachis::shader_tool::attachSpirvDataLayouts(*reflected, *layoutBytes)
+                                          ? rachis::shader_tool::attachSpirvDataLayouts(
+                                                *reflected, *layoutBytes, rachis::shader_tool::MatrixConvention::hlsl)
                                           : rachis::shader_tool::attachSlangDataLayouts(
                                                 *reflected,
                                                 viewAsText(*layoutBytes),

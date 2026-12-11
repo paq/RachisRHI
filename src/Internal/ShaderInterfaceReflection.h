@@ -808,9 +808,10 @@ namespace rachis::shader_tool
     }
 
     [[nodiscard]] inline std::expected<void, std::string> attachSpirvDataLayouts(ReflectedInterface& reflected,
-                                                                                 std::span<const std::byte> spirv)
+                                                                                 std::span<const std::byte> spirv,
+                                                                                 MatrixConvention convention)
     {
-        auto blocks = spirvDataBlocks(spirv, reflected.dataResources);
+        auto blocks = spirvDataBlocks(spirv, reflected.dataResources, convention);
         if (!blocks)
         {
             return std::unexpected(std::move(blocks.error()));
@@ -1304,7 +1305,7 @@ namespace rachis::shader_tool
         reflected.vertexInputLocations = std::move(found->vertexInputLocations);
         reflected.workgroupSize = found->workgroupSize;
         reflected.drawIndex = found->drawIndex;
-        if (auto attached = attachSpirvDataLayouts(reflected, spirv); !attached)
+        if (auto attached = attachSpirvDataLayouts(reflected, spirv, MatrixConvention::glsl); !attached)
         {
             return std::unexpected(std::move(attached.error()));
         }

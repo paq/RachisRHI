@@ -240,7 +240,7 @@ Without `REFLECT`, only raw bytecode arrays are generated (`rachis_shaders::Blur
 
 Reflected C++ structs are also emitted for every constant buffer, push-constant block, and structured-buffer element type with exact field offsets, padding, and `static_assert` size/offset checks:
 - Vectors map to `std::array`, matrices to arrays of columns, and strided arrays to `rachis_shaders::layout::StridedArray` (`sizeof(Sample)` matches element stride).
-- D3D12 and Metal buffer layouts are extracted via `slangc`. Vulkan layouts come from the SPIR-V the Vulkan compiler emits: `dxc`'s relaxed `std140`/`std430` for HLSL, Slang's `std140`/`std430` for Slang, and the declared block layouts for GLSL. The same struct can therefore differ between backends and between languages.
+- D3D12 and Metal buffer layouts are extracted via `slangc`. Vulkan layouts come from the SPIR-V the Vulkan compiler emits: `dxc`'s relaxed `std140`/`std430` for HLSL, Slang's `std140`/`std430` for Slang, and the declared block layouts for GLSL. The same struct can therefore differ between backends and between languages. For Direct3D 12 and Metal, reflecting matrix order requires Python 3 and the compiler library installed alongside `slangc`.
 - Limitations: buffer arrays require an explicit element count, arrays of matrices are unsupported, reflected buffer matrices must use `column_major` order, and Vulkan does not accept reflected column-major matrices directly inside buffer blocks.
 - Multiple targets in one executable can safely define shaders with the same `NAME`: `rachis_add_shader` scopes definitions into project/target-unique inline namespaces inside `rachis_shaders` and `rachis_shaders::reflection::<NAME>`, while duplicate `NAME`s within the same target fail CMake configure.
 

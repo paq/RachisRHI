@@ -116,12 +116,17 @@ function(_rachis_shaders_reflect target name backend slang_target source entry s
             -fvk-s-shift 0 all
             -fvk-u-shift 0 all)
     endif()
+    set(annotate_matrix_order FALSE)
+    if(slang_target STREQUAL "hlsl" OR slang_target STREQUAL "metal")
+        set(annotate_matrix_order TRUE)
+    endif()
     get_filename_component(directory "${stem}" DIRECTORY)
     add_custom_command(
         OUTPUT "${json}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${directory}"
         COMMAND
             "${CMAKE_COMMAND}"
+            "-DANNOTATE_MATRIX_ORDER=${annotate_matrix_order}"
             "-DTARGET=${json}"
             "-DDEPFILE=${json}.d"
             -P "${RACHIS_SHADER_REFLECTION_SCRIPT}"
@@ -141,6 +146,7 @@ function(_rachis_shaders_reflect target name backend slang_target source entry s
             -stage "${stage}"
             -reflection-json "${json}"
         DEPENDS "${source}" "${RACHIS_SHADER_REFLECTION_SCRIPT}"
+            "${CMAKE_CURRENT_FUNCTION_LIST_DIR}/ReflectMatrixOrder.py"
         DEPFILE "${json}.d"
         COMMENT "Reflecting the ${backend} interface of ${name} for ${target}"
         VERBATIM

@@ -529,6 +529,35 @@ TEST_CASE("Generated shader structs place each member at its reflected offset",
     CHECK(metal->blocks[1].size == 16);
 }
 
+TEST_CASE("Generated Slang layouts require column-major order for square buffer matrices",
+          "[size:small][rhi][tooling][shader-interface]")
+{
+    for (auto backend : {InterfaceBackend::d3d12, InterfaceBackend::metal})
+    {
+        for (const std::string order : {"column_major", "row_major", ""})
+        {
+            std::string json(layoutHlslJson);
+            const std::string dimensions = R"("rowCount": 2, "columnCount": 3)";
+            auto square = std::string{R"("rowCount": 4, "columnCount": 4)"};
+            if (!order.empty())
+            {
+                square += R"(, "matrixLayout": ")" + order + '"';
+            }
+            json.replace(json.find(dimensions), dimensions.size(), square);
+            json.replace(json.find(R"("size": 40)"), 10, R"("size": 64)");
+            auto reflected = reflectShaderInterface(json, backend, "main", InterfaceStage::compute);
+            REQUIRE(reflected.has_value());
+            const auto attached = rachis::shader_tool::attachSlangDataLayouts(
+                *reflected, json, "main", backend == InterfaceBackend::metal);
+            REQUIRE(attached.has_value() == (order == "column_major"));
+            if (!attached)
+            {
+                CHECK(attached.error().find(order.empty() ? "metadata" : "row_major") != std::string::npos);
+            }
+        }
+    }
+}
+
 TEST_CASE("Generated shader structs reject layouts C++ cannot express", "[size:small][rhi][tooling][shader-interface]")
 {
     std::string rowMajor(layoutHlslJson);
@@ -964,6 +993,67 @@ namespace
         return bytes;
     }
 } // namespace
+
+TEST_CASE("Generated SPIR-V layouts reject source row-major square matrices",
+          "[size:small][rhi][tooling][shader-interface]")
+{
+    using rachis::shader_tool::MatrixConvention;
+    using rachis::shader_tool::detail::SpirvLayoutModule;
+    for (const auto convention : {MatrixConvention::glsl, MatrixConvention::hlsl})
+    {
+        for (const bool rowMajorDecoration : {false, true})
+        {
+            const auto module = SpirvLayoutModule::parse(wordsAsBytes({
+                                                             0x07230203U,
+                                                             0x00010600U,
+                                                             0U,
+                                                             5U,
+                                                             0U,
+                                                             (3U << 16U) | 22U,
+                                                             1U,
+                                                             32U, // float
+                                                             (4U << 16U) | 23U,
+                                                             2U,
+                                                             1U,
+                                                             4U, // float4
+                                                             (4U << 16U) | 24U,
+                                                             3U,
+                                                             2U,
+                                                             4U, // float4x4
+                                                             (3U << 16U) | 30U,
+                                                             4U,
+                                                             3U, // struct { matrix }
+                                                             (5U << 16U) | 72U,
+                                                             4U,
+                                                             0U,
+                                                             35U,
+                                                             0U, // Offset
+                                                             (5U << 16U) | 72U,
+                                                             4U,
+                                                             0U,
+                                                             7U,
+                                                             16U, // MatrixStride
+                                                             (4U << 16U) | 72U,
+                                                             4U,
+                                                             0U,
+                                                             rowMajorDecoration ? 4U : 5U,
+                                                         }),
+                                                         convention);
+            REQUIRE(module.has_value());
+            const auto layout = module->layoutOf(4, 0, false, 0);
+            if (rowMajorDecoration == (convention == MatrixConvention::hlsl))
+            {
+                REQUIRE(layout.has_value());
+                CHECK((*layout)->fields.front().type->stride == 16);
+            }
+            else
+            {
+                REQUIRE_FALSE(layout.has_value());
+                CHECK(layout.error().find("row_major") != std::string::npos);
+            }
+        }
+    }
+}
 
 TEST_CASE("Shader interface reflection reads the draw index from each backend's reflection",
           "[size:small][rhi][tooling][shader-interface][draw-index]")
