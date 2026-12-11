@@ -492,7 +492,10 @@ namespace rachis::detail
             return kind_;
         }
         [[nodiscard]] virtual QueueType queueType() const noexcept = 0;
-        [[nodiscard]] virtual std::uint64_t deviceToken() const noexcept = 0;
+        [[nodiscard]] std::uint64_t deviceToken() const noexcept
+        {
+            return deviceToken_;
+        }
         [[nodiscard]] virtual RecordingStateLock lockRecordingState() const
         {
             return {};
@@ -540,8 +543,9 @@ namespace rachis::detail
         }
 
     protected:
-        explicit BackendCommandBuffer(BackendCommandBufferKind kind = BackendCommandBufferKind::custom) noexcept
-            : kind_(kind)
+        explicit BackendCommandBuffer(BackendCommandBufferKind kind = BackendCommandBufferKind::custom,
+                                      std::uint64_t token = 0) noexcept
+            : kind_(kind), deviceToken_(token)
         {
         }
 
@@ -556,6 +560,7 @@ namespace rachis::detail
 
     private:
         BackendCommandBufferKind kind_ = BackendCommandBufferKind::custom;
+        const std::uint64_t deviceToken_;
         ComputeCommandState computeState_;
         RayTracingCommandState rayTracingState_;
         GraphicsCommandState graphicsState_;

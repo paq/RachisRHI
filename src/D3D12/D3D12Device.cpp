@@ -1589,11 +1589,6 @@ namespace rachis::d3d12
             return "D3D12";
         }
 
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return deviceToken_;
-        }
-
         [[nodiscard]] const AdapterInfo& adapterInfo() const noexcept override
         {
             return adapter_;
@@ -3492,7 +3487,6 @@ namespace rachis::d3d12
         DebugMarkerManager debugMarkers_;
         ComPtr<ID3D12InfoQueue1> infoQueue_;
         DWORD callbackCookie_ = 0;
-        std::uint64_t deviceToken_ = 0;
         AdapterInfo adapter_;
         DeviceCapabilities capabilities_;
         DiagnosticCallback callback_ = nullptr;

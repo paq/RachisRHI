@@ -254,8 +254,8 @@ namespace rachis::vulkan
     VulkanCommandBuffer::VulkanCommandBuffer(std::shared_ptr<VulkanCommandPoolState> owner,
                                              VulkanCommandEntry& entry,
                                              std::uint64_t deviceToken) noexcept
-        : detail::BackendCommandBuffer(detail::BackendCommandBufferKind::vulkan), owner_(std::move(owner)),
-          entry_(&entry), deviceToken_(deviceToken)
+        : detail::BackendCommandBuffer(detail::BackendCommandBufferKind::vulkan, deviceToken), owner_(std::move(owner)),
+          entry_(&entry)
     {
     }
 
@@ -267,11 +267,6 @@ namespace rachis::vulkan
     QueueType VulkanCommandBuffer::queueType() const noexcept
     {
         return owner_ != nullptr ? owner_->queueType : QueueType::graphics;
-    }
-
-    std::uint64_t VulkanCommandBuffer::deviceToken() const noexcept
-    {
-        return deviceToken_;
     }
 
     detail::RecordingStateLock VulkanCommandBuffer::lockRecordingState() const

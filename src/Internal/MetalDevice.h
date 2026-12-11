@@ -45,10 +45,6 @@ namespace rachis::metal
         {
             return "Metal";
         }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return deviceToken_;
-        }
         [[nodiscard]] const AdapterInfo& adapterInfo() const noexcept override;
         [[nodiscard]] const DeviceCapabilities& capabilities() const noexcept override;
         [[nodiscard]] DeviceOperationalState operationalState() const noexcept override;
@@ -352,7 +348,6 @@ namespace rachis::metal
         std::vector<FormatProperties> formats_{};
         QueueProperties graphicsQueue_{};
         std::shared_ptr<MetalDeviceNative> native_{};
-        std::uint64_t deviceToken_ = 0;
         mutable rachis::detail::TimedMutex mutex_{};
         bool mipmapsReady_ = false;
         SamplerHandle mipmapSampler_{};
