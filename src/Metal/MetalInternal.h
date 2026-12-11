@@ -551,22 +551,11 @@ namespace rachis::metal
         ~MetalBindingSetCommandRetention();
     };
 
-    struct MetalLayoutBindingSlotMap final
-    {
-        std::uint32_t set = 0;
-        std::uint32_t binding = 0;
-        std::uint32_t count = 0;
-        std::uint32_t metalBaseIndex = 0;
-    };
-
     struct MetalPipelineLayoutRecord final
     {
         std::vector<std::shared_ptr<MetalBindingLayoutRecord>> sets;
         std::vector<PushConstantRange> pushConstantRanges;
-        std::vector<MetalLayoutBindingSlotMap> remappedBindings;
         std::uint32_t pushConstantBytes = 0;
-        std::uint32_t pushConstantMetalIndex = 0;
-        std::uint32_t vertexStageBufferSlots = 0;
         bool reservePushConstantBuffer = false;
         bool drawIndex = false;
         std::string label;
