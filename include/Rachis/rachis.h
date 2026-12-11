@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 11U
+#define RACHIS_ABI_VERSION 12U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -405,6 +405,15 @@ extern "C"
         RACHIS_SHADER_CODE_NATIVE = 0,
         RACHIS_SHADER_CODE_SPIRV = 1,
         RACHIS_SHADER_CODE_METAL_SOURCE = 2
+    };
+    enum
+    {
+        RACHIS_SHADER_COMPONENT_FLOAT16 = 0,
+        RACHIS_SHADER_COMPONENT_FLOAT32 = 1,
+        RACHIS_SHADER_COMPONENT_SINT16 = 2,
+        RACHIS_SHADER_COMPONENT_SINT32 = 3,
+        RACHIS_SHADER_COMPONENT_UINT16 = 4,
+        RACHIS_SHADER_COMPONENT_UINT32 = 5
     };
     enum
     {
@@ -1129,6 +1138,22 @@ extern "C"
         uint32_t index;
     } rachis_metal_source_binding;
 
+    typedef struct rachis_shader_stage_variable
+    {
+        uint32_t location;
+        uint32_t first_component;
+        uint32_t component_count;
+        uint32_t component_type;
+    } rachis_shader_stage_variable;
+
+    typedef struct rachis_shader_stage_interface
+    {
+        const rachis_shader_stage_variable* inputs;
+        uint32_t input_count;
+        const rachis_shader_stage_variable* outputs;
+        uint32_t output_count;
+    } rachis_shader_stage_interface;
+
     typedef struct rachis_shader_module_desc
     {
         uint32_t struct_size;
@@ -1155,6 +1180,7 @@ extern "C"
         const rachis_metal_source_binding* metal_source_bindings;
         uint32_t metal_source_binding_count;
         uint32_t metal_push_constant_buffer_index;
+        const rachis_shader_stage_interface* metal_stage_interface;
     } rachis_shader_module_desc;
 
     typedef struct rachis_shader_module_interface
