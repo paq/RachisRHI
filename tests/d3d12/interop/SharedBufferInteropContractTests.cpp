@@ -347,7 +347,7 @@ TEST_CASE("shared buffer and timeline imports reject INVALID_HANDLE_VALUE and un
     constexpr auto invalidHandleValue = std::numeric_limits<std::uintptr_t>::max();
     const std::array rejected{
         rachis::SharedHandleView{.type = rachis::SharedHandleType::windowsNt, .value = invalidHandleValue},
-        rachis::SharedHandleView{.type = static_cast<rachis::SharedHandleType>(2), .value = invalidHandleValue},
+        rachis::SharedHandleView{.type = static_cast<rachis::SharedHandleType>(0xff), .value = invalidHandleValue},
     };
     for (const auto handle : rejected)
     {
@@ -369,7 +369,7 @@ TEST_CASE("shared buffer and timeline imports reject INVALID_HANDLE_VALUE and un
     REQUIRE(exported.has_value());
     REQUIRE(exported->isValid());
     auto unknownType = device.importSharedBuffer(
-        {.type = static_cast<rachis::SharedHandleType>(2), .value = exported->view().value}, sharedDesc);
+        {.type = static_cast<rachis::SharedHandleType>(0xff), .value = exported->view().value}, sharedDesc);
     REQUIRE_FALSE(unknownType.has_value());
     CHECK(unknownType.error().code == rachis::ErrorCode::invalidArgument);
     CHECK(unknownType.error().nativeCode == 0);
