@@ -7,6 +7,7 @@
 #endif
 
 #include "Internal/VulkanResources.h"
+#include "Internal/TexelBuffer.h"
 
 #include "Internal/CommandBufferAccess.h"
 #include "Internal/TextureFormatRules.h"
@@ -521,7 +522,8 @@ namespace rachis::vulkan
             }
             if (hasAny(usage, BufferUsage::storage))
             {
-                flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT;
+                flags |= VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_UNIFORM_TEXEL_BUFFER_BIT |
+                         VK_BUFFER_USAGE_STORAGE_TEXEL_BUFFER_BIT;
             }
             if (hasAny(usage, BufferUsage::indirect) || hasAny(usage, BufferUsage::predicate))
             {
@@ -5580,6 +5582,47 @@ namespace rachis::vulkan
             .keepAlive = record->keepAlive,
             .shadingRateView = record->shadingRateView,
         };
+    }
+
+    VulkanResourceAllocator::TexelBufferView::~TexelBufferView()
+    {
+        if (view != VK_NULL_HANDLE)
+            table->vkDestroyBufferView(device, view, nullptr);
+    }
+
+    Result<std::shared_ptr<VulkanResourceAllocator::TexelBufferView>> VulkanResourceAllocator::createTexelBufferView(
+        const ResolvedBindingBuffer& source, BindingType type, const BufferBinding& binding, std::uint64_t size) const
+    {
+        const auto stride = detail::texelBufferElementSize(binding.texelFormat);
+        if (!hasAny(source.desc.usage, BufferUsage::storage) || !stride || binding.structureByteStride ||
+            size % stride || size / stride > limits_.maxTexelBufferElements || binding.offset % stride ||
+            binding.offset % std::max<VkDeviceSize>(1, limits_.minTexelBufferOffsetAlignment))
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "Invalid texel buffer format, offset or element count."});
+        VkFormatProperties properties{};
+        const auto format = vulkanFormat(binding.texelFormat);
+        instanceTable_->vkGetPhysicalDeviceFormatProperties(physical_, format, &properties);
+        const auto required = type == BindingType::uniformTexelBuffer ? VK_FORMAT_FEATURE_UNIFORM_TEXEL_BUFFER_BIT
+                                                                      : VK_FORMAT_FEATURE_STORAGE_TEXEL_BUFFER_BIT;
+        if (!(properties.bufferFeatures & required))
+            return std::unexpected(
+                Error{ErrorCode::unsupported, 0, "The device does not support this texel buffer format."});
+        auto owner = std::make_shared<TexelBufferView>();
+        owner->device = device_;
+        owner->table = table_;
+        owner->buffer = source.keepAlive;
+        const VkBufferViewCreateInfo info{.sType = VK_STRUCTURE_TYPE_BUFFER_VIEW_CREATE_INFO,
+                                          .buffer = source.buffer,
+                                          .format = format,
+                                          .offset = binding.offset,
+                                          .range = size};
+        const auto result = table_->vkCreateBufferView(device_, &info, nullptr, &owner->view);
+        if (result != VK_SUCCESS)
+        {
+            owner->view = VK_NULL_HANDLE;
+            return std::unexpected(Error{ErrorCode::nativeFailure, result, "vkCreateBufferView failed."});
+        }
+        return owner;
     }
 
     Result<VulkanResourceAllocator::ResolvedBindingBuffer> VulkanResourceAllocator::resolveBindingBuffer(

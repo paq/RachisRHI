@@ -2516,6 +2516,8 @@ namespace rachis::shader_tool
             const auto* shape = findString(*element, "baseShape");
             const auto* access = findString(*element, "access");
             const bool writable = access != nullptr && *access == "readWrite";
+            if (shape && *shape == "textureBuffer")
+                return writable ? std::string_view{"storageTexelBuffer"} : std::string_view{"uniformTexelBuffer"};
             if (shape != nullptr && shape->starts_with("texture"))
             {
                 return writable ? std::string_view{"storageTexture"} : std::string_view{"sampledTexture"};

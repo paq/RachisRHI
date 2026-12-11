@@ -332,6 +332,20 @@ namespace rachis::vulkan
             VkDeviceAddress deviceAddress = 0;
         };
 
+        struct TexelBufferView final
+        {
+            VkDevice device = VK_NULL_HANDLE;
+            const VolkDeviceTable* table = nullptr;
+            VkBufferView view = VK_NULL_HANDLE;
+            std::shared_ptr<void> buffer;
+            ~TexelBufferView();
+        };
+        [[nodiscard]] Result<std::shared_ptr<TexelBufferView>> createTexelBufferView(
+            const ResolvedBindingBuffer& source,
+            BindingType type,
+            const BufferBinding& binding,
+            std::uint64_t size) const;
+
         struct ResolvedBindingTextureView final
         {
             VkImageView view = VK_NULL_HANDLE;

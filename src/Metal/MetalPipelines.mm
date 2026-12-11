@@ -64,6 +64,10 @@ namespace rachis::metal
             case BindingType::storageBuffer:
             case BindingType::dynamicStorageBuffer:
                 return ShaderResourceType::storageBuffer;
+            case BindingType::uniformTexelBuffer:
+                return ShaderResourceType::uniformTexelBuffer;
+            case BindingType::storageTexelBuffer:
+                return ShaderResourceType::storageTexelBuffer;
             case BindingType::sampledTexture:
                 return ShaderResourceType::sampledTexture;
             case BindingType::storageTexture:
@@ -2044,6 +2048,8 @@ namespace rachis::metal
                 return 0;
             case ShaderResourceType::sampledTexture:
             case ShaderResourceType::storageTexture:
+            case ShaderResourceType::uniformTexelBuffer:
+            case ShaderResourceType::storageTexelBuffer:
                 return 1;
             case ShaderResourceType::sampler:
                 return 2;

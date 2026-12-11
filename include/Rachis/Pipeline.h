@@ -131,6 +131,8 @@ namespace rachis
         accelerationStructure,
         minMipFeedback,
         mipRegionUsedFeedback,
+        uniformTexelBuffer = static_cast<std::uint8_t>(BindingType::uniformTexelBuffer),
+        storageTexelBuffer = static_cast<std::uint8_t>(BindingType::storageTexelBuffer),
     };
 
     struct ShaderBindingRequirement final

@@ -326,7 +326,8 @@ namespace rachis::d3d12
                    type == ShaderResourceType::storageBuffer || type == ShaderResourceType::sampledTexture ||
                    type == ShaderResourceType::storageTexture || type == ShaderResourceType::sampler ||
                    type == ShaderResourceType::accelerationStructure || type == ShaderResourceType::minMipFeedback ||
-                   type == ShaderResourceType::mipRegionUsedFeedback;
+                   type == ShaderResourceType::mipRegionUsedFeedback ||
+                   type == ShaderResourceType::uniformTexelBuffer || type == ShaderResourceType::storageTexelBuffer;
         }
 
         [[nodiscard]] constexpr std::size_t shaderResourceClass(ShaderResourceType type) noexcept
@@ -337,11 +338,13 @@ namespace rachis::d3d12
                 return 0;
             case ShaderResourceType::readOnlyStorageBuffer:
             case ShaderResourceType::sampledTexture:
+            case ShaderResourceType::uniformTexelBuffer:
             case ShaderResourceType::accelerationStructure:
                 return 1;
             case ShaderResourceType::storageBuffer:
             case ShaderResourceType::storageTexture:
             case ShaderResourceType::minMipFeedback:
+            case ShaderResourceType::storageTexelBuffer:
             case ShaderResourceType::mipRegionUsedFeedback:
                 return 2;
             default:
@@ -596,6 +599,10 @@ namespace rachis::d3d12
                 return range.type >= 7 && range.type <= 9;
             case ShaderResourceType::accelerationStructure:
                 return range.type == 3 && (range.kind == 0 || range.kind == 16);
+            case ShaderResourceType::uniformTexelBuffer:
+                return range.type == 3 && (range.kind == 0 || range.kind == 10);
+            case ShaderResourceType::storageTexelBuffer:
+                return range.type == 6 && (range.kind == 0 || range.kind == 10);
             case ShaderResourceType::sampledTexture:
                 return range.type == 3 && range.kind != 16;
             case ShaderResourceType::storageTexture:

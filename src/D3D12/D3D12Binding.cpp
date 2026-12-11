@@ -2,9 +2,11 @@
 
 #include "Common/HandleTable.h"
 #include "Common/VectorReserve.h"
+#include "D3D12/D3D12Format.h"
 #include "D3D12/D3D12RuntimePolicies.h"
 #include "D3D12/D3D12TestHooks.h"
 #include "Internal/PortableValidation.h"
+#include "Internal/TexelBuffer.h"
 
 #include <wrl/client.h>
 
@@ -182,7 +184,7 @@ namespace rachis::d3d12
         [[nodiscard]] constexpr bool isBuffer(BindingType type) noexcept
         {
             return type == BindingType::uniformBuffer || type == BindingType::readOnlyStorageBuffer ||
-                   type == BindingType::storageBuffer || isDynamicBuffer(type);
+                   type == BindingType::storageBuffer || isDynamicBuffer(type) || isTexelBufferBinding(type);
         }
 
         [[nodiscard]] constexpr BindingType staticBufferType(BindingType type) noexcept
@@ -207,6 +209,7 @@ namespace rachis::d3d12
             case BindingType::uniformBuffer:
             case BindingType::dynamicUniformBuffer:
                 return D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
+            case BindingType::uniformTexelBuffer:
             case BindingType::readOnlyStorageBuffer:
             case BindingType::dynamicReadOnlyStorageBuffer:
             case BindingType::sampledTexture:
@@ -215,6 +218,7 @@ namespace rachis::d3d12
             case BindingType::storageBuffer:
             case BindingType::dynamicStorageBuffer:
             case BindingType::storageTexture:
+            case BindingType::storageTexelBuffer:
             case BindingType::minMipFeedback:
             case BindingType::mipRegionUsedFeedback:
                 return D3D12_DESCRIPTOR_RANGE_TYPE_UAV;
@@ -646,6 +650,15 @@ namespace rachis::d3d12
                     "Storage-buffer bindings require storage usage.",
                 });
             }
+            if (isTexelBufferBinding(type))
+            {
+                const auto bytes = detail::texelBufferElementSize(binding.texelFormat);
+                if (!bytes || binding.structureByteStride || binding.offset % bytes || *size % bytes ||
+                    *size / bytes > maxBufferViewElements)
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "Invalid typed buffer format, stride or range."});
+                return *size;
+            }
             const auto stride = binding.structureByteStride == 0 ? 4U : binding.structureByteStride;
             if ((binding.structureByteStride != 0 &&
                  (binding.structureByteStride % 4 != 0 ||
@@ -686,14 +699,28 @@ namespace rachis::d3d12
                 return {};
             }
 
-            const auto stride = binding.structureByteStride == 0 ? 4U : binding.structureByteStride;
+            const bool typed = isTexelBufferBinding(type);
+            const bool raw = !typed && binding.structureByteStride == 0;
+            const auto stride = typed ? detail::texelBufferElementSize(binding.texelFormat)
+                                : raw ? 4U
+                                      : binding.structureByteStride;
             const auto firstElement = binding.offset / stride;
             const auto elementCount = static_cast<std::uint32_t>(*size / stride);
-            const auto format = binding.structureByteStride == 0 ? DXGI_FORMAT_R32_TYPELESS : DXGI_FORMAT_UNKNOWN;
-            const auto flags =
-                binding.structureByteStride == 0 ? D3D12_BUFFER_SRV_FLAG_RAW : D3D12_BUFFER_SRV_FLAG_NONE;
-
-            if (type == BindingType::readOnlyStorageBuffer)
+            const auto format = typed ? format::info(binding.texelFormat)->view
+                                : raw ? DXGI_FORMAT_R32_TYPELESS
+                                      : DXGI_FORMAT_UNKNOWN;
+            const auto flags = raw ? D3D12_BUFFER_SRV_FLAG_RAW : D3D12_BUFFER_SRV_FLAG_NONE;
+            if (typed)
+            {
+                D3D12_FEATURE_DATA_FORMAT_SUPPORT support{.Format = format};
+                const auto hr = device.CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &support, sizeof(support));
+                if (FAILED(hr) || !(support.Support1 & D3D12_FORMAT_SUPPORT1_BUFFER) ||
+                    (type == BindingType::storageTexelBuffer &&
+                     !(support.Support1 & D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW)))
+                    return std::unexpected(
+                        Error{ErrorCode::unsupported, hr, "The device does not support this typed buffer format."});
+            }
+            if (type == BindingType::readOnlyStorageBuffer || type == BindingType::uniformTexelBuffer)
             {
                 D3D12_SHADER_RESOURCE_VIEW_DESC native{};
                 native.Format = format;
@@ -717,7 +744,7 @@ namespace rachis::d3d12
                     elementCount,
                     binding.structureByteStride,
                     0,
-                    binding.structureByteStride == 0 ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE,
+                    raw ? D3D12_BUFFER_UAV_FLAG_RAW : D3D12_BUFFER_UAV_FLAG_NONE,
                 };
                 device.CreateUnorderedAccessView(source.resource, nullptr, &native, destination);
             }
@@ -732,24 +759,26 @@ namespace rachis::d3d12
                 device.CreateConstantBufferView(nullptr, destination);
                 return;
             }
-            if (type == BindingType::readOnlyStorageBuffer)
+            if (type == BindingType::readOnlyStorageBuffer || type == BindingType::uniformTexelBuffer)
             {
                 D3D12_SHADER_RESOURCE_VIEW_DESC native{};
-                native.Format = DXGI_FORMAT_R32_TYPELESS;
+                native.Format = isTexelBufferBinding(type) ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R32_TYPELESS;
                 native.ViewDimension = D3D12_SRV_DIMENSION_BUFFER;
                 native.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
                 native.Buffer.NumElements = 1;
-                native.Buffer.Flags = D3D12_BUFFER_SRV_FLAG_RAW;
+                native.Buffer.Flags =
+                    isTexelBufferBinding(type) ? D3D12_BUFFER_SRV_FLAG_NONE : D3D12_BUFFER_SRV_FLAG_RAW;
                 device.CreateShaderResourceView(nullptr, &native, destination);
                 return;
             }
-            if (type == BindingType::storageBuffer)
+            if (type == BindingType::storageBuffer || type == BindingType::storageTexelBuffer)
             {
                 D3D12_UNORDERED_ACCESS_VIEW_DESC native{};
-                native.Format = DXGI_FORMAT_R32_TYPELESS;
+                native.Format = isTexelBufferBinding(type) ? DXGI_FORMAT_R32_UINT : DXGI_FORMAT_R32_TYPELESS;
                 native.ViewDimension = D3D12_UAV_DIMENSION_BUFFER;
                 native.Buffer.NumElements = 1;
-                native.Buffer.Flags = D3D12_BUFFER_UAV_FLAG_RAW;
+                native.Buffer.Flags =
+                    isTexelBufferBinding(type) ? D3D12_BUFFER_UAV_FLAG_NONE : D3D12_BUFFER_UAV_FLAG_RAW;
                 device.CreateUnorderedAccessView(nullptr, nullptr, &native, destination);
                 return;
             }

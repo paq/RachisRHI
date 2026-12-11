@@ -69,9 +69,16 @@ namespace rachis
         minMipFeedback,
 
         mipRegionUsedFeedback,
+        uniformTexelBuffer,
+        storageTexelBuffer,
     };
 
-    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::mipRegionUsedFeedback) + 1U;
+    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::storageTexelBuffer) + 1U;
+
+    [[nodiscard]] constexpr bool isTexelBufferBinding(BindingType type) noexcept
+    {
+        return type == BindingType::uniformTexelBuffer || type == BindingType::storageTexelBuffer;
+    }
 
     enum class BindingFlag : std::uint8_t
     {
@@ -140,6 +147,7 @@ namespace rachis
         std::uint64_t size = wholeResource;
 
         std::uint32_t structureByteStride = 0;
+        Format texelFormat = Format::unknown;
     };
 
     using BindingResource = std::variant<std::monostate,

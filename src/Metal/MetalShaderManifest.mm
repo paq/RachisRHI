@@ -359,10 +359,12 @@ namespace rachis::metal
 
         [[nodiscard]] std::optional<ShaderResourceType> argumentBufferResourceType(NSString* name)
         {
-            const std::array<std::pair<NSString*, ShaderResourceType>, 6> types{{
+            const std::array<std::pair<NSString*, ShaderResourceType>, 8> types{{
                 {@"uniformBuffer", ShaderResourceType::uniformBuffer},
                 {@"readOnlyStorageBuffer", ShaderResourceType::readOnlyStorageBuffer},
                 {@"storageBuffer", ShaderResourceType::storageBuffer},
+                {@"uniformTexelBuffer", ShaderResourceType::uniformTexelBuffer},
+                {@"storageTexelBuffer", ShaderResourceType::storageTexelBuffer},
                 {@"sampledTexture", ShaderResourceType::sampledTexture},
                 {@"storageTexture", ShaderResourceType::storageTexture},
                 {@"sampler", ShaderResourceType::sampler},
@@ -600,7 +602,13 @@ namespace rachis::metal
             else if ([string(type[@"kind"]) isEqualToString:@"resource"])
             {
                 const bool writable = [string(type[@"access"]) isEqualToString:@"readWrite"];
-                if ([string(type[@"baseShape"]) hasPrefix:@"texture"])
+                if ([string(type[@"baseShape"]) isEqualToString:@"textureBuffer"])
+                {
+                    resource.type =
+                        writable ? ShaderResourceType::storageTexelBuffer : ShaderResourceType::uniformTexelBuffer;
+                    nativeKind = @"shaderResource";
+                }
+                else if ([string(type[@"baseShape"]) hasPrefix:@"texture"])
                 {
                     resource.type = writable ? ShaderResourceType::storageTexture : ShaderResourceType::sampledTexture;
                     nativeKind = @"shaderResource";
@@ -1106,7 +1114,9 @@ namespace rachis::metal
                 kind = 2;
             }
             else if (resource.type == ShaderResourceType::sampledTexture ||
-                     resource.type == ShaderResourceType::storageTexture)
+                     resource.type == ShaderResourceType::storageTexture ||
+                     resource.type == ShaderResourceType::uniformTexelBuffer ||
+                     resource.type == ShaderResourceType::storageTexelBuffer)
             {
                 kind = 1;
             }
