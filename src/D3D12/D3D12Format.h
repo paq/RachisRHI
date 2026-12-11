@@ -409,9 +409,52 @@ namespace rachis::d3d12::format
     {
         switch (value)
         {
+        case Format::rgba8Uint:
+        case Format::rgba8Sint:
+        case Format::rgba8Snorm:
         case Format::rgba8Unorm:
         case Format::rgba8UnormSrgb:
             return DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        case Format::r8Uint:
+        case Format::r8Sint:
+        case Format::r8Unorm:
+        case Format::r8Snorm:
+            return DXGI_FORMAT_R8_TYPELESS;
+        case Format::r16Uint:
+        case Format::r16Sint:
+        case Format::r16Unorm:
+        case Format::r16Snorm:
+        case Format::r16Float:
+            return DXGI_FORMAT_R16_TYPELESS;
+        case Format::r32Uint:
+        case Format::r32Sint:
+        case Format::r32Float:
+            return DXGI_FORMAT_R32_TYPELESS;
+        case Format::rg8Uint:
+        case Format::rg8Sint:
+        case Format::rg8Unorm:
+        case Format::rg8Snorm:
+            return DXGI_FORMAT_R8G8_TYPELESS;
+        case Format::rg16Uint:
+        case Format::rg16Sint:
+        case Format::rg16Unorm:
+        case Format::rg16Snorm:
+        case Format::rg16Float:
+            return DXGI_FORMAT_R16G16_TYPELESS;
+        case Format::rg32Uint:
+        case Format::rg32Sint:
+        case Format::rg32Float:
+            return DXGI_FORMAT_R32G32_TYPELESS;
+        case Format::rgba16Uint:
+        case Format::rgba16Sint:
+        case Format::rgba16Unorm:
+        case Format::rgba16Snorm:
+        case Format::rgba16Float:
+            return DXGI_FORMAT_R16G16B16A16_TYPELESS;
+        case Format::rgba32Uint:
+        case Format::rgba32Sint:
+        case Format::rgba32Float:
+            return DXGI_FORMAT_R32G32B32A32_TYPELESS;
         case Format::bgra8Unorm:
         case Format::bgra8UnormSrgb:
             return DXGI_FORMAT_B8G8R8A8_TYPELESS;

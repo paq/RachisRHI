@@ -396,6 +396,15 @@ namespace rachis::metal
                 {
                     duplicate = duplicate || desc.viewFormats[previous] == viewFormat;
                 }
+                const auto packed = [](Format value) {
+                    return value == Format::rgb10a2Unorm || value == Format::rg11b10Ufloat ||
+                           value == Format::rgb9e5Ufloat;
+                };
+                if (detail::isBcBlockView(desc.format, viewFormat) || packed(desc.format) != packed(viewFormat))
+                {
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::unsupported, "The formats belong to different Metal pixel format groups."));
+                }
                 if (viewFormat == desc.format || duplicate || !isTextureViewFormatCompatible(desc.format, viewFormat) ||
                     metalPixelFormat(viewFormat) == MTLPixelFormatInvalid)
                 {

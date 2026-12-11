@@ -17,7 +17,7 @@ namespace rachis::detail
             const auto viewFormat = desc.viewFormats[index];
             const auto earlier = desc.viewFormats.first(index);
             if (viewFormat == desc.format || std::ranges::find(earlier, viewFormat) != earlier.end() ||
-                !isTextureViewFormatCompatible(desc.format, viewFormat))
+                !rachis::detail::isSameOrSrgbFormat(desc.format, viewFormat))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,

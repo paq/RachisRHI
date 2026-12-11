@@ -155,7 +155,7 @@ namespace rachis::metal
         case rachis::Format::astc12x12UnormSrgb:
             return true;
         default:
-            return false;
+            return rachis::detail::colorTexelBytes(format) != 0;
         }
     }
 

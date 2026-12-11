@@ -552,6 +552,11 @@ namespace rachis::d3d12
                         "Alternate texture view formats must be unique, non-base members of one compatible family.",
                     });
                 }
+                if (format::mutableResource(desc.format) != format::mutableResource(viewFormat))
+                {
+                    return std::unexpected(Error{
+                        ErrorCode::unsupported, 0, "The texture and view require different DXGI typeless formats."});
+                }
                 const auto alternateInfo = format::info(viewFormat);
                 if (!alternateInfo)
                 {

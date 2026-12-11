@@ -284,7 +284,8 @@ namespace rachis::vulkan
                                                        record_.rayTracingPipeline,
                                                        record_.rayTracingLimits.shaderGroupBaseAlignment,
                                                        record_.minAccelerationStructureScratchOffsetAlignment,
-                                                       enabledShaderStages(capabilities_));
+                                                       enabledShaderStages(capabilities_),
+                                                       record_.imageViewFormatReinterpretation);
 #ifdef RACHIS_TESTING
         if (initialized)
         {

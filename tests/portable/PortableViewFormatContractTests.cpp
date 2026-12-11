@@ -402,6 +402,73 @@ namespace
 
 } // namespace
 
+TEST_CASE("Portable declared same-size integer texture views", RACHIS_VIEW_FORMAT_CONTRACT_TAGS)
+{
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    auto created = createDeviceOrSkip(spec);
+    if (!created)
+    {
+        return;
+    }
+    auto& device = *created;
+    const auto alternate = GENERATE(rachis::Format::rgba8Uint, rachis::Format::r32Uint);
+    const std::array formats{alternate};
+    auto texture = device.createTexture({.width = 8,
+                                         .height = 8,
+                                         .format = rachis::Format::rgba8Unorm,
+                                         .usage = rachis::TextureUsage::sampled,
+                                         .viewFormats = formats});
+    if (spec.backend == rachis::Backend::d3d12 && alternate == rachis::Format::r32Uint)
+    {
+        REQUIRE_FALSE(texture);
+        CHECK(texture.error().code == rachis::ErrorCode::unsupported);
+        return;
+    }
+    REQUIRE(texture);
+    auto view = device.createTextureView(
+        {.texture = *texture, .usage = rachis::TextureViewUsage::sampled, .format = alternate});
+    REQUIRE(view);
+    REQUIRE(device.destroyTextureView(*view));
+    REQUIRE(device.destroyTexture(*texture));
+}
+
+TEST_CASE("Vulkan exposes BC1 blocks through a declared two-component uint storage view",
+          RACHIS_VIEW_FORMAT_CONTRACT_TAGS)
+{
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    if (spec.backend != rachis::Backend::vulkan)
+    {
+        SKIP("This test exercises Vulkan block views.");
+    }
+    auto device = createDeviceOrSkip(spec);
+    if (!device)
+    {
+        return;
+    }
+    const std::array formats{rachis::Format::rg32Uint};
+    auto texture = device->createTexture({.width = 16,
+                                          .height = 16,
+                                          .mipLevels = 2,
+                                          .format = rachis::Format::bc1RgbaUnorm,
+                                          .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::storage,
+                                          .viewFormats = formats});
+    if (!texture && texture.error().code == rachis::ErrorCode::unsupported)
+    {
+        SKIP(texture.error().message);
+    }
+    REQUIRE(texture);
+    rachis::TextureViewDesc desc{
+        .texture = *texture, .usage = rachis::TextureViewUsage::storage, .format = formats.front()};
+    auto multipleMips = device->createTextureView(desc);
+    REQUIRE_FALSE(multipleMips);
+    CHECK(multipleMips.error().code == rachis::ErrorCode::invalidArgument);
+    desc.mipLevelCount = 1;
+    auto view = device->createTextureView(desc);
+    REQUIRE(view);
+    REQUIRE(device->destroyTextureView(*view));
+    REQUIRE(device->destroyTexture(*texture));
+}
+
 TEST_CASE("Portable sRGB textures blend encoded values through a declared UNORM view", RACHIS_VIEW_FORMAT_CONTRACT_TAGS)
 {
     const auto& spec = GENERATE_REF(from_range(enabledBackends()));
@@ -412,12 +479,12 @@ TEST_CASE("Portable sRGB textures blend encoded values through a declared UNORM 
         return;
     }
     auto& device = *maybeDevice;
-    const auto [srgbFormat, unormFormat, otherUnormFormat] =
-        GENERATE(std::tuple{rachis::Format::bgra8UnormSrgb, rachis::Format::bgra8Unorm, rachis::Format::rgba8Unorm},
-                 std::tuple{rachis::Format::rgba8UnormSrgb, rachis::Format::rgba8Unorm, rachis::Format::bgra8Unorm});
+    const auto [srgbFormat, unormFormat] =
+        GENERATE(std::tuple{rachis::Format::bgra8UnormSrgb, rachis::Format::bgra8Unorm},
+                 std::tuple{rachis::Format::rgba8UnormSrgb, rachis::Format::rgba8Unorm});
     CAPTURE(srgbFormat);
 
-    const std::array undeclared{otherUnormFormat};
+    const std::array undeclared{rachis::Format::r16Float};
     auto incompatible = device.createTexture({
         .width = targetWidth,
         .height = targetHeight,
