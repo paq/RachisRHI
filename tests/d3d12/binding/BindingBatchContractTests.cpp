@@ -446,7 +446,18 @@ TEST_CASE("D3D12 single-set binding batches allocate one compact retention owner
     REQUIRE(set0.has_value());
     REQUIRE(set1.has_value());
 
-    auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+    auto flags = rachis::CommandPoolFlag::none;
+    SECTION("retained command pool")
+    {
+    }
+    SECTION("unretained command pool")
+    {
+        flags = rachis::CommandPoolFlag::unretainedResources;
+    }
+    const auto pool =
+        device.createCommandPool({.queueType = rachis::QueueType::compute, .maxCommandBuffers = 1, .flags = flags});
+    REQUIRE(pool);
+    auto command = device.acquireCommandBuffer(*pool);
     REQUIRE(command.has_value());
     REQUIRE(device.bindComputePipeline(*command, *pipeline).has_value());
 
@@ -470,6 +481,8 @@ TEST_CASE("D3D12 single-set binding batches allocate one compact retention owner
     CAPTURE(allocations);
     CHECK(allocations <= iterations + retentionGrowthAllowance);
 
+    *command = rachis::CommandBuffer{};
+    REQUIRE(device.destroyCommandPool(*pool));
     REQUIRE(device.destroyPipeline(*pipeline).has_value());
     REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
     REQUIRE(device.destroyShaderModule(*shader).has_value());

@@ -366,13 +366,14 @@ namespace rachis::d3d12
         SmallVector<std::shared_ptr<GpuDescriptorLease>, 1> samplerDescriptors{};
         SmallVector<std::shared_ptr<SparseMappingCommandLease>, 4> sparseMappingOwners{};
         SmallVector<AccelerationStructureExecutionLease, 4> accelerationStructureLeases{};
+        SmallVector<std::shared_ptr<void>, 2> accelerationStructureOwners{};
         std::shared_ptr<DynamicDescriptorArena> dynamicDescriptorArena{};
     };
 
-    struct BindingSetBatchOwner final
+    struct PreparedBindingSetBatch final
     {
         SmallVector<NativeBindingSet, 1> sets{};
-        std::optional<BindingSetBatchInternalOwner> inlineInternalOwner{};
+        std::shared_ptr<BindingSetBatchInternalOwner> internalOwner;
         SmallVector<std::shared_ptr<ResidencyRecord>, 16> mergedResidencies{};
         bool usesMergedResidencies = false;
         SmallVector<std::shared_ptr<SwapchainImageLeaseState>, 4> swapchainImageLeases{};
@@ -390,17 +391,6 @@ namespace rachis::d3d12
                 return mergedResidencies.span();
             }
             return !sets.empty() ? sets[0].staticResidencies : std::span<const std::shared_ptr<ResidencyRecord>>{};
-        }
-    };
-
-    struct PreparedBindingSetBatch final
-    {
-        std::shared_ptr<BindingSetBatchOwner> owner;
-        std::shared_ptr<BindingSetBatchInternalOwner> internalOwner;
-
-        [[nodiscard]] const BindingSetBatchOwner* operator->() const noexcept
-        {
-            return owner.get();
         }
     };
 
@@ -478,15 +468,15 @@ namespace rachis::d3d12
         [[nodiscard]] Status validateShaderInterface(const ShaderModuleRecord& shader,
                                                      const PipelineLayoutRecord& layout);
 
-        [[nodiscard]] Result<PreparedBindingSetBatch> prepareBindingSetBatch(
-            QueueManager& queues,
-            detail::BackendCommandBuffer& commandBuffer,
-            BindingManager& bindings,
-            ResourceManager& resources,
-            std::span<const NativePipelineLayoutSlot> slots,
-            std::uint32_t firstSet,
-            std::span<const BindingSetHandle> bindingSets,
-            std::span<const std::uint32_t> dynamicOffsets);
+        [[nodiscard]] Status prepareBindingSetBatch(PreparedBindingSetBatch& prepared,
+                                                    QueueManager& queues,
+                                                    detail::BackendCommandBuffer& commandBuffer,
+                                                    BindingManager& bindings,
+                                                    ResourceManager& resources,
+                                                    std::span<const NativePipelineLayoutSlot> slots,
+                                                    std::uint32_t firstSet,
+                                                    std::span<const BindingSetHandle> bindingSets,
+                                                    std::span<const std::uint32_t> dynamicOffsets);
 
         [[nodiscard]] Status retainBindingSetBatchDependencies(QueueManager& queues,
                                                                detail::BackendCommandBuffer& commandBuffer,
