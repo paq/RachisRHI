@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 14U
+#define RACHIS_ABI_VERSION 16U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -253,6 +253,9 @@ extern "C"
     };
     enum
     {
+        RACHIS_RESOLVE_AVERAGE = 0,
+        RACHIS_RESOLVE_MINIMUM = 1,
+        RACHIS_RESOLVE_MAXIMUM = 2,
         RACHIS_RESOLVE_MODE_AVERAGE_BIT = 1U << 0U,
         RACHIS_RESOLVE_MODE_MINIMUM_BIT = 1U << 1U,
         RACHIS_RESOLVE_MODE_MAXIMUM_BIT = 1U << 2U
@@ -918,6 +921,8 @@ extern "C"
         uint32_t load_op;
         uint32_t store_op;
         float clear_color[4];
+        rachis_handle resolve_view;
+        uint32_t resolve_mode;
     } rachis_color_attachment;
 
     typedef struct rachis_depth_stencil_attachment
@@ -929,6 +934,9 @@ extern "C"
         uint32_t stencil_load_op;
         uint32_t stencil_store_op;
         uint32_t stencil_clear_value;
+        rachis_handle resolve_view;
+        uint32_t resolve_mode;
+        uint32_t resolve_aspect;
     } rachis_depth_stencil_attachment;
 
     typedef struct rachis_rendering_desc

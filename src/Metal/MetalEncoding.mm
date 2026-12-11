@@ -668,12 +668,21 @@ namespace rachis::metal
                                            const ClearColor& clearValue) noexcept
         {
             attachment.texture = source.texture;
+            attachment.resolveTexture = source.resolveTexture;
             attachment.level = 0;
             attachment.slice = 0;
             attachment.loadAction = forceClear ? MTLLoadActionClear : metalLoadAction(source.loadOperation);
             attachment.storeAction = MTLStoreActionUnknown;
             const auto& clear = forceClear ? clearValue : source.clearColor;
             attachment.clearColor = MTLClearColorMake(clear.red, clear.green, clear.blue, clear.alpha);
+        }
+
+        [[nodiscard]] MTLStoreAction metalFinalStore(const MetalRenderingAttachment& attachment) noexcept
+        {
+            if (!attachment.resolveTexture)
+                return metalStoreAction(attachment.storeOperation);
+            return attachment.storeOperation == StoreOperation::discard ? MTLStoreActionMultisampleResolve
+                                                                        : MTLStoreActionStoreAndMultisampleResolve;
         }
 
         void metalDeferScopeStoreActions(MetalCommandEntry& entry, const MetalRenderingScope& scope) noexcept
@@ -683,10 +692,10 @@ namespace rachis::metal
             stores.colorCount = static_cast<std::uint32_t>(scope.colors.size());
             for (std::uint32_t index = 0; index < stores.colorCount; ++index)
             {
-                stores.colors[index] = metalStoreAction(scope.colors[index].storeOperation);
+                stores.colors[index] = metalFinalStore(scope.colors[index]);
             }
             stores.hasDepth = scope.hasDepth;
-            stores.depth = metalStoreAction(scope.depth.storeOperation);
+            stores.depth = metalFinalStore(scope.depth);
             stores.hasStencil = scope.hasStencil;
             stores.stencil = metalStoreAction(scope.depth.stencilStoreOperation);
             stores.pending = true;
@@ -749,11 +758,21 @@ namespace rachis::metal
                     pass.colorAttachments[index].loadAction = MTLLoadActionLoad;
                 }
                 metalRetainResidency(entry, scope.colors[index].texture);
+                if (scope.colors[index].resolveTexture)
+                    metalRetainResidency(entry, scope.colors[index].resolveTexture);
             }
             if (scope.hasDepth)
             {
                 auto* const depth = pass.depthAttachment;
                 depth.texture = scope.depth.texture;
+                if (scope.depth.resolveTexture)
+                {
+                    depth.resolveTexture = scope.depth.resolveTexture;
+                    depth.depthResolveFilter = scope.depth.resolveMode == ResolveMode::maximum
+                                                   ? MTLMultisampleDepthResolveFilterMax
+                                                   : MTLMultisampleDepthResolveFilterMin;
+                    metalRetainResidency(entry, scope.depth.resolveTexture);
+                }
                 depth.loadAction = restarting ? MTLLoadActionLoad : metalLoadAction(scope.depth.loadOperation);
                 if (clearDepth)
                 {
@@ -2046,6 +2065,43 @@ namespace rachis::metal
             return {};
         }
 
+        [[nodiscard]] Status metalAttachResolveTarget(MetalDeviceNative& device,
+                                                      MetalRenderingPassResources& pass,
+                                                      MetalRenderingAttachment& source,
+                                                      TextureViewHandle handle,
+                                                      ResolveMode mode,
+                                                      TextureAspect aspect)
+        {
+            if (!handle)
+                return {};
+            auto* target = device.views.find(handle);
+            const auto usage =
+                aspect == TextureAspect::color ? TextureViewUsage::renderTarget : TextureViewUsage::depthStencil;
+            if (!target || !target->view || target->desc.usage != usage || source.texture.sampleCount <= 1 ||
+                target->view.sampleCount != 1 || source.texture.width != target->view.width ||
+                source.texture.height != target->view.height ||
+                source.texture.arrayLength != target->view.arrayLength ||
+                source.texture.pixelFormat != target->view.pixelFormat)
+                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                           "Resolve views need matching formats, extents and layers, a "
+                                                           "multisampled source and a single-sample destination."));
+            const auto props = probeFormat(device.device, source.format);
+            if (aspect == TextureAspect::stencil ||
+                !supportsResolveMode(aspect == TextureAspect::color ? props.colorResolveModes : props.depthResolveModes,
+                                     mode))
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::unsupported, "The requested Metal attachment resolve mode is unsupported."));
+            if (auto* texture = device.textures.find(target->texture); texture && texture->drawable)
+            {
+                if (auto status = metalRecordWaitedDrawable(device, *texture, pass.waitedDrawables); !status)
+                    return status;
+            }
+            source.resolveTexture = target->view;
+            source.resolveMode = mode;
+            pass.retained.push_back(target->owner);
+            return {};
+        }
+
         [[nodiscard]] Status metalResolveColorAttachment(MetalDeviceNative& deviceNative,
                                                          const DeviceCapabilities& capabilities,
                                                          const ColorAttachment& attachment,
@@ -2087,6 +2143,10 @@ namespace rachis::metal
             native.loadOperation = attachment.loadOperation;
             native.storeOperation = attachment.storeOperation;
             native.clearColor = attachment.clearValue;
+            if (auto resolved = metalAttachResolveTarget(
+                    deviceNative, pass, native, attachment.resolveView, attachment.resolveMode, TextureAspect::color);
+                !resolved)
+                return resolved;
             pass.scope->colors.push_back(std::move(native));
             pass.retained.push_back(view->owner);
             return {};
@@ -2144,6 +2204,18 @@ namespace rachis::metal
             scope.depth.stencilClear = attachment.stencilClearValue;
             scope.depth.stencilLoadOperation = attachment.stencilLoadOperation;
             scope.depth.stencilStoreOperation = attachment.stencilStoreOperation;
+            if (attachment.resolveView && attachment.resolveAspect != TextureAspect::depth &&
+                attachment.resolveAspect != TextureAspect::stencil)
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "A depth/stencil resolve requires a depth or stencil aspect."));
+            if (auto resolved = metalAttachResolveTarget(deviceNative,
+                                                         pass,
+                                                         scope.depth,
+                                                         attachment.resolveView,
+                                                         attachment.resolveMode,
+                                                         attachment.resolveAspect);
+                !resolved)
+                return resolved;
             scope.hasDepth = detail::formatHasDepth(format);
             scope.hasStencil = metalFormatHasStencil(format);
             pass.retained.push_back(view->owner);

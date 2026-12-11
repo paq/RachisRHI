@@ -645,6 +645,8 @@ namespace rachis::metal
     struct MetalRenderingAttachment final
     {
         __strong id<MTLTexture> texture;
+        __strong id<MTLTexture> resolveTexture;
+        ResolveMode resolveMode = ResolveMode::average;
         Format format = Format::unknown;
         LoadOperation loadOperation = LoadOperation::load;
         StoreOperation storeOperation = StoreOperation::store;

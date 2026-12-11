@@ -1,3 +1,4 @@
+#include "D3D12/D3D12Format.h"
 #include "D3D12/D3D12PipelineInternal.h"
 
 #include "Internal/PortableValidation.h"
@@ -462,6 +463,18 @@ namespace rachis::d3d12
                 TextureAspect aspect = TextureAspect::color;
             };
 
+            struct Resolve final
+            {
+                NativeTextureView source;
+                NativeTextureView target;
+                TextureAspect aspect;
+                ResolveMode mode;
+                bool preserve;
+                std::vector<D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_SUBRESOURCE_PARAMETERS> layers;
+            };
+            std::vector<Resolve> resolves;
+            std::optional<NativeTextureBarrierSequence> resolveBarriers;
+            ID3D12GraphicsCommandList4* resolveList = nullptr;
             std::array<NativeRootBindings, maxBindingSets> rootBindings{};
             std::array<D3D12_VERTEX_BUFFER_VIEW, maxVertexBuffers> vertexViews{};
             std::vector<QueueManager::ResourceRetention> dependencies;
@@ -757,6 +770,151 @@ namespace rachis::d3d12
             return view.viewDesc.format == Format::unknown ? view.texture.desc.format : view.viewDesc.format;
         }
 
+        [[nodiscard]] Status addResolve(PreparedRendering& prepared,
+                                        ViewManager& views,
+                                        const NativeTextureView& source,
+                                        TextureViewHandle handle,
+                                        TextureAspect aspect,
+                                        ResolveMode mode,
+                                        StoreOperation store)
+        {
+            if (!handle)
+                return {};
+            auto target = views.nativeTextureView(handle);
+            if (!target)
+                return std::unexpected(std::move(target.error()));
+            auto& scope = *prepared.record;
+            const auto fmt = attachmentFormat(source);
+            const bool color = source.usage == TextureViewUsage::renderTarget;
+            if (source.usage != target->usage || source.texture.desc.sampleCount <= 1 ||
+                target->texture.desc.sampleCount != 1 || attachmentFormat(*target) != fmt ||
+                viewArrayCount(*target) != scope.layerCount ||
+                mipExtent(target->texture.desc.width, target->viewDesc.firstMipLevel) != scope.width ||
+                mipExtent(target->texture.desc.height, target->viewDesc.firstMipLevel) != scope.height ||
+                (color && aspect != TextureAspect::color) ||
+                (!color && aspect != TextureAspect::depth && aspect != TextureAspect::stencil) ||
+                (aspect == TextureAspect::stencil && !detail::formatHasStencil(fmt)))
+                return std::unexpected(Error{ErrorCode::invalidArgument,
+                                             0,
+                                             "Resolve views must have matching formats, extents and layers, compatible "
+                                             "aspects, and multisample-to-single-sample counts."});
+            if (color ? mode != ResolveMode::average : mode != ResolveMode::minimum && mode != ResolveMode::maximum)
+                return std::unexpected(
+                    Error{ErrorCode::unsupported, 0, "The requested D3D12 attachment resolve mode is unsupported."});
+            RenderingRecord::Resolve resolve{source, *target, aspect, mode, store == StoreOperation::store, {}};
+            resolve.layers.reserve(scope.layerCount);
+            const auto subresource = [aspect](const NativeTextureView& view, UINT layer) {
+                const UINT plane = aspect == TextureAspect::stencil ? 1U : 0U;
+                return view.viewDesc.firstMipLevel +
+                       (view.viewDesc.firstArrayLayer + layer + plane * view.texture.desc.depthOrArrayLayers) *
+                           view.texture.desc.mipLevels;
+            };
+            for (UINT layer = 0; layer < scope.layerCount; ++layer)
+            {
+                if (scope.viewMask != 0 && (layer >= 32 || (scope.viewMask & (1U << layer)) == 0))
+                    continue;
+                resolve.layers.push_back({subresource(source, layer),
+                                          subresource(*target, layer),
+                                          0,
+                                          0,
+                                          {0, 0, static_cast<LONG>(scope.width), static_cast<LONG>(scope.height)}});
+            }
+            scope.dependencies.push_back({target->owner, target->texture.residency});
+            scope.attachmentSwapchainLeases.push_back(target->texture.swapchainLease);
+            scope.resolves.push_back(std::move(resolve));
+            return {};
+        }
+
+        [[nodiscard]] Status prepareResolveBarriers(RenderingRecord& scope,
+                                                    ResourceManager& resources,
+                                                    QueueManager& queues,
+                                                    detail::BackendCommandBuffer& command)
+        {
+            if (scope.resolves.empty())
+                return {};
+            auto list = queues.commandList4(command);
+            if (!list)
+                return std::unexpected(std::move(list.error()));
+            scope.resolveList = *list;
+            std::vector<TextureBarrier> barriers;
+            for (const auto& resolve : scope.resolves)
+            {
+                const bool color = resolve.aspect == TextureAspect::color;
+                TextureBarrier barrier{
+                    .texture = resolve.target.viewDesc.texture,
+                    .stagesBefore = color ? PipelineStage::renderTarget : PipelineStage::depthStencil,
+                    .stagesAfter = PipelineStage::resolve,
+                    .accessBefore = color ? Access::renderTarget : Access::depthStencilWrite,
+                    .accessAfter = Access::resolveDestination,
+                    .layoutBefore = color ? TextureLayout::renderTarget : TextureLayout::depthStencilWrite,
+                    .layoutAfter = TextureLayout::resolveDestination,
+                    .subresources = {resolve.target.viewDesc.firstMipLevel,
+                                     1,
+                                     resolve.target.viewDesc.firstArrayLayer,
+                                     scope.layerCount,
+                                     resolve.aspect}};
+                barriers.push_back(barrier);
+                std::swap(barrier.stagesBefore, barrier.stagesAfter);
+                std::swap(barrier.accessBefore, barrier.accessAfter);
+                std::swap(barrier.layoutBefore, barrier.layoutAfter);
+                barriers.push_back(barrier);
+            }
+            auto native = resources.prepareNativeTextureBarrierSequence(queues, command, barriers);
+            if (!native)
+                return std::unexpected(std::move(native.error()));
+            scope.resolveBarriers = std::move(*native);
+            return {};
+        }
+
+        void finishAttachmentResolves(const RenderingRecord& scope) noexcept
+        {
+            for (std::size_t i = 0; i < scope.resolves.size(); ++i)
+            {
+                const auto& resolve = scope.resolves[i];
+                auto& list = *scope.resolveList;
+                scope.resolveBarriers->record(i * 2, list);
+                D3D12_RENDER_PASS_ENDING_ACCESS end{};
+                end.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE;
+                end.Resolve = {.pSrcResource = resolve.source.texture.resource,
+                               .pDstResource = resolve.target.texture.resource,
+                               .SubresourceCount = static_cast<UINT>(resolve.layers.size()),
+                               .pSubresourceParameters = resolve.layers.data(),
+                               .Format = format::info(attachmentFormat(resolve.source))->view,
+                               .ResolveMode = resolve.mode == ResolveMode::average   ? D3D12_RESOLVE_MODE_AVERAGE
+                                              : resolve.mode == ResolveMode::minimum ? D3D12_RESOLVE_MODE_MIN
+                                                                                     : D3D12_RESOLVE_MODE_MAX,
+                               .PreserveResolveSource = resolve.preserve};
+                const D3D12_RENDER_PASS_BEGINNING_ACCESS load{.Type = D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_PRESERVE};
+                if (resolve.aspect == TextureAspect::color)
+                {
+                    const D3D12_RENDER_PASS_RENDER_TARGET_DESC target{resolve.source.descriptor, load, end};
+                    list.BeginRenderPass(1, &target, nullptr, D3D12_RENDER_PASS_FLAG_NONE);
+                }
+                else
+                {
+                    D3D12_RENDER_PASS_DEPTH_STENCIL_DESC target{};
+                    target.cpuDescriptor = resolve.source.descriptor;
+                    target.DepthBeginningAccess.Type = target.StencilBeginningAccess.Type =
+                        D3D12_RENDER_PASS_BEGINNING_ACCESS_TYPE_NO_ACCESS;
+                    target.DepthEndingAccess.Type = target.StencilEndingAccess.Type =
+                        D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_NO_ACCESS;
+                    if (resolve.aspect == TextureAspect::depth)
+                    {
+                        target.DepthBeginningAccess = load;
+                        target.DepthEndingAccess = end;
+                    }
+                    else
+                    {
+                        target.StencilBeginningAccess = load;
+                        target.StencilEndingAccess = end;
+                    }
+                    list.BeginRenderPass(0, nullptr, &target, D3D12_RENDER_PASS_FLAG_NONE);
+                }
+                list.EndRenderPass();
+                scope.resolveBarriers->record(i * 2 + 1, list);
+            }
+        }
+
         [[nodiscard]] Status validateColorAttachmentOperations(const ColorAttachment& attachment)
         {
             if (!isValidLoadOperation(attachment.loadOperation) || !isValidStoreOperation(attachment.storeOperation))
@@ -828,7 +986,13 @@ namespace rachis::d3d12
             }
             rendering.colorFormats.push_back(format);
             rendering.colorDescriptors.push_back(view->descriptor);
-            return {};
+            return addResolve(prepared,
+                              views,
+                              *view,
+                              attachment.resolveView,
+                              TextureAspect::color,
+                              attachment.resolveMode,
+                              attachment.storeOperation);
         }
 
         [[nodiscard]] Status validateDepthStencilAttachmentOperations(const DepthStencilAttachment& attachment)
@@ -955,7 +1119,16 @@ namespace rachis::d3d12
             rendering.attachmentSwapchainLeases.push_back(view->texture.swapchainLease);
             collectDepthStencilDiscards(prepared, attachment, *view, hasStencil);
             rendering.depthStencilDescriptor = view->descriptor;
-            return validateDepthClearValue(attachment);
+            if (auto valid = validateDepthClearValue(attachment); !valid)
+                return valid;
+            return addResolve(prepared,
+                              views,
+                              *view,
+                              attachment.resolveView,
+                              attachment.resolveAspect,
+                              attachment.resolveMode,
+                              attachment.resolveAspect == TextureAspect::stencil ? attachment.stencilStoreOperation
+                                                                                 : attachment.depthStoreOperation);
         }
 
         [[nodiscard]] Result<PreparedRendering> resolveRenderingAttachments(ViewManager& views,
@@ -1505,6 +1678,7 @@ namespace rachis::d3d12
     }
 
     Status PipelineManager::beginRendering(QueueManager& queues,
+                                           ResourceManager& resources,
                                            ViewManager& views,
                                            QueryManager& queries,
                                            detail::BackendCommandBuffer& commandBuffer,
@@ -1555,6 +1729,8 @@ namespace rachis::d3d12
             return retainedDependencies;
         }
 
+        if (auto valid = prepareResolveBarriers(rendering, resources, queues, commandBuffer); !valid)
+            return valid;
         const auto commitRendering = [&]() noexcept {
             if (preparedTimestamps->has_value())
             {
@@ -1600,6 +1776,7 @@ namespace rachis::d3d12
         const auto rendering = std::static_pointer_cast<RenderingRecord>(state.renderingOwner);
 
         const auto commitEndRendering = [&]() noexcept {
+            finishAttachmentResolves(*rendering);
             for (const auto& attachment : rendering->storeDiscards)
             {
                 discardAttachment(**commandList, attachment.view, attachment.aspect);

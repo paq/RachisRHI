@@ -493,7 +493,8 @@ namespace rachis::vulkan
                                  record_.depthBiasClamp,
                                  bufferLimits,
                                  maxDrawIndirectCount,
-                                 clipsScissorsToRenderArea(record_));
+                                 clipsScissorsToRenderArea(record_),
+                                 &record_);
             countedDispatch_.initialize(device_, &table_, &resources_, nativeLimits.maxComputeWorkGroupCount[0]);
             graphics_.setCountedDispatchPass(&countedDispatch_);
             acceleration_.initialize(device_,

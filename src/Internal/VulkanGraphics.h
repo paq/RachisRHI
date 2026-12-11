@@ -50,7 +50,8 @@ namespace rachis::vulkan
                         bool depthBiasClamp = true,
                         VulkanBufferBindingLimits bufferLimits = {},
                         std::uint32_t maxDrawIndirectCount = std::numeric_limits<std::uint32_t>::max(),
-                        bool clipScissorsToRenderArea = false) noexcept;
+                        bool clipScissorsToRenderArea = false,
+                        const VulkanPhysicalDeviceRecord* physical = nullptr) noexcept;
 
         [[nodiscard]] Status beginRendering(VulkanCommandBuffer& commandBuffer,
                                             const RenderingDesc& desc,
@@ -166,6 +167,7 @@ namespace rachis::vulkan
         VulkanBufferBindingLimits bufferLimits_{};
         std::uint32_t maxDrawIndirectCount_ = std::numeric_limits<std::uint32_t>::max();
         bool clipScissorsToRenderArea_ = false;
+        const VulkanPhysicalDeviceRecord* physical_ = nullptr;
     };
 
 } // namespace rachis::vulkan
