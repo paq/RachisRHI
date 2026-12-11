@@ -423,6 +423,12 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
 
 ---
 
+## Reading multisampled attachments
+
+Create a single-mip 2D color or depth attachment with `TextureUsage::sampled` and the desired sample count. Bind a sampled `texture2D` or `texture2DArray` view and transition the corresponding aspect to `TextureLayout::shaderResource` before reading it. The shader selects a sample with `Texture2DMS.Load(pixel, sampleIndex)` or `Texture2DMSArray.Load(int3(pixel, layer), sampleIndex)`. Metal's native `read` takes unsigned coordinates. The [multisample load fixture](../tests/shaders/MultisampleLoad.hlsl) shows both paths for the pinned Slang compiler.
+
+---
+
 ## Cube texture views
 
 A square 2D texture with `6n` array layers can be sampled through a `TextureViewDimension::cube` view (six layers starting at layer `0`, in the order +X, -X, +Y, -Y, +Z, -Z) or a `TextureViewDimension::cubeArray` view (a multiple of six layers starting at a multiple of six). `createTexture` makes every such texture cube-compatible itself (`VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` on Vulkan, a cube or cube-array `MTLTexture` on Metal), so `TextureDesc` needs no extra flag. Cube views are sampled-only; other usages fail with `ErrorCode::invalidArgument`. On Metal, depth-format textures are not cube-compatible and cube views of them fail with `ErrorCode::invalidArgument`.

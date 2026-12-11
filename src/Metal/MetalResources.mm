@@ -319,12 +319,12 @@ namespace rachis::metal
             }
             if (desc.sampleCount != 1 &&
                 (desc.dimension != TextureDimension::texture2D || desc.mipLevels != 1 ||
-                 hasAny(desc.usage, TextureUsage::sampled | TextureUsage::storage) ||
+                 hasAny(desc.usage, TextureUsage::storage) ||
                  (hasAny(desc.usage, TextureUsage::renderTarget) == hasAny(desc.usage, TextureUsage::depthStencil))))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument,
-                    "A multisampled texture must be a single-mip 2D attachment with optional copy usage."));
+                    "A multisampled texture must be a single-mip 2D attachment without storage usage."));
             }
             if (desc.mipLevels > metalFullMipCount(desc))
             {

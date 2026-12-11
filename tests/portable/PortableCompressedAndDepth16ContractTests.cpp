@@ -2,6 +2,8 @@
 
 #include "DepthHalfPixel.h"
 #include "DepthHalfVertex.h"
+#include "MultisampleArrayLoad.h"
+#include "MultisampleLoad.h"
 #include "RhiTestSupport.h"
 #include "TexelLoad.h"
 
@@ -167,13 +169,20 @@ namespace
     class TexelReader final
     {
     public:
-        explicit TexelReader(rachis::Device& device, rachis::Backend backend) : device_(device)
+        explicit TexelReader(rachis::Device& device, rachis::Backend backend)
+            : TexelReader(device, texelLoad::moduleDesc(backend, "Texel load"), texelLoad::bindingLayout(backend, 0))
         {
-            auto module = device.createShaderModule(texelLoad::moduleDesc(backend, "Texel load"));
+        }
+
+        TexelReader(rachis::Device& device,
+                    const rachis::ShaderModuleDesc& shader,
+                    std::span<const rachis::BindingLayoutEntry> entries)
+            : device_(device)
+        {
+            auto module = device.createShaderModule(shader);
             INFO("createShaderModule: " << (module ? std::string{} : module.error().message));
             REQUIRE(module.has_value());
             module_ = *module;
-            const auto entries = texelLoad::bindingLayout(backend, 0);
             for (const auto& entry : entries)
             {
                 if (entry.type == rachis::BindingType::sampledTexture)
@@ -1343,5 +1352,111 @@ TEST_CASE("Portable D16 depth attachments test, store, sample, and copy 16-bit d
         const auto counts = device.diagnosticCounts();
         CHECK(counts.errors == 0);
         CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("Portable shaders read individual color and depth samples from multisampled textures",
+          RACHIS_FORMAT_CONTRACT_TAGS "[msaa]")
+{
+    namespace ms = rachis_shaders::reflection::MultisampleLoad;
+    namespace array = rachis_shaders::reflection::MultisampleArrayLoad;
+    using namespace rachis;
+    for (const auto& backend : portableBackends())
+    {
+        CAPTURE(backend.name);
+        auto created = createDeviceOrSkip(backend);
+        if (!created)
+        {
+            continue;
+        }
+        auto& device = *created;
+        for (const bool layered : {false, true})
+        {
+            const auto api = backend.desc.backend;
+            TexelReader reader(device,
+                               layered ? array::moduleDesc(api) : ms::moduleDesc(api),
+                               layered ? array::bindingLayout(api, 0) : ms::bindingLayout(api, 0));
+            for (const bool depth : {false, true})
+            {
+                CAPTURE(layered, depth);
+                const auto format = depth ? Format::d32Float : Format::rgba8Unorm;
+                const auto aspect = depth ? TextureAspect::depth : TextureAspect::color;
+                const auto dimension = layered ? TextureViewDimension::texture2DArray : TextureViewDimension::texture2D;
+                const auto stage = depth ? PipelineStage::depthStencil : PipelineStage::renderTarget;
+                const auto access = depth ? Access::depthStencilWrite : Access::renderTarget;
+                const auto layout = depth ? TextureLayout::depthStencilWrite : TextureLayout::renderTarget;
+                const auto attachmentUsage = depth ? TextureUsage::depthStencil : TextureUsage::renderTarget;
+                const auto texture = device.createTexture({.width = textureSize,
+                                                           .height = textureSize,
+                                                           .depthOrArrayLayers = layered ? 2U : 1U,
+                                                           .sampleCount = 4,
+                                                           .format = format,
+                                                           .usage = attachmentUsage | TextureUsage::sampled});
+                INFO("createTexture: " << (texture ? std::string{} : texture.error().message));
+                REQUIRE(texture);
+                const auto attachment = device.createTextureView(
+                    {.texture = *texture,
+                     .usage = depth ? TextureViewUsage::depthStencil : TextureViewUsage::renderTarget,
+                     .dimension = dimension,
+                     .aspect = aspect,
+                     .firstArrayLayer = layered ? 1U : 0U,
+                     .arrayLayerCount = 1});
+                const auto sampled = device.createTextureView({.texture = *texture,
+                                                               .usage = TextureViewUsage::sampled,
+                                                               .dimension = dimension,
+                                                               .aspect = aspect});
+                REQUIRE(attachment);
+                REQUIRE(sampled);
+                auto cmd = test::acquireCommandBuffer(device, QueueType::graphics);
+                REQUIRE(cmd);
+                REQUIRE(device.textureBarrier(*cmd,
+                                              textureTransition(*texture,
+                                                                PipelineStage::all,
+                                                                Access::none,
+                                                                TextureLayout::undefined,
+                                                                stage,
+                                                                access,
+                                                                layout,
+                                                                aspect)));
+                if (depth)
+                {
+                    REQUIRE(device.beginRendering(
+                        *cmd,
+                        {.depthStencilAttachment = DepthStencilAttachment{.view = *attachment,
+                                                                          .depthLoadOperation = LoadOperation::clear,
+                                                                          .depthClearValue = 0.5F}}));
+                }
+                else
+                {
+                    const std::array colors{ColorAttachment{.view = *attachment,
+                                                            .loadOperation = LoadOperation::clear,
+                                                            .clearValue = {1.0F, 0.0F, 0.0F, 1.0F}}};
+                    REQUIRE(device.beginRendering(*cmd, {.colorAttachments = colors}));
+                }
+                REQUIRE(device.endRendering(*cmd));
+                REQUIRE(device.textureBarrier(*cmd,
+                                              textureTransition(*texture,
+                                                                stage,
+                                                                access,
+                                                                layout,
+                                                                PipelineStage::computeShader,
+                                                                Access::shaderResource,
+                                                                TextureLayout::shaderResource,
+                                                                aspect)));
+                reader.record(*cmd, *sampled);
+                const auto submitted = device.submit(std::move(*cmd));
+                REQUIRE(submitted);
+                REQUIRE(device.wait(*submitted));
+                const auto result = reader.texels();
+                for (std::size_t pixel = 0; pixel < texelCount; ++pixel)
+                {
+                    REQUIRE(result[pixel * 4] == (depth ? 0.5F : 1.0F));
+                }
+                REQUIRE(device.destroyTextureView(*attachment));
+                REQUIRE(device.destroyTextureView(*sampled));
+                REQUIRE(device.destroyTexture(*texture));
+            }
+        }
+        CHECK(device.diagnosticCounts().errors == 0);
     }
 }
