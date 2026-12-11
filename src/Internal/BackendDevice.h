@@ -48,6 +48,23 @@ namespace rachis::detail
         [[nodiscard]] virtual std::uint64_t deviceToken() const noexcept = 0;
         [[nodiscard]] virtual const AdapterInfo& adapterInfo() const noexcept = 0;
         [[nodiscard]] virtual const DeviceCapabilities& capabilities() const noexcept = 0;
+        [[nodiscard]] virtual Result<UpscalerHandle> createUpscaler(const UpscalerDesc&)
+        {
+            return std::unexpected(unsupportedOperation("createUpscaler"));
+        }
+        [[nodiscard]] virtual Status destroyUpscaler(UpscalerHandle)
+        {
+            return std::unexpected(unsupportedOperation("destroyUpscaler"));
+        }
+        [[nodiscard]] virtual Status upscale(BackendCommandBuffer&, UpscalerHandle, const UpscaleDesc&)
+        {
+            return std::unexpected(unsupportedOperation("upscale"));
+        }
+        [[nodiscard]] virtual Result<UpscalerRenderSizes> queryUpscalerRenderSizes(UpscalerQuality,
+                                                                                   UpscalerExtent) const
+        {
+            return std::unexpected(unsupportedOperation("queryUpscalerRenderSizes"));
+        }
         [[nodiscard]] virtual DeviceOperationalState operationalState() const noexcept = 0;
         [[nodiscard]] virtual std::optional<Error> deviceLossError() const = 0;
         [[nodiscard]] virtual Result<std::vector<MemoryBudget>> queryMemoryBudgets(std::uint32_t nodeIndex) const = 0;

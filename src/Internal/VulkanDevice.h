@@ -21,6 +21,11 @@
 #include <span>
 #include <volk.h>
 
+namespace rachis::detail
+{
+    class NgxUpscalers;
+}
+
 namespace rachis::vulkan
 {
 
@@ -39,6 +44,11 @@ namespace rachis::vulkan
                      std::uint64_t deviceToken) noexcept;
         ~VulkanDevice() override;
 
+        [[nodiscard]] Result<UpscalerRenderSizes> queryUpscalerRenderSizes(UpscalerQuality quality,
+                                                                           UpscalerExtent output) const override;
+        [[nodiscard]] Result<UpscalerHandle> createUpscaler(const UpscalerDesc&) override;
+        [[nodiscard]] Status destroyUpscaler(UpscalerHandle) override;
+        [[nodiscard]] Status upscale(detail::BackendCommandBuffer&, UpscalerHandle, const UpscaleDesc&) override;
         void initializeDlss(const DeviceDesc&);
         void adoptInstance(VulkanInstanceInfo instance) noexcept;
         [[nodiscard]] Status initializeResources();
@@ -460,6 +470,7 @@ namespace rachis::vulkan
         VulkanImageUtilities images_{};
         VulkanCountedDispatchPass countedDispatch_{};
         VulkanSwapchainManager swapchains_{};
+        std::shared_ptr<detail::NgxUpscalers> upscalers_;
         std::uint64_t deviceToken_ = 0;
         mutable std::mutex acquiredPoolsMutex_{};
         std::vector<std::weak_ptr<VulkanCommandPoolState>> acquiredPools_{};
