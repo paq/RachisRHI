@@ -10,6 +10,7 @@ namespace rachis
     {
         unknown,
         windowsNt,
+        windowsD3D12,
     };
 
     struct SharedHandleView final
@@ -21,6 +22,7 @@ namespace rachis
         {
             switch (type)
             {
+            case SharedHandleType::windowsD3D12:
             case SharedHandleType::windowsNt:
                 return value != 0 && value != std::numeric_limits<std::uintptr_t>::max();
             case SharedHandleType::unknown:

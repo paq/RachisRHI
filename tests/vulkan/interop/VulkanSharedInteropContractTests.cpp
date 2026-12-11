@@ -2140,6 +2140,60 @@ namespace
 
 } // namespace
 
+TEST_CASE("Vulkan and D3D12 share a buffer payload and GPU timeline on the same adapter",
+          "[size:medium][requires:HardwareD3D12][rhi][vulkan][interop][buffer][timeline]")
+{
+    auto created = rachis::createDevice(vulkanDesc());
+    if (rachis::test::skipWithoutCreatedDevice(created))
+        return;
+    auto& vulkan = *created;
+    const auto caps = rachis::test::requireCapabilities(vulkan);
+    if (rachis::test::skipWithoutCapability(caps.sharedBufferHandles && caps.sharedTimelineHandles,
+                                            "shared buffers and timelines"))
+        return;
+    auto fence = createSharedFence(vulkan);
+    bool vulkanProduces = false;
+    SECTION("Vulkan exports the buffer")
+    {
+        vulkanProduces = true;
+    }
+    SECTION("D3D12 exports the buffer")
+    {
+    }
+    auto& producer = vulkanProduces ? vulkan : fence.device;
+    auto& consumer = vulkanProduces ? fence.device : vulkan;
+    const rachis::BufferDesc desc{
+        .size = bufferSize,
+        .usage = rachis::BufferUsage::copySource | rachis::BufferUsage::copyDestination,
+    };
+    const auto shared = producer.createSharedBuffer(desc);
+    REQUIRE(shared);
+    auto handle = producer.exportSharedBuffer(*shared);
+    REQUIRE(handle);
+    if (handle->view().type != rachis::SharedHandleType::windowsD3D12)
+        SKIP("The adapter exports opaque Vulkan memory.");
+    auto imported = consumer.importSharedBuffer(handle->view(), desc);
+    REQUIRE(imported);
+    auto upload = producer.createBuffer(
+        {.size = bufferSize, .usage = rachis::BufferUsage::copySource, .memoryType = rachis::MemoryType::upload});
+    auto readback = consumer.createBuffer({.size = bufferSize,
+                                           .usage = rachis::BufferUsage::copyDestination,
+                                           .memoryType = rachis::MemoryType::readback});
+    REQUIRE(upload);
+    REQUIRE(readback);
+    fillUpload(producer, *upload, 117);
+    const auto point = copyBuffer(producer, *upload, *shared);
+    auto exported = producer.exportTimelinePoint(point);
+    REQUIRE(exported);
+    if (exported->handle.view().type != rachis::SharedHandleType::windowsD3D12)
+        SKIP("The adapter exports opaque Vulkan semaphores.");
+    REQUIRE(consumer.enqueueSharedTimelineWait(rachis::QueueType::copy, exported->view()));
+    REQUIRE(consumer.wait(copyBuffer(consumer, *imported, *readback)));
+    requireReadback(consumer, *readback, 117);
+    requireCleanDiagnostics(consumer);
+    requireCleanDiagnostics(producer);
+}
+
 TEST_CASE("Vulkan exported timeline points complete with the point and not after later work on its queue",
           "[size:medium][requires:HardwareD3D12][rhi][vulkan][interop][timeline]")
 {

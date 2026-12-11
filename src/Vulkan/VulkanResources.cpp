@@ -320,7 +320,9 @@ namespace rachis::vulkan
             return duplicate;
         }
 
-        [[nodiscard]] Result<SharedHandle> reexportImportIdentity(void* identity, std::string_view failure)
+        [[nodiscard]] Result<SharedHandle> reexportImportIdentity(void* identity,
+                                                                  SharedHandleType type,
+                                                                  std::string_view failure)
         {
             auto duplicate = duplicateProcessHandle(static_cast<HANDLE>(identity), failure);
             if (!duplicate)
@@ -328,7 +330,7 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(duplicate.error()));
             }
             return SharedHandle::adopt(SharedHandleView{
-                .type = SharedHandleType::windowsNt,
+                .type = type,
                 .value = reinterpret_cast<std::uintptr_t>(*duplicate),
             });
         }
@@ -798,7 +800,8 @@ namespace rachis::vulkan
                                                std::uint32_t shaderGroupBaseAlignment,
                                                std::uint32_t accelerationStructureScratchAlignment,
                                                ShaderStage enabledShaderStages,
-                                               bool imageViewFormatReinterpretation)
+                                               bool imageViewFormatReinterpretation,
+                                               bool d3d12SharedHandles)
     {
         if (instance == VK_NULL_HANDLE || instanceTable == nullptr || physical == VK_NULL_HANDLE ||
             device == VK_NULL_HANDLE || table == nullptr || transferQueue == VK_NULL_HANDLE ||
@@ -854,6 +857,7 @@ namespace rachis::vulkan
         textureViewComponentSwizzle_ = textureViewComponentSwizzle;
         imageViewFormatReinterpretation_ = imageViewFormatReinterpretation;
         sharedHandles_ = sharedHandles;
+        exportType_ = d3d12SharedHandles ? SharedHandleType::windowsD3D12 : SharedHandleType::windowsNt;
         memoryBudget_ = allocator->memoryBudgetEnabled;
         memoryPriority_ = memoryPriority;
         variableRateShadingTier2_ = variableRateShadingTier2;
@@ -1488,15 +1492,21 @@ namespace rachis::vulkan
     namespace
     {
 
+        [[nodiscard]] constexpr VkExternalMemoryHandleTypeFlagBits externalMemoryType(SharedHandleType type) noexcept
+        {
+            return type == SharedHandleType::windowsD3D12 ? VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT
+                                                          : VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT;
+        }
         [[nodiscard]] VkResult createExternalMemoryBuffer(const VolkDeviceTable& table,
                                                           VkDevice device,
                                                           VkBufferCreateInfo createInfo,
+                                                          SharedHandleType type,
                                                           VkBuffer& buffer)
         {
             const VkExternalMemoryBufferCreateInfo external{
                 .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_BUFFER_CREATE_INFO,
                 .pNext = {},
-                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(externalMemoryType(type)),
             };
             createInfo.pNext = &external;
             return table.vkCreateBuffer(device, &createInfo, nullptr, &buffer);
@@ -1559,6 +1569,7 @@ namespace rachis::vulkan
         [[nodiscard]] VkResult allocateExportableMemory(const VolkDeviceTable& table,
                                                         VkDevice device,
                                                         const DedicatedMemoryRequest& request,
+                                                        SharedHandleType type,
                                                         VkDeviceMemory& memory)
         {
             const VkMemoryDedicatedAllocateInfo dedicatedAlloc{
@@ -1570,7 +1581,7 @@ namespace rachis::vulkan
             const VkExportMemoryAllocateInfo exportAlloc{
                 .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
                 .pNext = &dedicatedAlloc,
-                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(externalMemoryType(type)),
             };
             return allocateDedicatedMemory(table, device, request, &exportAlloc, memory);
         }
@@ -1650,7 +1661,7 @@ namespace rachis::vulkan
             .deviceAddress = deviceAddress,
         };
         VkDeviceMemory memory = VK_NULL_HANDLE;
-        auto allocated = allocateExportableMemory(*table_, device_, request, memory);
+        auto allocated = allocateExportableMemory(*table_, device_, request, exportType_, memory);
         const bool uploadExhaustedDeviceLocalMemory = allocated == VK_ERROR_OUT_OF_DEVICE_MEMORY &&
                                                       memoryType == MemoryType::upload &&
                                                       isDeviceLocalMemoryType(memory_, request.memoryTypeIndex);
@@ -1661,7 +1672,7 @@ namespace rachis::vulkan
                 fallbackType.has_value())
             {
                 request.memoryTypeIndex = *fallbackType;
-                allocated = allocateExportableMemory(*table_, device_, request, memory);
+                allocated = allocateExportableMemory(*table_, device_, request, exportType_, memory);
             }
         }
         if (allocated != VK_SUCCESS)
@@ -1696,7 +1707,7 @@ namespace rachis::vulkan
             return std::unexpected(std::move(createInfo.error()));
         }
         record.keepAlive = makeVulkanNativeKeepAlive(VulkanNativeKeepAlive::Kind::buffer, device_, table_);
-        const auto created = createExternalMemoryBuffer(*table_, device_, *createInfo, record.buffer);
+        const auto created = createExternalMemoryBuffer(*table_, device_, *createInfo, exportType_, record.buffer);
         if (created != VK_SUCCESS)
         {
             return std::unexpected(makeVulkanError(allocationErrorCode(created), created, "vkCreateBuffer(shared)"));
@@ -1744,6 +1755,7 @@ namespace rachis::vulkan
                                                               VkDevice device,
                                                               VkDeviceMemory memory,
                                                               SharedExportIdentity entry,
+                                                              SharedHandleType type,
                                                               void*& identity,
                                                               std::string_view duplicateFailure)
         {
@@ -1758,7 +1770,7 @@ namespace rachis::vulkan
                     .sType = VK_STRUCTURE_TYPE_MEMORY_GET_WIN32_HANDLE_INFO_KHR,
                     .pNext = {},
                     .memory = memory,
-                    .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                    .handleType = externalMemoryType(type),
                 };
                 HANDLE handle = nullptr;
                 const auto exported = table.vkGetMemoryWin32HandleKHR(device, &info, &handle);
@@ -1787,7 +1799,7 @@ namespace rachis::vulkan
                 });
             }
             return SharedHandle::adopt(SharedHandleView{
-                .type = SharedHandleType::windowsNt,
+                .type = type,
                 .value = reinterpret_cast<std::uintptr_t>(duplicate),
             });
         }
@@ -1833,8 +1845,8 @@ namespace rachis::vulkan
         }
         if (record->imported)
         {
-            return reexportImportIdentity(record->exportIdentity,
-                                          "DuplicateHandle failed for a re-exported shared buffer.");
+            return reexportImportIdentity(
+                record->exportIdentity, record->importType, "DuplicateHandle failed for a re-exported shared buffer.");
         }
         auto* const memory = exportableMemory(record->keepAlive, record->allocationInfo.deviceMemory);
         if (memory == VK_NULL_HANDLE)
@@ -1856,6 +1868,7 @@ namespace rachis::vulkan
                                       .memoryTypeIndex = record->allocationInfo.memoryType,
                                       .allocationBytes = record->allocationBytes,
                                   },
+                                  exportType_,
                                   record->exportIdentity,
                                   "DuplicateHandle failed for a shared buffer export.");
 #endif
@@ -1899,6 +1912,7 @@ namespace rachis::vulkan
                                                  VkDevice device,
                                                  const DedicatedMemoryRequest& request,
                                                  HANDLE handle,
+                                                 SharedHandleType type,
                                                  VkDeviceMemory& memory)
         {
             const VkMemoryDedicatedAllocateInfo dedicatedAlloc{
@@ -1910,11 +1924,34 @@ namespace rachis::vulkan
             const VkImportMemoryWin32HandleInfoKHR importInfo{
                 .sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_WIN32_HANDLE_INFO_KHR,
                 .pNext = &dedicatedAlloc,
-                .handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleType = externalMemoryType(type),
                 .handle = handle,
                 .name = {},
             };
             return allocateDedicatedMemory(table, device, request, &importInfo, memory);
+        }
+
+        [[nodiscard]] Result<std::uint32_t> importableMemoryTypes(const VolkDeviceTable& table,
+                                                                  VkDevice device,
+                                                                  HANDLE handle,
+                                                                  SharedHandleType type,
+                                                                  std::uint32_t requirementBits)
+        {
+            if (type != SharedHandleType::windowsD3D12)
+                return requirementBits;
+            if (!table.vkGetMemoryWin32HandlePropertiesKHR)
+                return std::unexpected(
+                    Error{ErrorCode::unsupported, 0, "D3D12 shared memory properties are unavailable."});
+            VkMemoryWin32HandlePropertiesKHR properties{.sType = VK_STRUCTURE_TYPE_MEMORY_WIN32_HANDLE_PROPERTIES_KHR};
+            const auto result =
+                table.vkGetMemoryWin32HandlePropertiesKHR(device, externalMemoryType(type), handle, &properties);
+            if (result != VK_SUCCESS)
+                return std::unexpected(makeVulkanError(result == VK_ERROR_INVALID_EXTERNAL_HANDLE
+                                                           ? ErrorCode::invalidArgument
+                                                           : vulkanResultErrorCode(result),
+                                                       result,
+                                                       "vkGetMemoryWin32HandlePropertiesKHR"));
+            return requirementBits & properties.memoryTypeBits;
         }
 
         [[nodiscard]] ErrorCode importedMemoryErrorCode(VkResult result) noexcept
@@ -1927,6 +1964,7 @@ namespace rachis::vulkan
 
     struct VulkanResourceAllocator::SharedMemoryImport final
     {
+        SharedHandleType type;
         HANDLE handle = nullptr;
         std::optional<ExportedMemoryLayout> localExportLayout;
     };
@@ -1942,7 +1980,7 @@ namespace rachis::vulkan
                 "importSharedBuffer is not implemented on the Vulkan backend yet.",
             });
         }
-        if (!handle.isValid() || handle.type != SharedHandleType::windowsNt)
+        if (!handle.isValid())
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -1968,16 +2006,19 @@ namespace rachis::vulkan
             0,
             "Opaque Win32 buffer import could not select a compatible memory type.",
         });
+        auto bits = importableMemoryTypes(*table_, device_, source.handle, source.type, requirements.memoryTypeBits);
+        if (!bits)
+            return std::unexpected(std::move(bits.error()));
         if (source.localExportLayout.has_value())
         {
-            if ((requirements.memoryTypeBits & (1U << source.localExportLayout->memoryTypeIndex)) != 0)
+            if ((*bits & (1U << source.localExportLayout->memoryTypeIndex)) != 0)
             {
                 memoryTypeIndex = source.localExportLayout->memoryTypeIndex;
             }
         }
         else
         {
-            memoryTypeIndex = findMemoryType(requirements.memoryTypeBits, memoryType, requirements.size);
+            memoryTypeIndex = findMemoryType(*bits, memoryType, requirements.size);
         }
         if (!memoryTypeIndex)
         {
@@ -1993,7 +2034,7 @@ namespace rachis::vulkan
             .deviceAddress = deviceAddress,
         };
         VkDeviceMemory memory = VK_NULL_HANDLE;
-        const auto allocated = importWin32Memory(*table_, device_, request, source.handle, memory);
+        const auto allocated = importWin32Memory(*table_, device_, request, source.handle, source.type, memory);
         if (allocated != VK_SUCCESS)
         {
             return std::unexpected(
@@ -2045,7 +2086,7 @@ namespace rachis::vulkan
             return std::unexpected(std::move(createInfo.error()));
         }
         record.keepAlive = makeVulkanNativeKeepAlive(VulkanNativeKeepAlive::Kind::buffer, device_, table_);
-        const auto created = createExternalMemoryBuffer(*table_, device_, *createInfo, record.buffer);
+        const auto created = createExternalMemoryBuffer(*table_, device_, *createInfo, handle.type, record.buffer);
         if (created != VK_SUCCESS)
         {
             return std::unexpected(
@@ -2054,7 +2095,9 @@ namespace rachis::vulkan
         record.keepAlive->buffer = record.buffer;
         const bool needsDeviceAddress =
             bufferDeviceAddress_ && (createInfo->usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) != 0;
+        record.importType = handle.type;
         const SharedMemoryImport source{
+            .type = handle.type,
             .handle = nativeHandle,
             .localExportLayout = *localExportLayout,
         };
@@ -4198,12 +4241,13 @@ namespace rachis::vulkan
                                                          VkDevice device,
                                                          VkImageCreateInfo createInfo,
                                                          std::span<const VkFormat> declaredViewFormats,
+                                                         SharedHandleType type,
                                                          VkImage& image)
         {
             const VkExternalMemoryImageCreateInfo external{
                 .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
                 .pNext = {},
-                .handleTypes = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(externalMemoryType(type)),
             };
             const VkImageFormatListCreateInfo list{
                 .sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_LIST_CREATE_INFO,
@@ -4289,7 +4333,7 @@ namespace rachis::vulkan
             .deviceAddress = false,
         };
         VkDeviceMemory memory = VK_NULL_HANDLE;
-        const auto allocated = allocateExportableMemory(*table_, device_, request, memory);
+        const auto allocated = allocateExportableMemory(*table_, device_, request, exportType_, memory);
         if (allocated != VK_SUCCESS)
         {
             return std::unexpected(
@@ -4327,7 +4371,7 @@ namespace rachis::vulkan
             record.viewFormats.empty() ? std::span<const VkFormat>{} : std::span<const VkFormat>{nativeViewFormats};
         record.keepAlive = makeVulkanNativeKeepAlive(VulkanNativeKeepAlive::Kind::image, device_, table_);
         const auto created =
-            createExternalMemoryImage(*table_, device_, *createInfo, declaredViewFormats, record.image);
+            createExternalMemoryImage(*table_, device_, *createInfo, declaredViewFormats, exportType_, record.image);
         if (created != VK_SUCCESS)
         {
             return std::unexpected(makeVulkanError(allocationErrorCode(created), created, "vkCreateImage(shared)"));
@@ -4399,8 +4443,8 @@ namespace rachis::vulkan
         }
         if (record->imported)
         {
-            return reexportImportIdentity(record->exportIdentity,
-                                          "DuplicateHandle failed for a re-exported shared texture.");
+            return reexportImportIdentity(
+                record->exportIdentity, record->importType, "DuplicateHandle failed for a re-exported shared texture.");
         }
         auto* const memory = exportableMemory(record->keepAlive, record->allocationInfo.deviceMemory);
         if (memory == VK_NULL_HANDLE)
@@ -4425,6 +4469,7 @@ namespace rachis::vulkan
                                       .memoryTypeIndex = record->allocationInfo.memoryType,
                                       .allocationBytes = record->allocationBytes,
                                   },
+                                  exportType_,
                                   record->exportIdentity,
                                   "DuplicateHandle failed for a shared texture export.");
 #endif
@@ -4472,7 +4517,7 @@ namespace rachis::vulkan
                 "importSharedTexture is not implemented on the Vulkan backend yet.",
             });
         }
-        if (!handle.isValid() || handle.type != SharedHandleType::windowsNt)
+        if (!handle.isValid())
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -4504,16 +4549,19 @@ namespace rachis::vulkan
             0,
             "Opaque Win32 image import could not select a compatible memory type.",
         });
+        auto bits = importableMemoryTypes(*table_, device_, source.handle, source.type, requirements.memoryTypeBits);
+        if (!bits)
+            return std::unexpected(std::move(bits.error()));
         if (source.localExportLayout.has_value())
         {
-            if ((requirements.memoryTypeBits & (1U << source.localExportLayout->memoryTypeIndex)) != 0)
+            if ((*bits & (1U << source.localExportLayout->memoryTypeIndex)) != 0)
             {
                 memoryType = source.localExportLayout->memoryTypeIndex;
             }
         }
         else
         {
-            memoryType = findMemoryType(requirements.memoryTypeBits, MemoryType::deviceLocal, requirements.size);
+            memoryType = findMemoryType(*bits, MemoryType::deviceLocal, requirements.size);
         }
         if (!memoryType)
         {
@@ -4529,7 +4577,7 @@ namespace rachis::vulkan
             .deviceAddress = false,
         };
         VkDeviceMemory memory = VK_NULL_HANDLE;
-        const auto allocated = importWin32Memory(*table_, device_, request, source.handle, memory);
+        const auto allocated = importWin32Memory(*table_, device_, request, source.handle, source.type, memory);
         if (allocated != VK_SUCCESS)
         {
             return std::unexpected(
@@ -4583,14 +4631,16 @@ namespace rachis::vulkan
             record.viewFormats.empty() ? std::span<const VkFormat>{} : std::span<const VkFormat>{nativeViewFormats};
         record.keepAlive = makeVulkanNativeKeepAlive(VulkanNativeKeepAlive::Kind::image, device_, table_);
         const auto created =
-            createExternalMemoryImage(*table_, device_, *createInfo, declaredViewFormats, record.image);
+            createExternalMemoryImage(*table_, device_, *createInfo, declaredViewFormats, handle.type, record.image);
         if (created != VK_SUCCESS)
         {
             return std::unexpected(
                 makeVulkanError(vulkanResultErrorCode(created), created, "vkCreateImage(shared import)"));
         }
         record.keepAlive->image = record.image;
+        record.importType = handle.type;
         const SharedMemoryImport source{
+            .type = handle.type,
             .handle = nativeHandle,
             .localExportLayout = *localExportLayout,
         };
