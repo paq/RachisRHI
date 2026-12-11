@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 10U
+#define RACHIS_ABI_VERSION 11U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -682,6 +682,7 @@ extern "C"
         uint32_t dlss;
         uint32_t unclipped_depth;
         uint32_t attachmentless_sample_counts;
+        uint64_t min_uniform_buffer_offset_alignment;
     } rachis_device_capabilities;
 
     typedef struct rachis_format_properties
@@ -1031,6 +1032,32 @@ extern "C"
         rachis_handle sampler;
     } rachis_sampler_binding;
 
+    enum
+    {
+        RACHIS_BORDER_TRANSPARENT_BLACK,
+        RACHIS_BORDER_OPAQUE_BLACK,
+        RACHIS_BORDER_OPAQUE_WHITE
+    };
+
+    typedef struct rachis_texture_subresource
+    {
+        uint32_t mip_level;
+        uint32_t array_layer;
+        uint32_t aspect;
+    } rachis_texture_subresource;
+
+    typedef struct rachis_texture_resolve_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle source;
+        rachis_texture_subresource source_subresource;
+        uint32_t mode_bit;
+        rachis_handle destination;
+        rachis_texture_subresource destination_subresource;
+        uint32_t reserved0;
+    } rachis_texture_resolve_desc;
+
     typedef struct rachis_sampler_desc
     {
         uint32_t struct_size;
@@ -1042,6 +1069,8 @@ extern "C"
         uint32_t address_v;
         uint32_t address_w;
         const char* label;
+        uint32_t border_color;
+        uint32_t reserved0;
     } rachis_sampler_desc;
 
     typedef struct rachis_binding_set_desc
@@ -1379,6 +1408,32 @@ extern "C"
                                                              rachis_error* error);
 
     RACHIS_API rachis_status rachis_device_backend(rachis_device* device, uint32_t* output, rachis_error* error);
+    RACHIS_API rachis_status rachis_enumerate_adapters(
+        uint32_t backend, rachis_adapter_info* adapters, uint32_t capacity, uint32_t* count, rachis_error* error);
+    RACHIS_API rachis_status rachis_command_submit_with_waits(rachis_device* device,
+                                                              rachis_handle command,
+                                                              const rachis_handle* waits,
+                                                              uint32_t wait_count,
+                                                              rachis_handle* timeline,
+                                                              rachis_error* error);
+    RACHIS_API rachis_status rachis_buffer_lease_acquire(rachis_device* device,
+                                                         rachis_handle buffer,
+                                                         rachis_handle* lease,
+                                                         rachis_error* error);
+    RACHIS_API rachis_status rachis_buffer_lease_release(rachis_device* device,
+                                                         rachis_handle lease,
+                                                         rachis_error* error);
+    RACHIS_API rachis_status rachis_command_set_blend_constants(rachis_device* device,
+                                                                rachis_handle command,
+                                                                float red,
+                                                                float green,
+                                                                float blue,
+                                                                float alpha,
+                                                                rachis_error* error);
+    RACHIS_API rachis_status rachis_command_resolve_texture(rachis_device* device,
+                                                            rachis_handle command,
+                                                            const rachis_texture_resolve_desc* desc,
+                                                            rachis_error* error);
     RACHIS_API rachis_status rachis_device_adapter_info(rachis_device* device,
                                                         rachis_adapter_info* output,
                                                         rachis_error* error);

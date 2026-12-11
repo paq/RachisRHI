@@ -21,6 +21,12 @@ Set `GraphicsPipelineDesc::depthClipEnabled` to false to clamp out-of-range dept
 
 Set `TimestampQueryPoolDesc::cpuReadable` when creating a profiling pool. After submitting timestamp writes and waiting for their timeline point, call `device.readQueryResults(pool, firstQuery, queryCount, ticks)` with a span of at least `queryCount` 64-bit integers. Read before resetting or overwriting the slots or resolving them to a GPU buffer. Divide a tick difference by the queue's timestamp frequency to obtain seconds. D3D12 maintains a readback buffer only for pools created with this option.
 
+## C ABI queue waits and resource leases
+
+Pass timeline handles to `rachis_command_submit_with_waits` to order work across queues on the GPU. The caller retains ownership of each wait handle. A buffer lease works anywhere a buffer handle is accepted. Release it with `rachis_buffer_lease_release`. Destroying the original handle retires it immediately and keeps the native buffer alive through its last lease.
+
+Call `rachis_enumerate_adapters` with a null array and zero capacity to get the count for a backend. Initialize each output entry's `struct_size` before the second call. The function writes up to the supplied capacity and returns the total available count.
+
 ## CMake targets
 
 An installed Rachis package (`find_package(Rachis 0.7 CONFIG REQUIRED)`) exports the following targets:
@@ -412,7 +418,7 @@ Rasterized point lists render at a fixed **1 px** point size across all backends
 
 All GPU objects are returned as typed generational handles backed by monotonic process-wide slot identities:
 
-- **Process handle ceiling:** Each handle kind can allocate up to `16,777,215` (`2^24 - 1`) unique identities over the lifetime of a process before returning `ErrorCode::resourceExhausted`.
+- Each C++ handle table has up to 16,777,215 concurrent slots and 65,535 generations per slot. A slot retires after its last generation. The 24-bit owner token distinguishes tables across devices.
 - **Automatic retention vs. unretained pools:** By default, submitted command buffers retain referenced resources, views, samplers, pipelines, binding sets, heaps, and query pools until the submission retires on the GPU, so destroying handles right after `submit` is safe. Pools created with `CommandPoolFlag::unretainedResources` (C++ only) skip retention tracking; callers using unretained pools **must** observe GPU completion—via `Device::wait`, `TimelinePointStatus::complete` from `queryTimelinePoint`/timed `wait`, or `completedValue >= point`—before destroying referenced handles (backend-owned internal temporaries remain retained automatically).
 - **Texture views:** Keeping a `TextureViewHandle` alive extends the parent texture's native lifetime on Direct3D 12, whereas Vulkan and Metal require destroying all views before `destroyTexture` (`ErrorCode::invalidState` otherwise). Destroy swapchain image views before `resizeSwapchain` or `destroySwapchain` (except `destroySwapchain` after device loss; on Vulkan surviving swapchain views become stale and accept only `destroyTextureView`).
 

@@ -1,4 +1,4 @@
-RACHIS_ABI_VERSION=10
+RACHIS_ABI_VERSION=11
 rachis_abi_version
 rachis_binding_layout_create
 rachis_binding_layout_destroy
@@ -11,6 +11,8 @@ rachis_buffer_create
 rachis_buffer_destroy
 rachis_buffer_flush_mapped_ranges
 rachis_buffer_invalidate_mapped_ranges
+rachis_buffer_lease_acquire
+rachis_buffer_lease_release
 rachis_buffer_map
 rachis_buffer_read
 rachis_buffer_unmap
@@ -44,13 +46,16 @@ rachis_command_fill_buffer
 rachis_command_pool_create
 rachis_command_pool_destroy
 rachis_command_reset_queries
+rachis_command_resolve_texture
 rachis_command_resolve_timestamps
+rachis_command_set_blend_constants
 rachis_command_set_compute_push_constants
 rachis_command_set_graphics_push_constants
 rachis_command_set_scissor
 rachis_command_set_stencil_reference
 rachis_command_set_viewport
 rachis_command_submit
+rachis_command_submit_with_waits
 rachis_command_write_timestamp
 rachis_compute_pipeline_create
 rachis_device_adapter_info
@@ -63,6 +68,7 @@ rachis_device_memory_budget
 rachis_device_operational_state
 rachis_device_query_capabilities
 rachis_device_query_format_properties
+rachis_enumerate_adapters
 rachis_graphics_pipeline_create
 rachis_pipeline_destroy
 rachis_pipeline_layout_create

@@ -83,3 +83,12 @@ namespace rachis
     static_assert(std::is_trivially_copyable_v<BufferHandle>);
 
 } // namespace rachis
+
+template<typename Tag>
+struct std::hash<rachis::Handle<Tag>>
+{
+    std::size_t operator()(rachis::Handle<Tag> handle) const noexcept
+    {
+        return rachis::HandleHash<Tag>{}(handle);
+    }
+};

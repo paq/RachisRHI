@@ -37,6 +37,8 @@ namespace
     enum class TokenKind : std::uint8_t
     {
         buffer,
+        bufferLease,
+        retiredBuffer,
         texture,
 
         retiredTexture,
@@ -772,6 +774,14 @@ namespace
         return entry != nullptr && entry->kind == kind && entry->native != 0 ? entry : nullptr;
     }
 
+    [[nodiscard]] const Token* findBuffer(const TokenTable& tokens, rachis_handle handle) noexcept
+    {
+        const auto* token = tokens.find(handle);
+        return token && token->native && (token->kind == TokenKind::buffer || token->kind == TokenKind::bufferLease)
+                   ? token
+                   : nullptr;
+    }
+
     [[nodiscard]] Token* findMutableToken(TokenTable& tokens, rachis_handle handle, TokenKind kind) noexcept
     {
         auto* const entry = tokens.find(handle);
@@ -823,6 +833,20 @@ namespace
     template<typename Destroy>
     [[nodiscard]] rachis_status destroyToken(
         rachis_device& device, TokenKind kind, rachis_handle handle, rachis_error* error, Destroy&& destroy);
+
+    void writeAdapterInfo(rachis_adapter_info& output, const rachis::AdapterInfo& adapter)
+    {
+        output.backend = static_cast<std::uint32_t>(adapter.backend);
+        output.id = adapter.id.value;
+        output.vendor_id = adapter.vendorId;
+        output.device_id = adapter.deviceId;
+        output.type = static_cast<std::uint32_t>(adapter.type);
+        output.reserved0 = 0;
+        output.dedicated_video_memory = adapter.dedicatedVideoMemory;
+        output.shared_system_memory = adapter.sharedSystemMemory;
+        std::memset(output.name, 0, sizeof(output.name));
+        rachis::cabi::detail::copyText(output.name, adapter.name);
+    }
 
     void onDiagnostic(const rachis::DiagnosticMessage& message, void* userData) noexcept;
 
@@ -1182,7 +1206,7 @@ namespace
         {
             return status;
         }
-        const auto* buffer = findToken(device->tokens, desc->buffer, TokenKind::buffer);
+        const auto* buffer = findBuffer(device->tokens, desc->buffer);
         const auto* texture = findTexture(device->tokens, desc->texture);
         if (buffer == nullptr || texture == nullptr)
         {
@@ -1218,7 +1242,7 @@ namespace
         {
             return *lost;
         }
-        const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+        const auto* token = findBuffer(device->tokens, buffer);
         if (token == nullptr)
         {
             return invalidHandle(error);
@@ -1252,7 +1276,7 @@ namespace
                 writes.push_back({.binding = value.binding, .arrayElement = value.array_element});
                 continue;
             }
-            const auto* buffer = findToken(device.tokens, value.buffer, TokenKind::buffer);
+            const auto* buffer = findBuffer(device.tokens, value.buffer);
             if (buffer == nullptr)
             {
                 return invalidHandle(error);
@@ -1330,7 +1354,7 @@ namespace
                                                                      rachis_handle argumentBuffer,
                                                                      rachis_handle countBuffer) noexcept
     {
-        const auto* arguments = findToken(device.tokens, argumentBuffer, TokenKind::buffer);
+        const auto* arguments = findBuffer(device.tokens, argumentBuffer);
         if (arguments == nullptr)
         {
             return std::nullopt;
@@ -1338,7 +1362,7 @@ namespace
         IndirectBuffers buffers{.arguments = rachis::BufferHandle{arguments->native}};
         if (countBuffer != 0)
         {
-            const auto* count = findToken(device.tokens, countBuffer, TokenKind::buffer);
+            const auto* count = findBuffer(device.tokens, countBuffer);
             if (count == nullptr)
             {
                 return std::nullopt;
@@ -1563,6 +1587,27 @@ extern "C"
         });
     }
 
+    rachis_status rachis_enumerate_adapters(
+        uint32_t backend, rachis_adapter_info* adapters, uint32_t capacity, uint32_t* count, rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!count || !validArray(adapters, capacity) || backend > RACHIS_BACKEND_METAL)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid adapter enumeration request");
+            *count = 0;
+            const auto found = rachis::enumerateAdapters(static_cast<rachis::Backend>(backend));
+            if (!found)
+                return result(error, found.error());
+            const auto copied = std::min<std::size_t>(capacity, found->size());
+            for (std::size_t i = 0; i < copied; ++i)
+                if (adapters[i].struct_size != sizeof(rachis_adapter_info))
+                    return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid adapter info layout");
+            for (std::size_t i = 0; i < copied; ++i)
+                writeAdapterInfo(adapters[i], (*found)[i]);
+            *count = static_cast<uint32_t>(found->size());
+            return RACHIS_STATUS_OK;
+        });
+    }
+
     rachis_status rachis_device_adapter_info(rachis_device* device, rachis_adapter_info* output, rachis_error* error)
     {
         return boundary(error, [&]() -> rachis_status {
@@ -1580,16 +1625,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_STATE, "device has no selected adapter");
             }
-            output->backend = static_cast<std::uint32_t>(adapter->backend);
-            output->id = adapter->id.value;
-            output->vendor_id = adapter->vendorId;
-            output->device_id = adapter->deviceId;
-            output->type = static_cast<std::uint32_t>(adapter->type);
-            output->reserved0 = 0;
-            output->dedicated_video_memory = adapter->dedicatedVideoMemory;
-            output->shared_system_memory = adapter->sharedSystemMemory;
-            std::memset(output->name, 0, sizeof(output->name));
-            rachis::cabi::detail::copyText(output->name, adapter->name);
+            writeAdapterInfo(*output, *adapter);
             return RACHIS_STATUS_OK;
         });
     }
@@ -1651,6 +1687,7 @@ extern "C"
             output->reserved0 = 0;
             output->max_storage_buffer_binding_size = capabilities->limits.maxStorageBufferBindingSize;
             output->max_uniform_buffer_binding_size = capabilities->limits.maxUniformBufferSize;
+            output->min_uniform_buffer_offset_alignment = capabilities->limits.minUniformBufferOffsetAlignment;
             output->min_storage_buffer_offset_alignment = capabilities->limits.minStorageBufferOffsetAlignment;
             output->swapchain_view_formats = capabilities->swapchainViewFormats ? 1U : 0U;
             output->reserved1 = 0;
@@ -1819,10 +1856,15 @@ extern "C"
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
             std::scoped_lock const lock(device->mutex);
-            const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+            auto* token = findMutableToken(device->tokens, buffer, TokenKind::buffer);
             if (token == nullptr)
             {
                 return invalidHandle(error);
+            }
+            if (token->dependents != 0)
+            {
+                token->kind = TokenKind::retiredBuffer;
+                return RACHIS_STATUS_OK;
             }
             const auto destroyed = device->native.destroyBuffer(rachis::BufferHandle{token->native});
             if (!destroyed)
@@ -1830,6 +1872,62 @@ extern "C"
                 return result(error, destroyed.error());
             }
             device->tokens.erase(buffer);
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    rachis_status rachis_buffer_lease_acquire(rachis_device* device,
+                                              rachis_handle buffer,
+                                              rachis_handle* lease,
+                                              rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device || !lease)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or lease output is null");
+            *lease = 0;
+            std::scoped_lock lock(device->mutex);
+            if (const auto lost = rejectLostDevice(*device, error))
+                return *lost;
+            const auto* input = findBuffer(device->tokens, buffer);
+            if (!input)
+                return invalidHandle(error);
+            const auto owner = input->kind == TokenKind::bufferLease ? input->parent : buffer;
+            const auto handle = reserveToken(device->tokens, TokenKind::bufferLease, owner);
+            if (!handle)
+                return fail(error, RACHIS_STATUS_RESOURCE_EXHAUSTED, "C handle space exhausted");
+            auto& parent = *device->tokens.find(owner);
+            auto& created = *device->tokens.find(handle);
+            created.native = parent.native;
+            created.byteSize = parent.byteSize;
+            ++parent.dependents;
+            *lease = handle;
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    rachis_status rachis_buffer_lease_release(rachis_device* device, rachis_handle lease, rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            std::scoped_lock lock(device->mutex);
+            const auto* token = findToken(device->tokens, lease, TokenKind::bufferLease);
+            if (!token)
+                return invalidHandle(error);
+            const auto owner = token->parent;
+            auto& parent = *device->tokens.find(owner);
+            if (parent.kind == TokenKind::retiredBuffer && parent.dependents == 1)
+            {
+                const auto destroyed = device->native.destroyBuffer(rachis::BufferHandle{parent.native});
+                if (!destroyed)
+                    return result(error, destroyed.error());
+                device->tokens.erase(owner);
+            }
+            else
+            {
+                --parent.dependents;
+            }
+            device->tokens.erase(lease);
             return RACHIS_STATUS_OK;
         });
     }
@@ -1851,7 +1949,7 @@ extern "C"
             {
                 return *lost;
             }
-            const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+            const auto* token = findBuffer(device->tokens, buffer);
             if (token == nullptr)
             {
                 return invalidHandle(error);
@@ -1887,7 +1985,7 @@ extern "C"
             {
                 return *lost;
             }
-            const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+            const auto* token = findBuffer(device->tokens, buffer);
             if (token == nullptr)
             {
                 return invalidHandle(error);
@@ -1927,7 +2025,7 @@ extern "C"
             {
                 return *lost;
             }
-            const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+            const auto* token = findBuffer(device->tokens, buffer);
             if (token == nullptr)
             {
                 return invalidHandle(error);
@@ -1955,7 +2053,7 @@ extern "C"
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
             std::shared_lock const lock(device->mutex);
-            const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+            const auto* token = findBuffer(device->tokens, buffer);
             if (token == nullptr)
             {
                 return invalidHandle(error);
@@ -2410,8 +2508,8 @@ extern "C"
             {
                 return status;
             }
-            const auto* sourceEntry = findToken(device->tokens, source, TokenKind::buffer);
-            const auto* destinationEntry = findToken(device->tokens, destination, TokenKind::buffer);
+            const auto* sourceEntry = findBuffer(device->tokens, source);
+            const auto* destinationEntry = findBuffer(device->tokens, destination);
             if (sourceEntry == nullptr || destinationEntry == nullptr)
             {
                 return invalidHandle(error);
@@ -2459,7 +2557,7 @@ extern "C"
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
             return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
-                const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+                const auto* token = findBuffer(device->tokens, buffer);
                 if (token == nullptr)
                 {
                     return invalidHandle(error);
@@ -2581,7 +2679,7 @@ extern "C"
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid buffer barrier");
                 }
-                const auto* buffer = findToken(device->tokens, value.buffer, TokenKind::buffer);
+                const auto* buffer = findBuffer(device->tokens, value.buffer);
                 if (buffer == nullptr)
                 {
                     return invalidHandle(error);
@@ -2784,6 +2882,16 @@ extern "C"
                                         rachis_handle* timeline,
                                         rachis_error* error)
     {
+        return rachis_command_submit_with_waits(device, command, nullptr, 0, timeline, error);
+    }
+
+    rachis_status rachis_command_submit_with_waits(rachis_device* device,
+                                                   rachis_handle command,
+                                                   const rachis_handle* waits,
+                                                   uint32_t waitCount,
+                                                   rachis_handle* timeline,
+                                                   rachis_error* error)
+    {
         return boundary(error, [&]() -> rachis_status {
             if (device == nullptr || timeline == nullptr)
             {
@@ -2800,6 +2908,17 @@ extern "C"
             {
                 return invalidHandle(error);
             }
+            if (!validArray(waits, waitCount))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "wait array is null");
+            std::vector<rachis::TimelinePoint> points;
+            points.reserve(waitCount);
+            for (const auto handle : std::span{waits, waitCount})
+            {
+                const auto* point = device->timelines.find(handle);
+                if (!point)
+                    return invalidHandle(error);
+                points.push_back(*point);
+            }
             const auto id = device->timelines.emplace(activeTokenSource());
             if (id == 0)
             {
@@ -2808,7 +2927,7 @@ extern "C"
             std::optional<rachis::Result<rachis::TimelinePoint>> submitted;
             try
             {
-                submitted.emplace(device->native.submit(std::span<rachis::CommandBuffer>{&entry->command, 1}));
+                submitted.emplace(device->native.submit(std::span<rachis::CommandBuffer>{&entry->command, 1}, points));
             }
             catch (...)
             {
@@ -3147,7 +3266,8 @@ extern "C"
             }
             if (desc->min_filter > RACHIS_FILTER_LINEAR || desc->mag_filter > RACHIS_FILTER_LINEAR ||
                 desc->mip_filter > RACHIS_MIP_FILTER_LINEAR || desc->address_u > RACHIS_ADDRESS_CLAMP_TO_BORDER ||
-                desc->address_v > RACHIS_ADDRESS_CLAMP_TO_BORDER || desc->address_w > RACHIS_ADDRESS_CLAMP_TO_BORDER)
+                desc->address_v > RACHIS_ADDRESS_CLAMP_TO_BORDER || desc->address_w > RACHIS_ADDRESS_CLAMP_TO_BORDER ||
+                desc->border_color > RACHIS_BORDER_OPAQUE_WHITE)
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid sampler descriptor");
             }
@@ -3164,6 +3284,7 @@ extern "C"
                      .addressU = static_cast<rachis::AddressMode>(desc->address_u),
                      .addressV = static_cast<rachis::AddressMode>(desc->address_v),
                      .addressW = static_cast<rachis::AddressMode>(desc->address_w),
+                     .borderColor = static_cast<rachis::BorderColor>(desc->border_color),
                      .label = optionalString(desc->label)});
             });
         });
@@ -3926,6 +4047,71 @@ extern "C"
         });
     }
 
+    rachis_status rachis_command_set_blend_constants(rachis_device* device,
+                                                     rachis_handle command,
+                                                     float red,
+                                                     float green,
+                                                     float blue,
+                                                     float alpha,
+                                                     rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& cb) {
+                return result(error, device->native.setBlendConstants(cb, {red, green, blue, alpha}));
+            });
+        });
+    }
+
+    rachis_status rachis_command_resolve_texture(rachis_device* device,
+                                                 rachis_handle command,
+                                                 const rachis_texture_resolve_desc* desc,
+                                                 rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device || !desc)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or resolve descriptor is null");
+            if (!validDesc(desc))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid resolve descriptor layout");
+            if (!validAspect(desc->source_subresource.aspect) || !validAspect(desc->destination_subresource.aspect))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid texture aspect");
+            rachis::ResolveMode mode;
+            switch (desc->mode_bit)
+            {
+            case RACHIS_RESOLVE_MODE_AVERAGE_BIT:
+                mode = rachis::ResolveMode::average;
+                break;
+            case RACHIS_RESOLVE_MODE_MINIMUM_BIT:
+                mode = rachis::ResolveMode::minimum;
+                break;
+            case RACHIS_RESOLVE_MODE_MAXIMUM_BIT:
+                mode = rachis::ResolveMode::maximum;
+                break;
+            default:
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid resolve mode");
+            }
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& cb) {
+                const auto* source = findTexture(device->tokens, desc->source);
+                const auto* destination = findTexture(device->tokens, desc->destination);
+                if (!source || !destination)
+                    return invalidHandle(error);
+                const auto subresource = [](const rachis_texture_subresource& sub) {
+                    return rachis::TextureSubresource{
+                        sub.mip_level, sub.array_layer, static_cast<rachis::TextureAspect>(sub.aspect)};
+                };
+                return result(
+                    error,
+                    device->native.resolveTexture(cb,
+                                                  {.source = {source->native},
+                                                   .sourceSubresource = subresource(desc->source_subresource),
+                                                   .destination = {destination->native},
+                                                   .destinationSubresource = subresource(desc->destination_subresource),
+                                                   .mode = mode}));
+            });
+        });
+    }
+
     rachis_status rachis_command_set_stencil_reference(
         rachis_device* device, rachis_handle command, std::uint32_t face, std::uint32_t reference, rachis_error* error)
     {
@@ -4041,7 +4227,7 @@ extern "C"
             {
                 return status;
             }
-            const auto* token = findToken(device->tokens, buffer, TokenKind::buffer);
+            const auto* token = findBuffer(device->tokens, buffer);
             if (token == nullptr)
             {
                 return invalidHandle(error);
@@ -4293,7 +4479,7 @@ extern "C"
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid conditional execution descriptor");
             }
             return recordCommand(*device, command, error, [&](rachis::CommandBuffer& commandBuffer) {
-                const auto* token = findToken(device->tokens, desc->buffer, TokenKind::buffer);
+                const auto* token = findBuffer(device->tokens, desc->buffer);
                 if (token == nullptr)
                 {
                     return invalidHandle(error);
@@ -4469,7 +4655,7 @@ extern "C"
                 return status;
             }
             const auto* query = findToken(device->tokens, pool, TokenKind::timestampPool);
-            const auto* buffer = findToken(device->tokens, destination, TokenKind::buffer);
+            const auto* buffer = findBuffer(device->tokens, destination);
             if (query == nullptr || buffer == nullptr)
             {
                 return invalidHandle(error);
