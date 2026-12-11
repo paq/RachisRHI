@@ -447,6 +447,13 @@ TEST_CASE("binding set updates share the shader-visible descriptor table they do
         REQUIRE(createdSet.has_value());
         set = *createdSet;
     }
+    const auto copiesBeforeMixed = rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed);
+    const std::array mixedUpdate{
+        rachis::BindingWrite{1, 0, rachis::BufferBinding{*outputB, 0, bindingRangeSize, sizeof(std::uint32_t)}},
+        rachis::BindingWrite{2, 0, *samplerB}};
+    REQUIRE(device.updateBindingSet(sets.front(), mixedUpdate));
+    REQUIRE(device.updateBindingSet(sets.front(), initialWrites));
+    CHECK(rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed) == copiesBeforeMixed);
     const std::array layouts{*bindingLayout};
     auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
     REQUIRE(pipelineLayout.has_value());
@@ -1014,6 +1021,7 @@ TEST_CASE("idle binding set updates rewrite full exact-size descriptor tables in
     });
     REQUIRE(samplerSet.has_value());
 
+    const auto versionCopies = rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed);
     const auto beforeSamplerUpdates = device.bindingUpdateStatistics();
     const std::array samplerUpdate{rachis::BindingWrite{0, samplerCount - 1, *samplerB}};
     auto updated = device.updateBindingSet(*samplerSet, samplerUpdate);
@@ -1022,6 +1030,7 @@ TEST_CASE("idle binding set updates rewrite full exact-size descriptor tables in
     REQUIRE(updated.has_value());
     const std::array samplerRestore{rachis::BindingWrite{0, samplerCount - 1, *samplerA}};
     REQUIRE(device.updateBindingSet(*samplerSet, samplerRestore).has_value());
+    CHECK(rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed) == versionCopies);
     const auto afterSamplerUpdates = device.bindingUpdateStatistics();
     CHECK(afterSamplerUpdates.samplerTablePublishCount - beforeSamplerUpdates.samplerTablePublishCount == 2);
     CHECK(afterSamplerUpdates.samplerDescriptorsPublished - beforeSamplerUpdates.samplerDescriptorsPublished == 2);
