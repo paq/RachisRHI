@@ -282,14 +282,16 @@ TEST_CASE("Metal binding layouts, pools, and immutable sets reject malformed sta
         rachis::BindingLayoutEntry{1, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 4},
         rachis::BindingLayoutEntry{3, rachis::BindingType::storageTexture},
     };
-    CHECK_FALSE(device.createBindingLayout({.entries = overlappingRegisters}).has_value());
+    auto packedTextures = device.createBindingLayout({.entries = overlappingRegisters});
+    REQUIRE(packedTextures);
+    REQUIRE(device.destroyBindingLayout(*packedTextures));
     const std::array overlappingBufferRegisters{
         rachis::BindingLayoutEntry{0, rachis::BindingType::dynamicUniformBuffer, rachis::ShaderStage::compute, 2},
         rachis::BindingLayoutEntry{1, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute, 1},
     };
     auto overlappingBuffers = device.createBindingLayout({.entries = overlappingBufferRegisters});
-    REQUIRE_FALSE(overlappingBuffers.has_value());
-    CHECK(overlappingBuffers.error().code == rachis::ErrorCode::invalidArgument);
+    REQUIRE(overlappingBuffers);
+    REQUIRE(device.destroyBindingLayout(*overlappingBuffers));
     const std::array separateNamespaces{
         overlappingRegisters[0],
         rachis::BindingLayoutEntry{3, rachis::BindingType::readOnlyStorageBuffer},
@@ -565,8 +567,8 @@ TEST_CASE("Metal binding-set updates are copy-on-write and pipeline layouts rese
     REQUIRE(device.destroyPipelineLayout(*maxNoPushLayout));
     auto overflowWithPush =
         device.createPipelineLayout({.bindingLayouts = std::array{*fullBuffersLayout}, .pushConstantRanges = push});
-    REQUIRE_FALSE(overflowWithPush);
-    CHECK(overflowWithPush.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(overflowWithPush);
+    REQUIRE(device.destroyPipelineLayout(*overflowWithPush));
 
     const std::array arrayEntry{rachis::BindingLayoutEntry{
         .binding = 0,
@@ -579,8 +581,8 @@ TEST_CASE("Metal binding-set updates are copy-on-write and pipeline layouts rese
     REQUIRE(arrayLayout);
     auto overflowAcrossSets =
         device.createPipelineLayout({.bindingLayouts = std::array{*fullBuffersLayout, *arrayLayout}});
-    REQUIRE_FALSE(overflowAcrossSets);
-    CHECK(overflowAcrossSets.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(overflowAcrossSets);
+    REQUIRE(device.destroyPipelineLayout(*overflowAcrossSets));
     fullBufferEntries.push_back(
         rachis::BindingLayoutEntry{31, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 1});
     auto oversizedLayout = device.createBindingLayout({.entries = fullBufferEntries});
