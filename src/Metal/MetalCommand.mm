@@ -13,7 +13,6 @@ namespace rachis::metal
 
         struct MetalRecordingRetentions final
         {
-            __strong id<MTLResidencySet> residency = nil;
             std::vector<MetalWaitedDrawable> waitedDrawables;
             std::vector<std::shared_ptr<MetalBindingSetVersion>> boundComputeVersions;
             std::vector<std::shared_ptr<MetalBindingSetVersion>> boundGraphicsVersions;
@@ -25,7 +24,6 @@ namespace rachis::metal
         [[nodiscard]] MetalRecordingRetentions takeMetalRecordingRetentions(MetalCommandEntry& entry) noexcept
         {
             MetalRecordingRetentions retentions{
-                .residency = entry.residency,
                 .waitedDrawables = std::move(entry.waitedDrawables),
                 .boundComputeVersions = std::move(entry.boundComputeVersions),
                 .boundGraphicsVersions = std::move(entry.boundGraphicsVersions),
@@ -33,7 +31,6 @@ namespace rachis::metal
                 .boundComputePipeline = std::move(entry.boundComputePipeline),
                 .boundGraphicsPipeline = std::move(entry.boundGraphicsPipeline),
             };
-            entry.residency = nil;
             entry.waitedDrawables.clear();
             entry.boundComputeVersions.clear();
             entry.boundGraphicsVersions.clear();
@@ -137,12 +134,6 @@ namespace rachis::metal
 
     namespace
     {
-        [[nodiscard]] MTLStages metalActiveComputeStages(const MetalCommandEntry& entry) noexcept
-        {
-            return entry.encoder == MetalEncoderKind::copy ? MTLStageBlit
-                                                           : MTLStageDispatch | MTLStageAccelerationStructure;
-        }
-
         void flushMetalConsumerBarrier(MetalCommandEntry& entry,
                                        id<MTL4CommandEncoder> encoder,
                                        MTLStages stages) noexcept
@@ -165,7 +156,7 @@ namespace rachis::metal
 
     void flushMetalComputePendingBarriers(MetalCommandEntry& entry) noexcept
     {
-        flushMetalConsumerBarrier(entry, entry.computeEncoder, metalActiveComputeStages(entry));
+        flushMetalConsumerBarrier(entry, entry.computeEncoder, kMetalComputeEncoderStages);
     }
 
     void flushMetalRenderPendingBarriers(MetalCommandEntry& entry) noexcept
@@ -213,7 +204,11 @@ namespace rachis::metal
         endMetalRecording(entry);
         entry.residencyBound = false;
         entry.residencyDirty = false;
-        entry.residency = nil;
+        if (entry.residency != nil && entry.residency.allocationCount != 0)
+        {
+            [entry.residency removeAllAllocations];
+            [entry.residency commit];
+        }
         entry.residentAllocations.clear();
         entry.usedResidencySets.clear();
         entry.argumentResidencySetCount = 0;
@@ -281,10 +276,13 @@ namespace rachis::metal
         entry.computeEncoder = nil;
         entry.renderEncoder = nil;
         entry.renderStoreActions = {};
-        MTLResidencySetDescriptor* const residencyDesc = [MTLResidencySetDescriptor new];
-        residencyDesc.initialCapacity = 16;
         NSError* residencyError = nil;
-        entry.residency = [pool.device newResidencySetWithDescriptor:residencyDesc error:&residencyError];
+        if (entry.residency == nil)
+        {
+            MTLResidencySetDescriptor* const residencyDesc = [MTLResidencySetDescriptor new];
+            residencyDesc.initialCapacity = 16;
+            entry.residency = [pool.device newResidencySetWithDescriptor:residencyDesc error:&residencyError];
+        }
 #ifdef RACHIS_TESTING
         if (consumeInjectedMetalResidencySetFailure())
         {
@@ -852,36 +850,6 @@ namespace rachis::metal
         resetState();
     }
 
-    Status MetalCommandBuffer::ensureCopyEncoder()
-    {
-        if (entry_ == nullptr || entry_->command == nil || !entry_->begun)
-        {
-            return std::unexpected(
-                metalSelectionError(ErrorCode::invalidState, "Copy encoding requires a begun Metal command buffer."));
-        }
-        if (graphicsState().renderingOwner != nullptr)
-        {
-            return std::unexpected(
-                metalSelectionError(ErrorCode::invalidState, "Copy encoding cannot split an active rendering scope."));
-        }
-        if (entry_->encoder == MetalEncoderKind::copy && entry_->computeEncoder != nil)
-        {
-            flushMetalComputePendingBarriers(*entry_);
-            return {};
-        }
-        endEncoders();
-        entry_->computeEncoder = [entry_->command computeCommandEncoder];
-        if (entry_->computeEncoder == nil)
-        {
-            return std::unexpected(
-                metalSelectionError(ErrorCode::nativeFailure, "Metal could not create a compute encoder for copies."));
-        }
-        entry_->computeEncoder.label = @"RHI.Metal.Copy";
-        entry_->encoder = MetalEncoderKind::copy;
-        flushMetalComputePendingBarriers(*entry_);
-        return {};
-    }
-
     Status MetalCommandBuffer::ensureComputeEncoder()
     {
         if (entry_ == nullptr || entry_->command == nil || !entry_->begun)
@@ -924,7 +892,7 @@ namespace rachis::metal
         const auto before = beforeStages == static_cast<MTLStages>(0) ? MTLStageAll : beforeStages;
         const MTLStages consumerStages = before & (kMetalComputeEncoderStages | kMetalRenderEncoderStages);
         id<MTL4CommandEncoder> encoder = entry_->computeEncoder;
-        MTLStages stages = metalActiveComputeStages(*entry_);
+        MTLStages stages = kMetalComputeEncoderStages;
         if (entry_->renderEncoder != nil)
         {
             encoder = entry_->renderEncoder;
@@ -1216,16 +1184,6 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        {
-            std::scoped_lock const lock(mutex_);
-            if (native_ != nullptr)
-            {
-                for (auto& timeline : native_->timelines)
-                {
-                    collectMetalQueue(timeline);
-                }
-            }
-        }
         std::shared_ptr<MetalCommandPoolState> pool;
         std::uint64_t deviceToken = 0;
         {
@@ -1245,6 +1203,7 @@ namespace rachis::metal
             deviceToken = native_->deviceToken;
         }
 
+        collectMetalQueue(native_->timelines[metalQueueIndex(pool->queueType)]);
         const std::scoped_lock lock(pool->mutex);
         if (pool->available.empty())
         {

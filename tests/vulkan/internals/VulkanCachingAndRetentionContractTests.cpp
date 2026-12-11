@@ -1529,7 +1529,7 @@ namespace rachis::vulkan
         [[nodiscard]] static std::uint32_t bufferMemoryTypeIndex(const VulkanResourceAllocator& resources,
                                                                  BufferHandle buffer)
         {
-            const auto* found = resources.buffers_.find(buffer);
+            const auto* found = resources.findBuffer(buffer);
             REQUIRE(found != nullptr);
             return found->allocationInfo.memoryType;
         }
@@ -1550,7 +1550,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] static StoredLabel bufferLabel(const VulkanResourceAllocator& resources, BufferHandle buffer)
         {
-            const auto* found = resources.buffers_.find(buffer);
+            const auto* found = resources.findBuffer(buffer);
             REQUIRE(found != nullptr);
             return StoredLabel{.owned = found->label, .described = found->desc.label};
         }
@@ -3924,10 +3924,14 @@ TEST_CASE(
             CHECK(sawThreeFamilyImage);
         }
 
-        const auto copyCmd = fakeVk<VkCommandBuffer>(0x601);
-        const auto abandonedCmd = fakeVk<VkCommandBuffer>(0x602);
-        const auto gfxCmd = fakeVk<VkCommandBuffer>(0x603);
-        const auto compCmd = fakeVk<VkCommandBuffer>(0x604);
+        rachis::vulkan::CommandLayoutState copyCmdState;
+        const rachis::vulkan::VulkanTrackedCommand copyCmd{fakeVk<VkCommandBuffer>(0x601), &copyCmdState};
+        rachis::vulkan::CommandLayoutState abandonedCmdState;
+        const rachis::vulkan::VulkanTrackedCommand abandonedCmd{fakeVk<VkCommandBuffer>(0x602), &abandonedCmdState};
+        rachis::vulkan::CommandLayoutState gfxCmdState;
+        const rachis::vulkan::VulkanTrackedCommand gfxCmd{fakeVk<VkCommandBuffer>(0x603), &gfxCmdState};
+        rachis::vulkan::CommandLayoutState compCmdState;
+        const rachis::vulkan::VulkanTrackedCommand compCmd{fakeVk<VkCommandBuffer>(0x604), &compCmdState};
 
         const auto badBufBarrier = resources.bufferBarrier(copyCmd,
                                                            rachis::QueueType::copy,

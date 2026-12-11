@@ -798,8 +798,7 @@ namespace rachis::metal
                 return std::unexpected(metalSelectionError(ErrorCode::invalidState,
                                                            "Timestamp resolve requires a begun Metal command buffer."));
             }
-            native.endEncoders();
-            auto prepared = native.ensureCopyEncoder();
+            auto prepared = native.ensureComputeEncoder();
             if (!prepared)
             {
                 return prepared;

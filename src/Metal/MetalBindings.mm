@@ -60,7 +60,6 @@ namespace rachis::metal
         {
             retention->versionLease = record.version->versionLease;
             retention->argumentNative = record.version->argumentNative;
-            retention->table = record.version->table;
         }
         if (record.poolSet != nullptr && record.poolSet->state != nullptr)
         {
@@ -682,85 +681,6 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Status metalPublishArgumentTable(id<MTLDevice> device,
-                                                       MetalBindingSetVersion& version,
-                                                       std::vector<MetalBindingSlot>&& elements)
-        {
-            if (auto published = metalPublishArgumentBuffer(device, version, std::move(elements)); !published)
-            {
-                return published;
-            }
-            std::uint32_t maxBuffer = 0;
-            std::uint32_t maxTexture = 0;
-            std::uint32_t maxSampler = 0;
-            bool anyBuffer = false;
-            bool anyTexture = false;
-            bool anySampler = false;
-            for (const auto& slot : version.slots)
-            {
-                if (slot.metalIndex >= metalArgumentLimit(slot.type))
-                {
-                    return {};
-                }
-                const auto index = slot.metalIndex + 1;
-                if (metalIsBufferType(slot.type))
-                {
-                    anyBuffer = true;
-                    maxBuffer = (std::max)(maxBuffer, index);
-                }
-                else if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture)
-                {
-                    anyTexture = true;
-                    maxTexture = (std::max)(maxTexture, index);
-                }
-                else if (slot.type == BindingType::sampler)
-                {
-                    anySampler = true;
-                    maxSampler = (std::max)(maxSampler, index);
-                }
-            }
-
-            if (!anyBuffer && !anyTexture && !anySampler)
-            {
-                return {};
-            }
-
-            MTL4ArgumentTableDescriptor* const tableDesc = [MTL4ArgumentTableDescriptor new];
-            tableDesc.initializeBindings = YES;
-            tableDesc.maxBufferBindCount = anyBuffer ? maxBuffer : 0;
-            tableDesc.maxTextureBindCount = anyTexture ? maxTexture : 0;
-            tableDesc.maxSamplerStateBindCount = anySampler ? maxSampler : 0;
-            NSError* tableError = nil;
-            version.table = [device newArgumentTableWithDescriptor:tableDesc error:&tableError];
-            if (version.table == nil)
-            {
-                return std::unexpected(
-                    metalNsError(ErrorCode::nativeFailure, tableError, "newArgumentTableWithDescriptor"));
-            }
-
-            for (const auto& slot : version.slots)
-            {
-                if (std::holds_alternative<std::monostate>(slot.resource))
-                {
-                    continue;
-                }
-                if (metalIsBufferType(slot.type) && slot.buffer != nil)
-                {
-                    [version.table setAddress:(slot.gpuAddress + slot.offset) atIndex:slot.metalIndex];
-                }
-                else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture) &&
-                         slot.texture != nil)
-                {
-                    [version.table setTexture:slot.texture.gpuResourceID atIndex:slot.metalIndex];
-                }
-                else if (slot.type == BindingType::sampler && slot.sampler != nil)
-                {
-                    [version.table setSamplerState:slot.sampler.gpuResourceID atIndex:slot.metalIndex];
-                }
-            }
-            return {};
-        }
-
         [[nodiscard]] Status metalValidateLayoutEntry(const BindingLayoutEntry& entry)
         {
             const auto flags = static_cast<std::uint8_t>(entry.flags);
@@ -1127,18 +1047,21 @@ namespace rachis::metal
         return byteSize;
     }
 
-    Status metalApplyDynamicOffsets(std::vector<std::shared_ptr<MetalBindingSetVersion>>& versions,
-                                    std::span<const std::uint32_t> offsets)
+    Status metalCaptureDynamicOffsets(std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
+                                      std::span<const std::uint32_t> offsets,
+                                      MetalDynamicOffsets& captured)
     {
         std::size_t cursor = 0;
-        for (auto& version : versions)
+        if (versions.size() > captured.size())
+            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument, "Too many Metal binding sets."));
+        for (std::size_t set = 0; set < versions.size(); ++set)
         {
+            const auto& version = versions[set];
             if (version->layout->dynamicBufferCount == 0)
             {
                 continue;
             }
             const std::size_t setStartCursor = cursor;
-            bool anyNonZero = false;
             for (const auto& slot : version->slots)
             {
                 if (!metalIsDynamicBuffer(slot.type))
@@ -1161,24 +1084,8 @@ namespace rachis::metal
                     return std::unexpected(metalSelectionError(
                         ErrorCode::invalidArgument, "A dynamic offset is outside the captured Metal buffer range."));
                 }
-                anyNonZero = anyNonZero || (extra != 0);
+                captured[set][cursor - setStartCursor - 1] = extra;
             }
-            if (!anyNonZero)
-            {
-                continue;
-            }
-            auto adjusted = std::make_shared<MetalBindingSetVersion>(*version);
-            adjusted->table = nil;
-            std::size_t applyCursor = setStartCursor;
-            for (auto& slot : adjusted->slots)
-            {
-                if (!metalIsDynamicBuffer(slot.type))
-                {
-                    continue;
-                }
-                slot.offset += offsets[applyCursor++];
-            }
-            version = std::move(adjusted);
         }
         return {};
     }
@@ -1488,7 +1395,7 @@ namespace rachis::metal
             return std::unexpected(
                 metalSelectionError(ErrorCode::invalidState, "Metal createBindingSet requires an active device."));
         }
-        auto published = metalPublishArgumentTable(native_->device, *version, std::move(slots.elements));
+        auto published = metalPublishArgumentBuffer(native_->device, *version, std::move(slots.elements));
         if (!published)
         {
             return std::unexpected(std::move(published.error()));
@@ -1787,6 +1694,9 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "A binding set update requires at least one descriptor write."));
         }
+        if (native_)
+            for (auto& timeline : native_->timelines)
+                collectMetalQueue(timeline);
         std::shared_ptr<MetalBindingSetRecord> current;
         std::shared_ptr<MetalBindingSetVersion> previousVersion;
         {
@@ -1795,10 +1705,6 @@ namespace rachis::metal
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidState, "Metal updateBindingSet requires an active device."));
-            }
-            for (auto& timeline : native_->timelines)
-            {
-                collectMetalQueue(timeline);
             }
             auto* found = native_->bindingSets.find(set);
             if (found == nullptr)
@@ -1872,7 +1778,7 @@ namespace rachis::metal
                     ErrorCode::invalidState, "A concurrent binding set update changed the binding array."));
             }
         }
-        auto published = metalPublishArgumentTable(native_->device, *version, std::move(slots.elements));
+        auto published = metalPublishArgumentBuffer(native_->device, *version, std::move(slots.elements));
         if (!published)
         {
             return published;

@@ -3386,7 +3386,8 @@ TEST_CASE("Vulkan barriers drop pipeline stages the device has not enabled and r
     const auto physical = fakeHandle<VkPhysicalDevice>(0x14);
     const auto device = fakeHandle<VkDevice>(0x25);
     const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
-    const auto command = fakeHandle<VkCommandBuffer>(0x7001);
+    rachis::vulkan::CommandLayoutState commandState;
+    const rachis::vulkan::VulkanTrackedCommand command{fakeHandle<VkCommandBuffer>(0x7001), &commandState};
     const rachis::TextureDesc textureDesc{
         .width = 4,
         .height = 4,
@@ -3578,7 +3579,8 @@ TEST_CASE("Vulkan barriers map vertex-buffer and acceleration-structure accesses
     const auto physical = fakeHandle<VkPhysicalDevice>(0x15);
     const auto device = fakeHandle<VkDevice>(0x27);
     const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 0, .transfer = 0};
-    const auto command = fakeHandle<VkCommandBuffer>(0x7301);
+    rachis::vulkan::CommandLayoutState commandState;
+    const rachis::vulkan::VulkanTrackedCommand command{fakeHandle<VkCommandBuffer>(0x7301), &commandState};
     constexpr VkPipelineStageFlags2 vertexInputStages = VK_PIPELINE_STAGE_2_VERTEX_INPUT_BIT |
                                                         VK_PIPELINE_STAGE_2_INDEX_INPUT_BIT |
                                                         VK_PIPELINE_STAGE_2_VERTEX_ATTRIBUTE_INPUT_BIT;
@@ -3662,7 +3664,8 @@ TEST_CASE("Vulkan acceleration-structure barriers cover every enabled shader sta
     gMock = &mock;
     const auto table = makeMockDeviceTable();
     const auto device = fakeHandle<VkDevice>(0x26);
-    const auto command = fakeHandle<VkCommandBuffer>(0x7201);
+    rachis::vulkan::CommandLayoutState commandState;
+    const rachis::vulkan::VulkanTrackedCommand command{fakeHandle<VkCommandBuffer>(0x7201), &commandState};
     constexpr VkPipelineStageFlags2 computeReaders =
         VK_PIPELINE_STAGE_2_ACCELERATION_STRUCTURE_BUILD_BIT_KHR | VK_PIPELINE_STAGE_2_COMPUTE_SHADER_BIT;
     constexpr VkPipelineStageFlags2 coreGraphicsReaders =
@@ -4900,7 +4903,8 @@ TEST_CASE("Vulkan texture descriptors name the native layout of every texture la
     REQUIRE(sampledWrite != descriptorMock.imageWrites.end());
     REQUIRE(storageWrite != descriptorMock.imageWrites.end());
 
-    const auto command = fakeHandle<VkCommandBuffer>(0x7101);
+    rachis::vulkan::CommandLayoutState commandState;
+    const rachis::vulkan::VulkanTrackedCommand command{fakeHandle<VkCommandBuffer>(0x7101), &commandState};
     REQUIRE(resources
                 .textureBarrier(command,
                                 rachis::QueueType::graphics,
@@ -5825,7 +5829,7 @@ namespace
             return std::move(*acquired);
         }
 
-        [[nodiscard]] static VkCommandBuffer native(const auto& commandBuffer) noexcept
+        [[nodiscard]] static rachis::vulkan::VulkanTrackedCommand native(const auto& commandBuffer) noexcept
         {
             return static_cast<rachis::vulkan::VulkanCommandBuffer&>(*commandBuffer).native();
         }

@@ -111,7 +111,7 @@ namespace rachis::metal
     inline constexpr MTLStages kMetalRenderEncoderStages =
         MTLStageVertex | MTLStageFragment | MTLStageObject | MTLStageMesh | MTLStageTile;
 
-    inline constexpr std::uint32_t kMetalPushConstantSliceAlignment = 256;
+    inline constexpr std::uint32_t kMetalPushConstantSliceAlignment = 16;
     inline constexpr std::uint32_t kMetalPushConstantPageBytes = 16384;
 
     class MetalPointerSet final
@@ -524,7 +524,6 @@ namespace rachis::metal
         std::shared_ptr<MetalBindingPoolState> pool;
         std::shared_ptr<MetalBindingPoolVersionLease> versionLease;
         std::vector<MetalBindingSlot> slots;
-        __strong id<MTL4ArgumentTable> table;
         std::uint32_t variableDescriptorCount = 0;
         std::shared_ptr<MetalArgumentBufferNative> argumentNative;
         std::shared_ptr<MetalArgumentBufferContents> argumentContents;
@@ -543,7 +542,6 @@ namespace rachis::metal
         std::shared_ptr<MetalBindingPoolSetLease> poolSet;
         std::shared_ptr<MetalBindingPoolVersionLease> versionLease;
         std::shared_ptr<MetalArgumentBufferNative> argumentNative;
-        __strong id<MTL4ArgumentTable> table = nil;
         MetalBindingSetCommandRetention() = default;
         MetalBindingSetCommandRetention(const MetalBindingSetCommandRetention&) = delete;
         MetalBindingSetCommandRetention& operator=(const MetalBindingSetCommandRetention&) = delete;
@@ -742,7 +740,6 @@ namespace rachis::metal
     enum class MetalEncoderKind : std::uint8_t
     {
         none,
-        copy,
         compute,
         render,
     };
@@ -784,6 +781,9 @@ namespace rachis::metal
         bool pending = false;
     };
 
+    using MetalDynamicOffsets =
+        std::array<std::array<std::uint32_t, maxDynamicBufferOffsetsPerBindingSet>, maxBindingSets>;
+
     struct MetalCommandEntry final
     {
         __strong id<MTL4CommandAllocator> allocator;
@@ -805,6 +805,8 @@ namespace rachis::metal
         MetalEncoderKind encoder = MetalEncoderKind::none;
         MTLStages pendingBarrierAfterStages = static_cast<MTLStages>(0);
         MTLStages pendingBarrierBeforeStages = static_cast<MTLStages>(0);
+        MetalDynamicOffsets computeDynamicOffsets{};
+        MetalDynamicOffsets graphicsDynamicOffsets{};
         std::vector<std::shared_ptr<MetalBindingSetVersion>> boundComputeVersions;
         std::vector<std::shared_ptr<MetalBindingSetVersion>> boundGraphicsVersions;
 
@@ -984,7 +986,6 @@ namespace rachis::metal
             }
         }
 #endif
-        [[nodiscard]] Status ensureCopyEncoder();
         [[nodiscard]] Status ensureComputeEncoder();
         [[nodiscard]] Status encodeStageBarrier(MTLStages afterStages, MTLStages beforeStages);
         void endEncoders() noexcept;
@@ -1866,8 +1867,9 @@ namespace rachis::metal
                                               MTLRenderStages renderStage);
 
     [[nodiscard]] Result<std::uint32_t> metalValidatePushConstantRanges(std::span<const PushConstantRange> ranges);
-    [[nodiscard]] Status metalApplyDynamicOffsets(std::vector<std::shared_ptr<MetalBindingSetVersion>>& versions,
-                                                  std::span<const std::uint32_t> offsets);
+    [[nodiscard]] Status metalCaptureDynamicOffsets(std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
+                                                    std::span<const std::uint32_t> offsets,
+                                                    MetalDynamicOffsets& captured);
 
     struct MetalIndirectClampPipelines final
     {

@@ -480,7 +480,29 @@ namespace rachis
     {
         class BackendDevice;
         struct DeviceAccess;
+        struct InstanceState;
+        class InstanceSurfaceState;
     } // namespace detail
+
+    class InstanceSurface final
+    {
+    public:
+        InstanceSurface() noexcept = default;
+        InstanceSurface(InstanceSurface&&) noexcept = default;
+        InstanceSurface& operator=(InstanceSurface&&) noexcept = default;
+        InstanceSurface(const InstanceSurface&) = delete;
+        InstanceSurface& operator=(const InstanceSurface&) = delete;
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return surface_ != nullptr;
+        }
+
+    private:
+        std::shared_ptr<detail::InstanceState> instance_;
+        std::shared_ptr<detail::InstanceSurfaceState> surface_;
+        friend class Instance;
+        friend class Device;
+    };
 
     class Device final
     {
@@ -922,6 +944,7 @@ namespace rachis
         [[nodiscard]] Status resolveAccelerationStructureSerializationInfo(
             CommandBuffer& commandBuffer, const AccelerationStructureSerializationInfoQueryResolveDesc& desc);
         [[nodiscard]] Result<SurfaceHandle> createSurface(const SurfaceDesc& desc);
+        [[nodiscard]] Result<SurfaceHandle> attachSurface(InstanceSurface&& surface);
         [[nodiscard]] Result<SurfaceCapabilities> querySurfaceCapabilities(SurfaceHandle surface) const;
         [[nodiscard]] Status destroySurface(SurfaceHandle surface);
         [[nodiscard]] Result<SwapchainHandle> createSwapchain(const SwapchainDesc& desc);
@@ -946,10 +969,31 @@ namespace rachis
 
         std::unique_ptr<detail::BackendDevice> backend_;
 
+        std::shared_ptr<detail::InstanceState> instance_;
+        friend class Instance;
         friend Result<Device> createDevice(const DeviceDesc& desc);
         friend struct detail::DeviceAccess;
     };
 
+    class Instance final
+    {
+    public:
+        Instance() noexcept = default;
+        [[nodiscard]] explicit operator bool() const noexcept
+        {
+            return state_ != nullptr;
+        }
+        [[nodiscard]] Result<std::vector<AdapterInfo>> enumerateAdapters(
+            const InstanceSurface* surface = nullptr) const;
+        [[nodiscard]] Result<InstanceSurface> createSurface(const SurfaceDesc& desc) const;
+        [[nodiscard]] Result<Device> createDevice(std::optional<AdapterId> adapter = {}) const;
+
+    private:
+        std::shared_ptr<detail::InstanceState> state_;
+        friend Result<Instance> createInstance(const DeviceDesc&);
+    };
+
+    [[nodiscard]] Result<Instance> createInstance(const DeviceDesc& defaults = {});
     [[nodiscard]] Result<std::vector<AdapterInfo>> enumerateAdapters();
     [[nodiscard]] Result<std::vector<AdapterInfo>> enumerateAdapters(Backend backend);
     [[nodiscard]] Result<Device> createDevice(const DeviceDesc& desc = {});

@@ -240,7 +240,7 @@ namespace rachis::vulkan
             {
                 if (resources != nullptr)
                 {
-                    resources->discardCommandLayouts(entry->command);
+                    resources->discardCommandLayouts(entry->tracked());
                 }
                 entry->command = VK_NULL_HANDLE;
             }
@@ -289,9 +289,9 @@ namespace rachis::vulkan
         return std::exchange(entry_, nullptr);
     }
 
-    VkCommandBuffer VulkanCommandBuffer::native() const noexcept
+    VulkanTrackedCommand VulkanCommandBuffer::native() const noexcept
     {
-        return entry_ != nullptr ? entry_->command : VK_NULL_HANDLE;
+        return entry_ != nullptr ? entry_->tracked() : VulkanTrackedCommand{};
     }
 
     Status VulkanCommandBuffer::validateReset(bool requireIndividualOptIn) const
@@ -586,7 +586,7 @@ namespace rachis::vulkan
             const std::scoped_lock lock(owner->mutex);
             if (owner->resources != nullptr && entry->command != VK_NULL_HANDLE)
             {
-                owner->resources->discardCommandLayouts(entry->command);
+                owner->resources->discardCommandLayouts(entry->tracked());
             }
             Status reset{};
             if (entry->command != VK_NULL_HANDLE && owner->pool != VK_NULL_HANDLE)

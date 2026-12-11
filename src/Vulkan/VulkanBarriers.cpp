@@ -1397,7 +1397,7 @@ namespace rachis::vulkan
         }
     } // namespace
 
-    Status VulkanResourceAllocator::bufferBarrier(VkCommandBuffer command,
+    Status VulkanResourceAllocator::bufferBarrier(VulkanTrackedCommand command,
                                                   QueueType queueType,
                                                   const BufferBarrier& barrier,
                                                   std::vector<std::shared_ptr<void>>* retained)
@@ -1406,7 +1406,7 @@ namespace rachis::vulkan
         return resourceBarriers(command, queueType, ResourceBarrierBatch{.bufferBarriers = barriers}, retained);
     }
 
-    Status VulkanResourceAllocator::textureBarrier(VkCommandBuffer command,
+    Status VulkanResourceAllocator::textureBarrier(VulkanTrackedCommand command,
                                                    QueueType queueType,
                                                    const TextureBarrier& barrier,
                                                    std::vector<std::shared_ptr<void>>* retained)
@@ -1415,15 +1415,13 @@ namespace rachis::vulkan
         return resourceBarriers(command, queueType, ResourceBarrierBatch{.textureBarriers = barriers}, retained);
     }
 
-    const VulkanResourceAllocator::CommandLayoutState* VulkanResourceAllocator::commandLayoutState(
-        VkCommandBuffer command) const noexcept
+    const CommandLayoutState* VulkanResourceAllocator::commandLayoutState(VulkanTrackedCommand command) const noexcept
     {
         if (command == VK_NULL_HANDLE)
         {
             return nullptr;
         }
-        const auto found = commandLayouts_.find(command);
-        return found != commandLayouts_.end() ? &found->second : nullptr;
+        return command.state;
     }
 
     std::optional<TextureLayout> VulkanResourceAllocator::commandPublicLayout(const CommandLayoutState* state,
@@ -1456,7 +1454,7 @@ namespace rachis::vulkan
         state.writes.push_back(write);
     }
 
-    VkImageLayout VulkanResourceAllocator::recordedLayout(VkCommandBuffer command,
+    VkImageLayout VulkanResourceAllocator::recordedLayout(VulkanTrackedCommand command,
                                                           const TextureRecord& record,
                                                           TextureSubresource subresource) const
     {
@@ -1518,7 +1516,6 @@ namespace rachis::vulkan
                                                      std::vector<LayoutWrite>& writes)
     {
         const auto layers = record.desc.dimension == TextureDimension::texture3D ? 1U : record.desc.depthOrArrayLayers;
-        ensureTrackedLayouts(record);
         for (const auto aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT})
         {
             if ((range.aspectMask & aspect) == 0)
@@ -1538,7 +1535,7 @@ namespace rachis::vulkan
         }
     }
 
-    void VulkanResourceAllocator::stageLayout(VkCommandBuffer command,
+    void VulkanResourceAllocator::stageLayout(VulkanTrackedCommand command,
                                               TextureRecord& record,
                                               const VkImageSubresourceRange& range,
                                               VkImageLayout layout,
@@ -1546,14 +1543,14 @@ namespace rachis::vulkan
     {
         std::vector<LayoutWrite> writes;
         appendLayoutWrites(record, range, layout, publicLayout, writes);
-        auto& state = commandLayouts_[command];
+        auto& state = *command.state;
         for (const auto& write : writes)
         {
             stageLayoutWrite(state, write);
         }
     }
 
-    void VulkanResourceAllocator::recordTransferRequirementLocked(VkCommandBuffer command,
+    void VulkanResourceAllocator::recordTransferRequirementLocked(VulkanTrackedCommand command,
                                                                   TextureRecord& record,
                                                                   TextureSubresource subresource,
                                                                   VkImageLayout expectedLayout,
@@ -1564,7 +1561,6 @@ namespace rachis::vulkan
             return;
         }
         const auto layers = record.desc.dimension == TextureDimension::texture3D ? 1U : record.desc.depthOrArrayLayers;
-        ensureTrackedLayouts(record);
         const auto plane = subresource.aspect == TextureAspect::stencil ? 1U : 0U;
         const auto index = (static_cast<std::size_t>(plane) * layers + subresource.arrayLayer) * record.desc.mipLevels +
                            subresource.mipLevel;
@@ -1573,7 +1569,7 @@ namespace rachis::vulkan
             return;
         }
         const LayoutCell cell{record.submittedLayouts.get(), index};
-        auto& state = commandLayouts_[command];
+        auto& state = *command.state;
         if (state.writeIndex.contains(cell) || state.transferIndex.contains(cell))
         {
             return;
@@ -1607,7 +1603,7 @@ namespace rachis::vulkan
     }
 
     VulkanResourceAllocator::CommandLayoutMark VulkanResourceAllocator::markCommandLayoutsLocked(
-        VkCommandBuffer command) const noexcept
+        VulkanTrackedCommand command) const noexcept
     {
         const auto* state = commandLayoutState(command);
         if (state == nullptr)
@@ -1633,15 +1629,14 @@ namespace rachis::vulkan
         return state.transfers[transfer->second].expectedLayout;
     }
 
-    void VulkanResourceAllocator::rollBackCommandLayoutsLocked(VkCommandBuffer command,
+    void VulkanResourceAllocator::rollBackCommandLayoutsLocked(VulkanTrackedCommand command,
                                                                const CommandLayoutMark& mark) noexcept
     {
-        const auto found = commandLayouts_.find(command);
-        if (found == commandLayouts_.end())
+        if (!command.state)
         {
             return;
         }
-        auto& state = found->second;
+        auto& state = *command.state;
         for (auto index = mark.writes; index < state.writes.size(); ++index)
         {
             const auto& write = state.writes[index];
@@ -1667,13 +1662,13 @@ namespace rachis::vulkan
         }
     }
 
-    void VulkanResourceAllocator::recordSubresourceTransferRequirement(VkCommandBuffer command,
+    void VulkanResourceAllocator::recordSubresourceTransferRequirement(VulkanTrackedCommand command,
                                                                        TextureHandle texture,
                                                                        TextureSubresource subresource,
                                                                        VkImageLayout expectedLayout,
                                                                        validation_detail::SubresourceTransferUse use)
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         auto* record = textures_.find(texture);
         if (record == nullptr || !record->alive || record->image == VK_NULL_HANDLE)
         {
@@ -1682,17 +1677,16 @@ namespace rachis::vulkan
         recordTransferRequirementLocked(command, *record, subresource, expectedLayout, use);
     }
 
-    void VulkanResourceAllocator::noteBarrierOldLayoutLocked(VkCommandBuffer command,
+    void VulkanResourceAllocator::noteBarrierOldLayoutLocked(VulkanTrackedCommand command,
                                                              TextureRecord& record,
                                                              const VkImageSubresourceRange& range,
                                                              VkImageLayout oldLayout)
     {
-        const auto found = commandLayouts_.find(command);
-        if (found == commandLayouts_.end() || found->second.transfers.empty() || record.submittedLayouts == nullptr)
+        if (!command.state || command.state->transfers.empty() || record.submittedLayouts == nullptr)
         {
             return;
         }
-        auto& state = found->second;
+        auto& state = *command.state;
         const auto layers = record.desc.dimension == TextureDimension::texture3D ? 1U : record.desc.depthOrArrayLayers;
         for (const auto aspect : {VK_IMAGE_ASPECT_COLOR_BIT, VK_IMAGE_ASPECT_DEPTH_BIT, VK_IMAGE_ASPECT_STENCIL_BIT})
         {
@@ -1879,7 +1873,7 @@ namespace rachis::vulkan
     };
 
     Result<std::vector<VulkanResourceAllocator::CommandLayoutBridgePlan>> VulkanResourceAllocator::
-        planBatchLayoutTransitions(std::span<const VkCommandBuffer> commands) const
+        planBatchLayoutTransitions(std::span<const VulkanTrackedCommand> commands) const
     {
         const std::scoped_lock lock(mutex_);
         std::vector<CommandLayoutBridgePlan> plans(commands.size());
@@ -1906,47 +1900,40 @@ namespace rachis::vulkan
         return plans;
     }
 
-    void VulkanResourceAllocator::commitCommandLayouts(VkCommandBuffer command) noexcept
+    void VulkanResourceAllocator::commitCommandLayouts(VulkanTrackedCommand command) noexcept
     {
         const std::scoped_lock lock(mutex_);
-        if (const auto found = commandLayouts_.find(command); found != commandLayouts_.end())
-        {
-            for (const auto& write : found->second.writes)
-            {
-                applyCommittedLayout(write);
-            }
-            commandLayouts_.erase(found);
-        }
-        if (const auto images = recordedSwapchainImages_.find(command); images != recordedSwapchainImages_.end())
-        {
-            for (const auto& lease : images->second)
-            {
-                lease->markSubmitted();
-            }
-            recordedSwapchainImages_.erase(images);
-        }
+        if (!command.state)
+            return;
+        for (const auto& write : command.state->writes)
+            applyCommittedLayout(write);
+        for (const auto& lease : command.state->swapchainImages)
+            lease->markSubmitted();
+        *command.state = {};
     }
 
-    void VulkanResourceAllocator::discardCommandLayouts(VkCommandBuffer command) noexcept
+    void VulkanResourceAllocator::discardCommandLayouts(VulkanTrackedCommand command) noexcept
     {
         const std::scoped_lock lock(mutex_);
-        commandLayouts_.erase(command);
-        releaseSwapchainImagesLocked(command);
+        if (!command.state)
+            return;
+        for (const auto& lease : command.state->swapchainImages)
+            lease->releaseRecordedReference();
+        *command.state = {};
     }
 
     Status VulkanResourceAllocator::retainSwapchainImages(
-        VkCommandBuffer command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases)
+        VulkanTrackedCommand command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases)
     {
         if (std::ranges::none_of(leases, [](const auto& lease) noexcept { return lease != nullptr; }))
         {
             return {};
         }
-        const std::scoped_lock lock(mutex_);
         return retainSwapchainImagesLocked(command, leases);
     }
 
     Status VulkanResourceAllocator::retainSwapchainImagesLocked(
-        VkCommandBuffer command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases)
+        VulkanTrackedCommand command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases)
     {
         const auto referenced =
             std::ranges::count_if(leases, [](const auto& lease) noexcept { return lease != nullptr; });
@@ -1957,7 +1944,7 @@ namespace rachis::vulkan
         std::vector<std::shared_ptr<VulkanSwapchainImageLease>>* retained = nullptr;
         try
         {
-            retained = &recordedSwapchainImages_[command];
+            retained = &command.state->swapchainImages;
             detail::reserveAdditional(*retained, static_cast<std::size_t>(referenced));
         }
         catch (const std::bad_alloc&)
@@ -1986,54 +1973,28 @@ namespace rachis::vulkan
         return {};
     }
 
-    std::size_t VulkanResourceAllocator::swapchainImageReferenceMark(VkCommandBuffer command) const
+    std::size_t VulkanResourceAllocator::swapchainImageReferenceMark(VulkanTrackedCommand command) const
     {
-        const std::scoped_lock lock(mutex_);
-        const auto found = recordedSwapchainImages_.find(command);
-        return found != recordedSwapchainImages_.end() ? found->second.size() : 0U;
+        return command.state ? command.state->swapchainImages.size() : 0;
     }
 
-    void VulkanResourceAllocator::rollBackSwapchainImages(VkCommandBuffer command, std::size_t mark) noexcept
+    void VulkanResourceAllocator::rollBackSwapchainImages(VulkanTrackedCommand command, std::size_t mark) noexcept
     {
-        const std::scoped_lock lock(mutex_);
         rollBackSwapchainImagesLocked(command, mark);
     }
 
-    void VulkanResourceAllocator::rollBackSwapchainImagesLocked(VkCommandBuffer command, std::size_t mark) noexcept
+    void VulkanResourceAllocator::rollBackSwapchainImagesLocked(VulkanTrackedCommand command, std::size_t mark) noexcept
     {
-        const auto found = recordedSwapchainImages_.find(command);
-        if (found == recordedSwapchainImages_.end())
-        {
+        if (!command.state)
             return;
-        }
-        auto& retained = found->second;
-        for (auto index = mark; index < retained.size(); ++index)
+        auto& images = command.state->swapchainImages;
+        while (images.size() > mark)
         {
-            retained[index]->releaseRecordedReference();
-        }
-        if (mark < retained.size())
-        {
-            retained.resize(mark);
-        }
-        if (retained.empty())
-        {
-            recordedSwapchainImages_.erase(found);
+            images.back()->releaseRecordedReference();
+            images.pop_back();
         }
     }
 
-    void VulkanResourceAllocator::releaseSwapchainImagesLocked(VkCommandBuffer command) noexcept
-    {
-        const auto found = recordedSwapchainImages_.find(command);
-        if (found == recordedSwapchainImages_.end())
-        {
-            return;
-        }
-        for (const auto& lease : found->second)
-        {
-            lease->releaseRecordedReference();
-        }
-        recordedSwapchainImages_.erase(found);
-    }
     struct VulkanResourceAllocator::ResolvedBufferBarriers final
     {
         std::vector<VkBufferMemoryBarrier2> native;
@@ -2256,7 +2217,7 @@ namespace rachis::vulkan
         return resolved;
     }
 
-    Status VulkanResourceAllocator::validateBarrierEntryLayoutsLocked(VkCommandBuffer command,
+    Status VulkanResourceAllocator::validateBarrierEntryLayoutsLocked(VulkanTrackedCommand command,
                                                                       const ResolvedTextureBarriers& textures) const
     {
         const auto* state = commandLayoutState(command);
@@ -2295,14 +2256,14 @@ namespace rachis::vulkan
         return {};
     }
 
-    void VulkanResourceAllocator::recordBarrierLayoutTransitionsLocked(VkCommandBuffer command,
+    void VulkanResourceAllocator::recordBarrierLayoutTransitionsLocked(VulkanTrackedCommand command,
                                                                        const ResolvedTextureBarriers& textures)
     {
         if (textures.records.empty())
         {
             return;
         }
-        auto& state = commandLayouts_[command];
+        auto& state = *command.state;
         for (std::size_t index = 0; index < textures.records.size(); ++index)
         {
             const auto& barrier = textures.native[index];
@@ -2310,7 +2271,6 @@ namespace rachis::vulkan
             const auto layoutBefore = textures.layoutsBefore[index];
             const auto layoutAfter = textures.layoutsAfter[index];
             noteBarrierOldLayoutLocked(command, record, barrier.subresourceRange, barrier.oldLayout);
-            ensureTrackedLayouts(record);
             forEachLayoutCell(
                 record.desc, barrier.subresourceRange, [&](std::size_t cell, const TextureSubresource& subresource) {
                     const LayoutCell key{record.submittedLayouts.get(), cell};
@@ -2340,7 +2300,7 @@ namespace rachis::vulkan
     {
 
         std::mutex capturedBarrierMutex;
-        std::vector<VulkanCapturedBarrier>* capturedBarriers = nullptr;
+        thread_local std::vector<VulkanCapturedBarrier>* capturedBarriers = nullptr;
 
         template<typename ResolvedBuffers, typename ResolvedTextures>
         void captureResolvedBarriers(const ResolvedBuffers& buffers,
@@ -2415,7 +2375,7 @@ namespace rachis::vulkan
     }
 #endif
 
-    Status VulkanResourceAllocator::resourceBarriers(VkCommandBuffer command,
+    Status VulkanResourceAllocator::resourceBarriers(VulkanTrackedCommand command,
                                                      QueueType queueType,
                                                      const ResourceBarrierBatch& barriers,
                                                      std::vector<std::shared_ptr<void>>* retained)
@@ -2425,7 +2385,7 @@ namespace rachis::vulkan
             return valid;
         }
 
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdPipelineBarrier2 == nullptr)
         {
             return std::unexpected(Error{
@@ -2489,7 +2449,7 @@ namespace rachis::vulkan
         return {};
     }
 
-    Status VulkanResourceAllocator::activateBufferAlias(VkCommandBuffer command,
+    Status VulkanResourceAllocator::activateBufferAlias(VulkanTrackedCommand command,
                                                         QueueType queueType,
                                                         const BufferAliasActivation& activation,
                                                         std::vector<std::shared_ptr<void>>* retained)
@@ -2510,7 +2470,7 @@ namespace rachis::vulkan
             return enabled;
         }
 
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdPipelineBarrier2 == nullptr)
         {
             return std::unexpected(Error{
@@ -2572,7 +2532,7 @@ namespace rachis::vulkan
         return {};
     }
 
-    Status VulkanResourceAllocator::activateTextureAlias(VkCommandBuffer command,
+    Status VulkanResourceAllocator::activateTextureAlias(VulkanTrackedCommand command,
                                                          QueueType queueType,
                                                          const TextureAliasActivation& activation,
                                                          std::vector<std::shared_ptr<void>>* retained)
@@ -2593,7 +2553,7 @@ namespace rachis::vulkan
             return enabled;
         }
 
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdPipelineBarrier2 == nullptr)
         {
             return std::unexpected(Error{

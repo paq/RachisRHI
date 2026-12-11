@@ -874,7 +874,8 @@ namespace rachis::metal
 
     std::optional<Error> MetalDevice::deviceLossError() const
     {
-        if (native_ == nullptr)
+        if (native_ == nullptr ||
+            native_->operationalState.load(std::memory_order_acquire) != DeviceOperationalState::lost)
         {
             return std::nullopt;
         }

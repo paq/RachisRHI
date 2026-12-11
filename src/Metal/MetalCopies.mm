@@ -569,7 +569,7 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument, "The captured binding set has no buffer range large enough to copy."));
         }
-        auto prepared = native->ensureCopyEncoder();
+        auto prepared = native->ensureComputeEncoder();
         if (!prepared)
         {
             return prepared;
@@ -769,7 +769,7 @@ namespace rachis::metal
         {
             return retainedDestination;
         }
-        auto prepared = native->ensureCopyEncoder();
+        auto prepared = native->ensureComputeEncoder();
         if (!prepared)
         {
             return prepared;
@@ -975,7 +975,7 @@ namespace rachis::metal
             {
                 return reserved;
             }
-            auto prepared = native.ensureCopyEncoder();
+            auto prepared = native.ensureComputeEncoder();
             if (!prepared)
             {
                 return prepared;
@@ -1124,7 +1124,7 @@ namespace rachis::metal
             {
                 return reserved;
             }
-            auto prepared = native.ensureCopyEncoder();
+            auto prepared = native.ensureComputeEncoder();
             if (!prepared)
             {
                 return prepared;
@@ -1347,7 +1347,7 @@ namespace rachis::metal
             {
                 return reserved;
             }
-            auto prepared = native.ensureCopyEncoder();
+            auto prepared = native.ensureComputeEncoder();
             if (!prepared)
             {
                 return prepared;
