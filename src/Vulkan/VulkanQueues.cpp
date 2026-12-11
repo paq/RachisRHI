@@ -8,6 +8,9 @@
 #define NOMINMAX
 #endif
 #include <Windows.h>
+#elif defined(__linux__)
+#include <cerrno>
+#include <fcntl.h>
 #endif
 #ifdef DeviceCapabilities
 #undef DeviceCapabilities
@@ -804,13 +807,17 @@ namespace rachis::vulkan
                 .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE,
                 .initialValue = initialValue,
             };
-#ifdef _WIN32
+#if defined(_WIN32) || defined(__linux__)
             VkExportSemaphoreCreateInfo exportInfo{
                 .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
                 .pNext = {},
+#ifdef _WIN32
                 .handleTypes = static_cast<VkExternalSemaphoreHandleTypeFlags>(
                     exportType_ == SharedHandleType::windowsD3D12 ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
                                                                   : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT),
+#else
+                .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+#endif
             };
             if (exportable)
             {
@@ -1941,6 +1948,8 @@ namespace rachis::vulkan
             return handle;
         }
 
+#endif
+#if defined(_WIN32) || defined(__linux__)
         [[nodiscard]] Result<VkSemaphore> importSharedTimelineSemaphore(SharedTimelinePointView point)
         {
             VkSemaphoreTypeCreateInfo typeInfo{
@@ -1961,6 +1970,7 @@ namespace rachis::vulkan
                 return std::unexpected(makeVulkanError(
                     vulkanResultErrorCode(created), created, "vkCreateSemaphore(shared timeline import)"));
             }
+#ifdef _WIN32
             const VkImportSemaphoreWin32HandleInfoKHR importInfo{
                 .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_WIN32_HANDLE_INFO_KHR,
                 .pNext = {},
@@ -1973,6 +1983,27 @@ namespace rachis::vulkan
                 .name = {},
             };
             const auto importedResult = table_->vkImportSemaphoreWin32HandleKHR(device_, &importInfo);
+            constexpr auto importOperation = "vkImportSemaphoreWin32HandleKHR";
+#else
+            const int duplicate = ::fcntl(static_cast<int>(point.handle.value), F_DUPFD_CLOEXEC, 0);
+            if (duplicate < 0)
+            {
+                const auto error = errno;
+                table_->vkDestroySemaphore(device_, imported, nullptr);
+                return std::unexpected(Error{ErrorCode::nativeFailure, error, "Could not duplicate the timeline FD."});
+            }
+            auto owned = SharedHandle::adopt({SharedHandleType::posixFd, static_cast<std::uintptr_t>(duplicate)});
+            const VkImportSemaphoreFdInfoKHR importInfo{
+                .sType = VK_STRUCTURE_TYPE_IMPORT_SEMAPHORE_FD_INFO_KHR,
+                .semaphore = imported,
+                .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+                .fd = duplicate,
+            };
+            const auto importedResult = table_->vkImportSemaphoreFdKHR(device_, &importInfo);
+            if (importedResult == VK_SUCCESS)
+                static_cast<void>(owned.release());
+            constexpr auto importOperation = "vkImportSemaphoreFdKHR";
+#endif
             if (importedResult != VK_SUCCESS)
             {
                 table_->vkDestroySemaphore(device_, imported, nullptr);
@@ -1980,7 +2011,7 @@ namespace rachis::vulkan
                                                            ? ErrorCode::invalidArgument
                                                            : vulkanResultErrorCode(importedResult),
                                                        importedResult,
-                                                       "vkImportSemaphoreWin32HandleKHR"));
+                                                       importOperation));
             }
             return imported;
         }
@@ -2035,12 +2066,29 @@ namespace rachis::vulkan
     public:
         [[nodiscard]] Result<SharedTimelinePoint> exportTimelinePoint(TimelinePoint point)
         {
-#ifndef _WIN32
+#if defined(__linux__)
+            if (!exportableTimelines_ || !table_ || !table_->vkGetSemaphoreFdKHR)
+                return std::unexpected(
+                    Error{ErrorCode::unsupported, 0, "This Vulkan device cannot export timeline FDs."});
+            if (auto valid = checkSubmittedPoint(point); !valid)
+                return std::unexpected(std::move(valid.error()));
+            const VkSemaphoreGetFdInfoKHR info{
+                .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_FD_INFO_KHR,
+                .semaphore = queue(point.queueType()).timeline,
+                .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT,
+            };
+            int fd = -1;
+            const auto result = table_->vkGetSemaphoreFdKHR(device_, &info, &fd);
+            if (result != VK_SUCCESS)
+                return std::unexpected(makeVulkanError(vulkanResultErrorCode(result), result, "vkGetSemaphoreFdKHR"));
+            return SharedTimelinePoint{
+                SharedHandle::adopt({SharedHandleType::posixFd, static_cast<std::uintptr_t>(fd)}), point.value()};
+#elif !defined(_WIN32)
             static_cast<void>(point);
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
-                "exportTimelinePoint uses Windows NT handles. Linux FD sharing is not implemented.",
+                "exportTimelinePoint requires native external-semaphore support on this platform.",
             });
 #else
             if (!exportableTimelines_ || table_ == nullptr || table_->vkGetSemaphoreWin32HandleKHR == nullptr)
@@ -2090,17 +2138,24 @@ namespace rachis::vulkan
         [[nodiscard]] Result<TimelinePoint> enqueueSharedTimelineWait(QueueType queueType,
                                                                       SharedTimelinePointView point)
         {
-#ifndef _WIN32
+#if !defined(_WIN32) && !defined(__linux__)
             static_cast<void>(queueType);
             static_cast<void>(point);
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
-                "enqueueSharedTimelineWait uses Windows NT handles. Linux FD sharing is not implemented.",
+                "enqueueSharedTimelineWait requires native external-semaphore support on this platform.",
             });
 #else
-            if (!exportableTimelines_ || table_ == nullptr || table_->vkImportSemaphoreWin32HandleKHR == nullptr ||
-                table_->vkQueueSubmit2 == nullptr)
+#ifdef _WIN32
+            const bool canImport = table_ && table_->vkImportSemaphoreWin32HandleKHR;
+            const bool validType =
+                point.handle.type == SharedHandleType::windowsNt || point.handle.type == SharedHandleType::windowsD3D12;
+#else
+            const bool canImport = table_ && table_->vkImportSemaphoreFdKHR;
+            const bool validType = point.handle.type == SharedHandleType::posixFd;
+#endif
+            if (!exportableTimelines_ || !canImport || !table_->vkQueueSubmit2)
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
@@ -2108,22 +2163,22 @@ namespace rachis::vulkan
                     "enqueueSharedTimelineWait is not implemented on the Vulkan backend yet.",
                 });
             }
-            if (!isValidQueueType(queueType) || !point.isValid() ||
+            if (!isValidQueueType(queueType) || !point.isValid() || !validType ||
                 point.value == std::numeric_limits<std::uint64_t>::max())
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
-                    "A shared timeline wait requires a valid queue and Windows NT fence/value pair.",
+                    "A shared timeline wait requires a valid queue and native timeline handle/value pair.",
                 });
             }
 
+            auto keepAlive = std::make_shared<ImportedSemaphoreKeepAlive>();
             auto imported = importSharedTimelineSemaphore(point);
             if (!imported)
             {
                 return std::unexpected(std::move(imported.error()));
             }
-            auto keepAlive = std::make_shared<ImportedSemaphoreKeepAlive>();
             keepAlive->device = device_;
             keepAlive->table = table_;
             keepAlive->semaphore = *imported;

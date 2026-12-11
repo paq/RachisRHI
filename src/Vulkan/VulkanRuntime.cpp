@@ -1977,8 +1977,10 @@ namespace rachis::vulkan
                    (imageFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
         }
 
-        [[nodiscard]] bool canShareTimelineSemaphoresAsWin32Handles(
-            const PhysicalDeviceProbe& device, VkExternalSemaphoreHandleTypeFlagBits handleType) noexcept
+#endif
+#if defined(VK_KHR_external_semaphore_win32) || defined(__linux__)
+        [[nodiscard]] bool canShareTimelineSemaphores(const PhysicalDeviceProbe& device,
+                                                      VkExternalSemaphoreHandleTypeFlagBits handleType) noexcept
         {
             VkSemaphoreTypeCreateInfo semaphoreType{
                 .sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
@@ -2001,7 +2003,7 @@ namespace rachis::vulkan
         }
 #endif
 
-        void recordWin32SharedHandles(VulkanPhysicalDeviceRecord& record, const PhysicalDeviceProbe& device) noexcept
+        void recordSharedHandles(VulkanPhysicalDeviceRecord& record, const PhysicalDeviceProbe& device) noexcept
         {
 #if defined(VK_KHR_external_memory_win32) && defined(VK_KHR_external_semaphore_win32)
             const auto& table = device.instanceTable;
@@ -2020,11 +2022,16 @@ namespace rachis::vulkan
                 table.vkGetPhysicalDeviceExternalSemaphoreProperties)
             {
                 record.d3d12SharedTimelines =
-                    canShareTimelineSemaphoresAsWin32Handles(device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT);
+                    canShareTimelineSemaphores(device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT);
                 record.sharedTimelineHandles =
-                    record.d3d12SharedTimelines || canShareTimelineSemaphoresAsWin32Handles(
-                                                       device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT);
+                    record.d3d12SharedTimelines ||
+                    canShareTimelineSemaphores(device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT);
             }
+#elif defined(__linux__)
+            record.sharedTimelineHandles =
+                hasExtension(device.extensions, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) &&
+                device.instanceTable.vkGetPhysicalDeviceExternalSemaphoreProperties &&
+                canShareTimelineSemaphores(device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_FD_BIT);
 #else
             static_cast<void>(record);
             static_cast<void>(device);
@@ -2269,7 +2276,7 @@ namespace rachis::vulkan
             recordRayTracingSupport(record, device);
             recordSubgroupSupport(record, properties);
 
-            recordWin32SharedHandles(record, device);
+            recordSharedHandles(record, device);
 
             reportDeviceExtensions(record.report, *extensions);
             ReportedExtensionFeatures extensionFeatures{};
@@ -2561,6 +2568,8 @@ namespace rachis::vulkan
 #endif
 #ifdef VK_KHR_external_semaphore_win32
             appendIf(names, record.sharedTimelineHandles, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);
+#elif defined(__linux__)
+            appendIf(names, record.sharedTimelineHandles, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME);
 #endif
 #ifdef VK_KHR_calibrated_timestamps
             appendIf(names, record.calibratedTimestampsKhr, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);

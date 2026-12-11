@@ -735,7 +735,6 @@ TEST_CASE("headless Vulkan devices create and destroy repeatedly", "[size:medium
         CHECK_FALSE((capabilities.indirectRayDispatch && !capabilities.rayTracing));
         CHECK((capabilities.rayTracingLimits.shaderGroupHandleSize != 0) == capabilities.rayTracing);
         CHECK(capabilities.sharedTextureHandles == capabilities.sharedBufferHandles);
-        CHECK(capabilities.sharedTextureHandles == capabilities.sharedTimelineHandles);
 
         const auto graphics = created->queueProperties(rachis::QueueType::graphics);
         CHECK(graphics.timestampQueries);

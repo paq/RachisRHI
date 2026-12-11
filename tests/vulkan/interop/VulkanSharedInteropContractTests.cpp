@@ -551,6 +551,35 @@ namespace
 
 } // namespace
 
+#ifdef __linux__
+TEST_CASE("Vulkan timeline FDs can be imported repeatedly and closed before a cross-device wait completes",
+          "[size:medium][rhi][vulkan][interop][timeline]")
+{
+    auto producer = rachis::createDevice(vulkanDesc());
+    auto consumer = rachis::createDevice(vulkanDesc());
+    if (rachis::test::skipWithoutCreatedDevice(producer) || rachis::test::skipWithoutCreatedDevice(consumer))
+        return;
+    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(*producer).sharedTimelineHandles &&
+                                                rachis::test::requireCapabilities(*consumer).sharedTimelineHandles,
+                                            "opaque timeline FDs"))
+        return;
+    auto command = rachis::test::acquireCommandBuffer(*producer, rachis::QueueType::graphics);
+    REQUIRE(command);
+    auto submitted = producer->submit(std::move(*command));
+    REQUIRE(submitted);
+    auto external = producer->exportTimelinePoint(*submitted);
+    REQUIRE(external);
+    CHECK(external->handle.view().type == rachis::SharedHandleType::posixFd);
+    auto first = consumer->enqueueSharedTimelineWait(rachis::QueueType::compute, external->view());
+    REQUIRE(first);
+    auto second = consumer->enqueueSharedTimelineWait(rachis::QueueType::copy, external->view());
+    REQUIRE(second);
+    external->handle.reset();
+    REQUIRE(consumer->wait(*first));
+    REQUIRE(consumer->wait(*second));
+}
+#endif
+
 TEST_CASE("Vulkan shared buffers use explicit cross-device timeline handoffs",
           "[size:medium][rhi][vulkan][interop][buffer][timeline]")
 {
