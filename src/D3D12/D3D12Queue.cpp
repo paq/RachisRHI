@@ -1422,10 +1422,6 @@ namespace rachis::d3d12
         [[nodiscard]] HRESULT enqueueSparseMappingDependencyWaits(QueueState& mappingState,
                                                                   std::span<const TimelinePoint> dependencies);
 
-        [[nodiscard]] SparseMappingSubmission relaySparseMappingPublication(QueueState& mappingState,
-                                                                            QueueState& publicationState,
-                                                                            TimelinePoint mappingPublication);
-
         struct SparseTileBatchGroup final
         {
             ID3D12Resource* resource = nullptr;
@@ -1454,7 +1450,6 @@ namespace rachis::d3d12
 
         [[nodiscard]] Result<SparseMappingSubmission> enqueueSparseMappingsLocked(
             QueueState& mappingState,
-            QueueState& publicationState,
             const PreparedSparseTileBatches& preparedBatches,
             std::span<const TimelinePoint> dependencies,
             const std::shared_ptr<void>& owner);
@@ -3739,41 +3734,8 @@ namespace rachis::d3d12
         return S_OK;
     }
 
-    QueueManager::SparseMappingSubmission QueueManager::Impl::relaySparseMappingPublication(
-        QueueState& mappingState, QueueState& publicationState, TimelinePoint mappingPublication)
-    {
-        HRESULT publicationResult = publicationState.queue->Wait(mappingState.fence.Get(), mappingPublication.value());
-        if (FAILED(publicationResult))
-        {
-            quarantinePendingRetention(mappingState);
-            return SparseMappingSubmission{
-                .publication = mappingPublication,
-                .failure = nativeError(
-                    ErrorCode::deviceLost, publicationResult, "ID3D12CommandQueue::Wait(sparse mapping publication)"),
-            };
-        }
-        publicationState.hasUnpublishedWork = true;
-        const auto publicationValue = publicationState.nextFenceValue++;
-        publicationResult = publicationState.queue->Signal(publicationState.fence.Get(), publicationValue);
-        if (FAILED(publicationResult))
-        {
-            quarantinePendingRetention(mappingState);
-            return SparseMappingSubmission{
-                .publication = mappingPublication,
-                .failure = nativeError(
-                    ErrorCode::deviceLost, publicationResult, "ID3D12CommandQueue::Signal(sparse mapping publication)"),
-            };
-        }
-        publicationState.hasUnpublishedWork = false;
-        publicationState.lastSubmittedValue.store(publicationValue, std::memory_order_release);
-        return SparseMappingSubmission{
-            .publication = detail::TimelinePointAccess::make(publicationState.type, publicationValue, deviceToken),
-        };
-    }
-
     Result<QueueManager::SparseMappingSubmission> QueueManager::Impl::enqueueSparseMappingsLocked(
         QueueState& mappingState,
-        QueueState& publicationState,
         const PreparedSparseTileBatches& preparedBatches,
         std::span<const TimelinePoint> dependencies,
         const std::shared_ptr<void>& owner)
@@ -3789,13 +3751,12 @@ namespace rachis::d3d12
                 });
             }
         }
-        if (!hasUnreservedTimelineSlot(mappingState) ||
-            (&publicationState != &mappingState && !hasUnreservedTimelineSlot(publicationState)))
+        if (!hasUnreservedTimelineSlot(mappingState))
         {
             return std::unexpected(Error{
                 ErrorCode::resourceExhausted,
                 0,
-                "The mapping or publication queue timeline is exhausted and cannot represent a sparse update.",
+                "The sparse mapping queue timeline is exhausted and cannot represent a sparse update.",
             });
         }
 
@@ -3833,11 +3794,7 @@ namespace rachis::d3d12
         mappingState.lastSubmittedValue.store(mappingValue, std::memory_order_release);
         mappingState.pendingRetentions.back().fenceValue = mappingValue;
         const auto mappingPublication = detail::TimelinePointAccess::make(mappingState.type, mappingValue, deviceToken);
-        if (&publicationState == &mappingState)
-        {
-            return SparseMappingSubmission{.publication = mappingPublication};
-        }
-        return relaySparseMappingPublication(mappingState, publicationState, mappingPublication);
+        return SparseMappingSubmission{.publication = mappingPublication};
     }
 
     Result<QueueManager::SparseMappingSubmission> QueueManager::enqueueSparseMappings(
@@ -3865,17 +3822,9 @@ namespace rachis::d3d12
             return std::unexpected(std::move(preparedBatches.error()));
         }
 
-        auto& mappingState = impl_->queue(QueueType::graphics);
-        auto& publicationState = impl_->queue(queueType);
-        if (&publicationState == &mappingState)
-        {
-            const std::scoped_lock submissionLock(mappingState.submissionMutex);
-            return impl_->enqueueSparseMappingsLocked(
-                mappingState, publicationState, *preparedBatches, dependencies, owner);
-        }
-        const std::scoped_lock submissionLocks(mappingState.submissionMutex, publicationState.submissionMutex);
-        return impl_->enqueueSparseMappingsLocked(
-            mappingState, publicationState, *preparedBatches, dependencies, owner);
+        auto& mappingState = impl_->queue(queueType);
+        const std::scoped_lock submissionLock(mappingState.submissionMutex);
+        return impl_->enqueueSparseMappingsLocked(mappingState, *preparedBatches, dependencies, owner);
     }
 
     Result<ResidencyState> QueueManager::residencyState(
