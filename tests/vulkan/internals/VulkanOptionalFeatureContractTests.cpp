@@ -544,9 +544,8 @@ namespace rachis::vulkan
                                device,
                                &table,
                                &resources,
-                               &queues,
+                               queues,
                                0,
-                               nativeQueues.graphics,
                                strategy,
                                false);
 
