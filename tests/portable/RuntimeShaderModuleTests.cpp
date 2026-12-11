@@ -5,6 +5,7 @@
 
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <array>
 #include <bit>
 #include <cstddef>
@@ -114,7 +115,11 @@ namespace
             auto& sizes = layout.poolSizes.emplace_back();
             for (const auto& entry : entries)
             {
-                sizes.push_back({.type = entry.type, .descriptorCount = entry.count});
+                auto size = std::ranges::find(sizes, entry.type, &rachis::BindingPoolSize::type);
+                if (size == sizes.end())
+                    sizes.push_back({.type = entry.type, .descriptorCount = entry.count});
+                else
+                    size->descriptorCount += entry.count;
             }
         }
         auto pipelineLayout = device.createPipelineLayout({
@@ -230,11 +235,12 @@ namespace
         CHECK(device.destroyTexture(target.texture).has_value());
     }
 
-    [[nodiscard]] std::array<std::uint8_t, 4> drawAndReadCenter(rachis::Device& device,
-                                                                rachis::PipelineHandle pipeline,
-                                                                rachis::BindingSetHandle set,
-                                                                std::span<const std::byte> push,
-                                                                const ColorTarget& target)
+    [[nodiscard]] std::array<std::uint8_t, 4> drawAndReadPixel(rachis::Device& device,
+                                                               rachis::PipelineHandle pipeline,
+                                                               rachis::BindingSetHandle set,
+                                                               std::span<const std::byte> push,
+                                                               const ColorTarget& target,
+                                                               std::uint32_t row = targetSize / 2)
     {
         auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
         REQUIRE(command.has_value());
@@ -255,7 +261,8 @@ namespace
         REQUIRE(device.beginRendering(*command, {.colorAttachments = attachment}).has_value());
         REQUIRE(device.bindGraphicsPipeline(*command, pipeline).has_value());
         REQUIRE(device.bindGraphicsBindingSet(*command, 0, set).has_value());
-        REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, push).has_value());
+        if (!push.empty())
+            REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, push).has_value());
         REQUIRE(device
                     .setViewport(*command,
                                  {.width = static_cast<float>(targetSize), .height = static_cast<float>(targetSize)})
@@ -287,7 +294,7 @@ namespace
 
         std::vector<std::byte> bytes(target.layout.requiredBufferSize);
         REQUIRE(device.readBuffer(target.readback, 0, bytes).has_value());
-        const auto offset = static_cast<std::size_t>(targetSize / 2) * target.layout.bytesPerRow + (targetSize / 2) * 4;
+        const auto offset = static_cast<std::size_t>(row) * target.layout.bytesPerRow + (targetSize / 2) * 4;
         return {std::to_integer<std::uint8_t>(bytes[offset]),
                 std::to_integer<std::uint8_t>(bytes[offset + 1]),
                 std::to_integer<std::uint8_t>(bytes[offset + 2]),
@@ -561,8 +568,8 @@ TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specializa
 
         const auto target = createColorTarget(device);
         const auto push = std::as_bytes(std::span{bias});
-        CHECK(near(drawAndReadCenter(device, unscaled, set.set, push, target), {230, 153, 128, 255}));
-        CHECK(near(drawAndReadCenter(device, scaled, set.set, push, target), {128, 102, 102, 128}));
+        CHECK(near(drawAndReadPixel(device, unscaled, set.set, push, target), {230, 153, 128, 255}));
+        CHECK(near(drawAndReadPixel(device, scaled, set.set, push, target), {128, 102, 102, 128}));
 
         destroyColorTarget(device, target);
         CHECK(device.destroyPipeline(scaled).has_value());
@@ -822,5 +829,86 @@ kernel void fill(constant Params& params [[buffer(2)]],
     CHECK(wrongMslDefaultModule.error().code == rachis::ErrorCode::invalidArgument);
 
     CHECK(device.destroyShaderModule(*module).has_value());
+}
+#endif
+
+#if defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
+TEST_CASE("Metal runtime SPIR-V reads a stored subpass input at the fragment coordinate",
+          "[size:large][rhi][metal][runtime-shader]")
+{
+    using namespace rachis;
+    auto created = createDevice({.backend = Backend::metal, .validation = ValidationLevel::standard});
+    REQUIRE(created);
+    auto& device = *created;
+    auto vertexDesc = spirvModule(ShaderStage::vertex, spirvBytes(spirv::subpassVertex), "Upper half VS");
+    auto vertex = device.createShaderModule(vertexDesc);
+    auto pixel =
+        device.createShaderModule(spirvModule(ShaderStage::pixel, spirvBytes(spirv::subpassPixel), "Input PS"));
+    REQUIRE(vertex);
+    if (!pixel)
+        FAIL(pixel.error().message);
+    const auto layout = createDerivedLayout(device, std::array{*vertex, *pixel});
+    auto previous = device.createTexture({.width = targetSize,
+                                          .height = targetSize,
+                                          .format = Format::rgba8Unorm,
+                                          .usage = TextureUsage::sampled | TextureUsage::renderTarget});
+    REQUIRE(previous);
+    auto input = device.createTextureView({.texture = *previous});
+    auto output = device.createTextureView({.texture = *previous, .usage = TextureViewUsage::renderTarget});
+    REQUIRE(input);
+    REQUIRE(output);
+    auto command = rachis::test::acquireCommandBuffer(device, QueueType::graphics);
+    REQUIRE(command);
+    REQUIRE(device.textureBarrier(*command,
+                                  {.texture = *previous,
+                                   .stagesAfter = PipelineStage::renderTarget,
+                                   .accessAfter = Access::renderTarget,
+                                   .layoutAfter = TextureLayout::renderTarget}));
+    const std::array clear{
+        ColorAttachment{.view = *output, .loadOperation = LoadOperation::clear, .clearValue = {0, 1, 0, 1}}};
+    REQUIRE(device.beginRendering(*command, {.colorAttachments = clear}));
+    REQUIRE(device.endRendering(*command));
+    REQUIRE(device.textureBarrier(*command,
+                                  {.texture = *previous,
+                                   .stagesBefore = PipelineStage::renderTarget,
+                                   .stagesAfter = PipelineStage::pixelShader,
+                                   .accessBefore = Access::renderTarget,
+                                   .accessAfter = Access::shaderResource,
+                                   .layoutBefore = TextureLayout::renderTarget,
+                                   .layoutAfter = TextureLayout::shaderResource}));
+    auto point = device.submit(std::move(*command));
+    REQUIRE(point);
+    REQUIRE(device.wait(*point));
+    const std::array white{1.F, 1.F, 1.F, 1.F};
+    const auto tint = createUploadBuffer(device, std::as_bytes(std::span{white}), "Tint");
+    auto sampler = device.createSampler({});
+    REQUIRE(sampler);
+    const std::array writes{BindingWrite{.binding = 4, .resource = *input},
+                            BindingWrite{.binding = 5, .resource = *input},
+                            BindingWrite{.binding = 0x80000005U, .resource = *sampler},
+                            BindingWrite{.binding = 13, .resource = BufferBinding{.buffer = tint}}};
+    const auto set = createSet(device, layout, 0, writes);
+    const std::array colors{ColorTargetState{.format = Format::rgba8Unorm}};
+    auto pipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
+                                                   .vertexShader = *vertex,
+                                                   .pixelShader = *pixel,
+                                                   .cullMode = CullMode::none,
+                                                   .colorTargets = colors});
+    if (!pipeline)
+        FAIL(pipeline.error().message);
+    const auto target = createColorTarget(device);
+    CHECK(near(drawAndReadPixel(device, *pipeline, set.set, {}, target, targetSize / 4), {0, 255, 0, 255}));
+    vertexDesc.flipMetalSpirvVertexY = true;
+    auto flipped = device.createShaderModule(vertexDesc);
+    REQUIRE(flipped);
+    auto flippedPipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
+                                                          .vertexShader = *flipped,
+                                                          .pixelShader = *pixel,
+                                                          .cullMode = CullMode::none,
+                                                          .colorTargets = colors});
+    REQUIRE(flippedPipeline);
+    CHECK(near(drawAndReadPixel(device, *flippedPipeline, set.set, {}, target, targetSize / 4), {0, 0, 0, 0}));
+    CHECK(near(drawAndReadPixel(device, *flippedPipeline, set.set, {}, target, 3 * targetSize / 4), {0, 255, 0, 255}));
+    CHECK(device.diagnosticCounts().errors == 0);
 }
 #endif

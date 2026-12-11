@@ -54,7 +54,8 @@ namespace rachis::vulkan
                                         const VulkanQueueHandles& queues,
                                         std::uint64_t deviceToken,
                                         bool exportableTimelines = false,
-                                        const VulkanInstanceTable* instanceTable = nullptr) noexcept;
+                                        const VulkanInstanceTable* instanceTable = nullptr,
+                                        bool d3d12 = false) noexcept;
         void shutdown() noexcept;
 
         [[nodiscard]] Result<TimelinePoint> submit(

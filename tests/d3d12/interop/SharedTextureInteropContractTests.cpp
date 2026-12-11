@@ -249,7 +249,7 @@ TEST_CASE("shared texture imports reject INVALID_HANDLE_VALUE and unknown handle
     constexpr auto invalidHandleValue = std::numeric_limits<std::uintptr_t>::max();
     const std::array rejected{
         rachis::SharedHandleView{.type = rachis::SharedHandleType::windowsNt, .value = invalidHandleValue},
-        rachis::SharedHandleView{.type = static_cast<rachis::SharedHandleType>(2), .value = invalidHandleValue},
+        rachis::SharedHandleView{.type = static_cast<rachis::SharedHandleType>(0xff), .value = invalidHandleValue},
     };
     for (const auto handle : rejected)
     {

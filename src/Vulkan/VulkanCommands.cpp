@@ -276,7 +276,7 @@ namespace rachis::vulkan
 
     detail::RecordingStateLock VulkanCommandBuffer::lockRecordingState() const
     {
-        return detail::RecordingStateLock::lockPool(owner_);
+        return owner_ ? detail::RecordingStateLock(owner_->mutex) : detail::RecordingStateLock{};
     }
 
     VulkanCommandEntry* VulkanCommandBuffer::release() noexcept

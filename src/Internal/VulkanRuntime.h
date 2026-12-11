@@ -183,6 +183,8 @@ namespace rachis::vulkan
         bool calibratedTimestampsKhr = false;
         bool fragmentStoresAndAtomics = false;
         bool fragmentShaderPixelInterlock = false;
+        bool d3d12SharedHandles = false;
+        bool d3d12SharedTimelines = false;
         bool sharedBufferHandles = false;
         bool sharedTextureHandles = false;
         bool sharedTimelineHandles = false;

@@ -921,7 +921,7 @@ namespace
         {
             probe_->requester = std::this_thread::get_id();
             probe_->requested.store(true, std::memory_order_release);
-            return rachis::detail::RecordingStateLock(probe_->mutex);
+            return rachis::detail::RecordingStateLock(*probe_->mutex);
         }
 
     private:
@@ -1532,9 +1532,9 @@ TEST_CASE("Device frontend validates viewports, scissors, blend constants, push 
 
     CHECK(device.setViewports(cb, {}).error().code == ErrorCode::invalidArgument);
     CHECK(device.setViewports(cb, threeDefaultViewports).error().code == ErrorCode::unsupported);
-    raw->name = "Metal";
+    raw->adapter.backend = rachis::Backend::metal;
     CHECK(device.setViewports(cb, threeDefaultViewports).error().code == ErrorCode::invalidArgument);
-    raw->name = "Tracking";
+    raw->adapter.backend = rachis::Backend::vulkan;
     CHECK(device.setViewport(cb, Viewport{.width = 0.0F, .height = 8.0F}).error().code == ErrorCode::invalidArgument);
     CHECK(device.setViewport(cb, Viewport{.width = 8.0F, .height = -1.0F}).error().code == ErrorCode::invalidArgument);
     CHECK(device.setViewport(cb, Viewport{.x = std::numeric_limits<float>::infinity(), .width = 8.0F, .height = 8.0F})
@@ -1549,9 +1549,9 @@ TEST_CASE("Device frontend validates viewports, scissors, blend constants, push 
 
     CHECK(device.setScissors(cb, {}).error().code == ErrorCode::invalidArgument);
     CHECK(device.setScissors(cb, threeScissors).error().code == ErrorCode::unsupported);
-    raw->name = "Metal";
+    raw->adapter.backend = rachis::Backend::metal;
     CHECK(device.setScissors(cb, threeScissors).error().code == ErrorCode::invalidArgument);
-    raw->name = "Tracking";
+    raw->adapter.backend = rachis::Backend::vulkan;
     CHECK(device.setScissor(cb, ScissorRect{.x = -1, .width = 4, .height = 4}).error().code ==
           ErrorCode::invalidArgument);
     CHECK(device.setScissor(cb, ScissorRect{.width = 0, .height = 4}).error().code == ErrorCode::invalidArgument);

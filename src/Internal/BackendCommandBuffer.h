@@ -474,45 +474,8 @@ namespace rachis::detail
         custom,
     };
 
-    class RecordingStateLock final
-    {
-    public:
-        RecordingStateLock() noexcept = default;
-
-        explicit RecordingStateLock(std::shared_ptr<std::mutex> mutex) : mutex_(std::move(mutex))
-        {
-            if (mutex_ != nullptr)
-            {
-                lock_ = std::unique_lock<std::mutex>(*mutex_);
-            }
-        }
-
-        ~RecordingStateLock() = default;
-        RecordingStateLock(RecordingStateLock&&) noexcept = default;
-        RecordingStateLock& operator=(RecordingStateLock&&) = delete;
-        RecordingStateLock(const RecordingStateLock&) = delete;
-        RecordingStateLock& operator=(const RecordingStateLock&) = delete;
-
-        template<typename Pool>
-        [[nodiscard]] static RecordingStateLock lockPool(std::shared_ptr<Pool> pool)
-        {
-            if (pool == nullptr)
-            {
-                return {};
-            }
-            auto* const mutex = &pool->mutex;
-            return RecordingStateLock(std::shared_ptr<std::mutex>(std::move(pool), mutex));
-        }
-
-        [[nodiscard]] bool ownsLock() const noexcept
-        {
-            return lock_.owns_lock();
-        }
-
-    private:
-        std::shared_ptr<std::mutex> mutex_;
-        std::unique_lock<std::mutex> lock_;
-    };
+    // Each command buffer owns its pool for the lifetime of this scoped lock.
+    using RecordingStateLock = std::unique_lock<std::mutex>;
 
     class BackendCommandBuffer
     {

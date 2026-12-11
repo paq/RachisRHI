@@ -25,7 +25,7 @@ namespace rachis
         void closeSharedHandle(SharedHandleView handle) noexcept
         {
 #ifdef _WIN32
-            if (handle.type == SharedHandleType::windowsNt && handle.isValid())
+            if (handle.isValid())
             {
                 static_cast<void>(CloseHandle(std::bit_cast<HANDLE>(handle.value)));
             }

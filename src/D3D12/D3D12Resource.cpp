@@ -2365,14 +2365,14 @@ namespace rachis::d3d12
                                                "ID3D12Device::CreateSharedHandle(buffer)"));
         }
         return SharedHandle::adopt(SharedHandleView{
-            .type = SharedHandleType::windowsNt,
+            .type = SharedHandleType::windowsD3D12,
             .value = reinterpret_cast<std::uintptr_t>(handle),
         });
     }
 
     Result<BufferHandle> ResourceManager::importSharedBuffer(SharedHandleView handle, const BufferDesc& desc)
     {
-        if (!handle.isValid() || handle.type != SharedHandleType::windowsNt)
+        if (!handle.isValid())
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -3145,14 +3145,14 @@ namespace rachis::d3d12
                                                "ID3D12Device::CreateSharedHandle(texture)"));
         }
         return SharedHandle::adopt(SharedHandleView{
-            .type = SharedHandleType::windowsNt,
+            .type = SharedHandleType::windowsD3D12,
             .value = reinterpret_cast<std::uintptr_t>(handle),
         });
     }
 
     Result<TextureHandle> ResourceManager::importSharedTexture(SharedHandleView handle, const TextureDesc& desc)
     {
-        if (!handle.isValid() || handle.type != SharedHandleType::windowsNt)
+        if (!handle.isValid())
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,

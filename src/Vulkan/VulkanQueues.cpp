@@ -103,17 +103,6 @@ namespace rachis::vulkan
             return "RHI.queue.timeline";
         }
 
-#ifdef _WIN32
-        constexpr std::uint64_t exportSignalPollNanoseconds = 100'000'000;
-
-        struct PendingTimelineExport final
-        {
-            VkSemaphore semaphore = VK_NULL_HANDLE;
-            std::size_t queue = 0;
-            std::uint64_t value = 0;
-        };
-#endif
-
         struct ImportedSemaphoreKeepAlive final
         {
             ImportedSemaphoreKeepAlive() = default;
@@ -165,6 +154,10 @@ namespace rachis::vulkan
         {
             VulkanNativeQueueGate* gate = nullptr;
             VkSemaphore timeline = VK_NULL_HANDLE;
+#ifdef _WIN32
+            SharedHandle exportedTimeline;
+            std::mutex exportMutex;
+#endif
             QueueType type = QueueType::graphics;
             std::uint32_t family = VK_QUEUE_FAMILY_IGNORED;
             std::mutex bridgePoolMutex;
@@ -702,7 +695,7 @@ namespace rachis::vulkan
             shutdown();
         }
 
-        [[nodiscard]] Status initialize(const VulkanQueueHandles& queues, bool exportableTimelines)
+        [[nodiscard]] Status initialize(const VulkanQueueHandles& queues, bool exportableTimelines, bool d3d12)
         {
             const std::array native{
                 std::pair{QueueType::graphics, queues.graphics},
@@ -740,7 +733,8 @@ namespace rachis::vulkan
                 }
 
                 exportableTimelines_ = exportableTimelines;
-                auto timeline = createQueueTimeline(false, timelineName(type), initialTimelineValue);
+                exportType_ = d3d12 ? SharedHandleType::windowsD3D12 : SharedHandleType::windowsNt;
+                auto timeline = createQueueTimeline(exportableTimelines, timelineName(type), initialTimelineValue);
                 if (!timeline)
                 {
                     return std::unexpected(std::move(timeline.error()));
@@ -764,9 +758,7 @@ namespace rachis::vulkan
             {
                 return;
             }
-#ifdef _WIN32
-            stopTimelineExportSignaller();
-#endif
+
             for (auto& state : queues_)
             {
                 if (state.timeline != VK_NULL_HANDLE && table_->vkDestroySemaphore != nullptr)
@@ -782,6 +774,9 @@ namespace rachis::vulkan
                 state.totalBridgeBuffers = 0;
                 state.family = VK_QUEUE_FAMILY_IGNORED;
                 state.timeline = VK_NULL_HANDLE;
+#ifdef _WIN32
+                state.exportedTimeline.reset();
+#endif
                 state.gate = nullptr;
                 destroyRetirementFences(state);
                 state.pending.clear();
@@ -813,7 +808,9 @@ namespace rachis::vulkan
             VkExportSemaphoreCreateInfo exportInfo{
                 .sType = VK_STRUCTURE_TYPE_EXPORT_SEMAPHORE_CREATE_INFO,
                 .pNext = {},
-                .handleTypes = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleTypes = static_cast<VkExternalSemaphoreHandleTypeFlags>(
+                    exportType_ == SharedHandleType::windowsD3D12 ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
+                                                                  : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT),
             };
             if (exportable)
             {
@@ -1520,9 +1517,6 @@ namespace rachis::vulkan
             {
                 collectQueue(state);
             }
-#ifdef _WIN32
-            signalCompletedTimelineExports();
-#endif
         }
 
         [[nodiscard]] Status validateSubmittedPoint(TimelinePoint point) const
@@ -1922,9 +1916,7 @@ namespace rachis::vulkan
             {
                 collectQueue(state);
             }
-#ifdef _WIN32
-            signalCompletedTimelineExports();
-#endif
+
             return {};
         }
 
@@ -1935,7 +1927,9 @@ namespace rachis::vulkan
                 .sType = VK_STRUCTURE_TYPE_SEMAPHORE_GET_WIN32_HANDLE_INFO_KHR,
                 .pNext = {},
                 .semaphore = semaphore,
-                .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleType = exportType_ == SharedHandleType::windowsD3D12
+                                  ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
+                                  : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
             };
             HANDLE handle = nullptr;
             const auto exported = table_->vkGetSemaphoreWin32HandleKHR(device_, &info, &handle);
@@ -1945,234 +1939,6 @@ namespace rachis::vulkan
                     makeVulkanError(vulkanResultErrorCode(exported), exported, "vkGetSemaphoreWin32HandleKHR"));
             }
             return handle;
-        }
-
-        [[nodiscard]] Status createExportSignalWake()
-        {
-            if (exportSignalWake_ == VK_NULL_HANDLE)
-            {
-                auto wake = createQueueTimeline(false, "RHI.exportSignalWake", 0);
-                if (!wake)
-                {
-                    return std::unexpected(std::move(wake.error()));
-                }
-                exportSignalWake_ = *wake;
-            }
-            return {};
-        }
-
-        [[nodiscard]] Status queueTimelineExportSignal(PendingTimelineExport pending)
-        {
-            const std::scoped_lock lock(exportSignalMutex_);
-            if (table_->vkSignalSemaphore == nullptr || table_->vkWaitSemaphores == nullptr ||
-                table_->vkGetSemaphoreCounterValue == nullptr)
-            {
-                return std::unexpected(Error{
-                    ErrorCode::invalidState,
-                    0,
-                    "Vulkan timeline export requires the timeline semaphore entry points.",
-                });
-            }
-            if (auto wake = createExportSignalWake(); !wake)
-            {
-                return wake;
-            }
-            try
-            {
-                pendingExports_.push_back(pending);
-            }
-            catch (const std::bad_alloc&)
-            {
-                return std::unexpected(Error{
-                    ErrorCode::outOfMemory,
-                    0,
-                    "Failed to retain an exported Vulkan timeline semaphore.",
-                });
-            }
-            if (!exportSignaller_.joinable())
-            {
-                try
-                {
-                    exportSignaller_ = std::thread([this] { runTimelineExportSignaller(); });
-                }
-                catch (...)
-                {
-                    pendingExports_.pop_back();
-                    return std::unexpected(Error{
-                        ErrorCode::outOfMemory,
-                        0,
-                        "Failed to start the Vulkan timeline export signaller.",
-                    });
-                }
-            }
-            wakeTimelineExportSignallerLocked();
-            return {};
-        }
-
-        void wakeTimelineExportSignallerLocked() noexcept
-        {
-            if (exportSignalWake_ != VK_NULL_HANDLE)
-            {
-                const VkSemaphoreSignalInfo signal{
-                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
-                    .pNext = {},
-                    .semaphore = exportSignalWake_,
-                    .value = exportSignalWakeValue_ + 1,
-                };
-                if (table_->vkSignalSemaphore(device_, &signal) == VK_SUCCESS)
-                {
-                    ++exportSignalWakeValue_;
-                }
-            }
-            exportSignalChanged_.notify_one();
-        }
-
-        [[nodiscard]] VkResult signalCompletedTimelineExportsLocked() noexcept
-        {
-            std::array<std::optional<std::uint64_t>, queueCount> completed{};
-            VkResult failure = VK_SUCCESS;
-            std::size_t kept = 0;
-            for (const auto& pending : pendingExports_)
-            {
-                auto& reached = completed[pending.queue];
-                if (!reached.has_value() && failure == VK_SUCCESS)
-                {
-                    std::uint64_t value = 0;
-                    const auto queried =
-                        table_->vkGetSemaphoreCounterValue(device_, queues_[pending.queue].timeline, &value);
-                    if (queried == VK_SUCCESS)
-                    {
-                        reached = value;
-                    }
-                    else
-                    {
-                        failure = queried;
-                    }
-                }
-                if (reached.has_value() && *reached >= pending.value && failure == VK_SUCCESS)
-                {
-                    const VkSemaphoreSignalInfo signal{
-                        .sType = VK_STRUCTURE_TYPE_SEMAPHORE_SIGNAL_INFO,
-                        .pNext = {},
-                        .semaphore = pending.semaphore,
-                        .value = pending.value,
-                    };
-                    const auto signalled = table_->vkSignalSemaphore(device_, &signal);
-                    if (signalled == VK_SUCCESS)
-                    {
-                        table_->vkDestroySemaphore(device_, pending.semaphore, nullptr);
-                        continue;
-                    }
-                    failure = signalled;
-                }
-                pendingExports_[kept++] = pending;
-            }
-            pendingExports_.resize(kept);
-            return failure;
-        }
-
-        void signalCompletedTimelineExports() noexcept
-        {
-            const std::scoped_lock lock(exportSignalMutex_);
-            if (!pendingExports_.empty())
-            {
-                static_cast<void>(signalCompletedTimelineExportsLocked());
-            }
-        }
-
-        void runTimelineExportSignaller() noexcept
-        {
-            std::unique_lock lock(exportSignalMutex_);
-            while (!exportSignallerStopping_)
-            {
-                const auto signalled = signalCompletedTimelineExportsLocked();
-                if (signalled == VK_ERROR_DEVICE_LOST)
-                {
-                    break;
-                }
-                if (signalled != VK_SUCCESS)
-                {
-                    exportSignalChanged_.wait_for(lock, std::chrono::nanoseconds{exportSignalPollNanoseconds});
-                    continue;
-                }
-                if (pendingExports_.empty())
-                {
-                    exportSignalChanged_.wait(lock,
-                                              [this] { return exportSignallerStopping_ || !pendingExports_.empty(); });
-                    continue;
-                }
-
-                std::array<VkSemaphore, queueCount + 1> semaphores{};
-                std::array<std::uint64_t, queueCount + 1> values{};
-                std::uint32_t count = 0;
-                for (std::size_t index = 0; index < queueCount; ++index)
-                {
-                    auto target = std::numeric_limits<std::uint64_t>::max();
-                    for (const auto& pending : pendingExports_)
-                    {
-                        if (pending.queue == index)
-                        {
-                            target = std::min(target, pending.value);
-                        }
-                    }
-                    if (target != std::numeric_limits<std::uint64_t>::max())
-                    {
-                        semaphores[count] = queues_[index].timeline;
-                        values[count] = target;
-                        ++count;
-                    }
-                }
-                semaphores[count] = exportSignalWake_;
-                values[count] = exportSignalWakeValue_ + 1;
-                ++count;
-                lock.unlock();
-                const VkSemaphoreWaitInfo waitInfo{
-                    .sType = VK_STRUCTURE_TYPE_SEMAPHORE_WAIT_INFO,
-                    .pNext = {},
-                    .flags = VK_SEMAPHORE_WAIT_ANY_BIT,
-                    .semaphoreCount = count,
-                    .pSemaphores = semaphores.data(),
-                    .pValues = values.data(),
-                };
-                const auto waited = table_->vkWaitSemaphores(device_, &waitInfo, exportSignalPollNanoseconds);
-                lock.lock();
-                if (waited == VK_ERROR_DEVICE_LOST)
-                {
-                    break;
-                }
-                if (waited != VK_SUCCESS && waited != VK_TIMEOUT && !exportSignallerStopping_)
-                {
-                    exportSignalChanged_.wait_for(lock, std::chrono::nanoseconds{exportSignalPollNanoseconds});
-                }
-            }
-        }
-
-        void stopTimelineExportSignaller() noexcept
-        {
-            {
-                const std::scoped_lock lock(exportSignalMutex_);
-                exportSignallerStopping_ = true;
-                wakeTimelineExportSignallerLocked();
-            }
-            if (exportSignaller_.joinable())
-            {
-                exportSignaller_.join();
-            }
-            const std::scoped_lock lock(exportSignalMutex_);
-            if (!pendingExports_.empty())
-            {
-                static_cast<void>(signalCompletedTimelineExportsLocked());
-            }
-            for (const auto& pending : pendingExports_)
-            {
-                table_->vkDestroySemaphore(device_, pending.semaphore, nullptr);
-            }
-            pendingExports_.clear();
-            if (exportSignalWake_ != VK_NULL_HANDLE)
-            {
-                table_->vkDestroySemaphore(device_, exportSignalWake_, nullptr);
-                exportSignalWake_ = VK_NULL_HANDLE;
-            }
         }
 
         [[nodiscard]] Result<VkSemaphore> importSharedTimelineSemaphore(SharedTimelinePointView point)
@@ -2200,7 +1966,9 @@ namespace rachis::vulkan
                 .pNext = {},
                 .semaphore = imported,
                 .flags = {},
-                .handleType = VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
+                .handleType = point.handle.type == SharedHandleType::windowsD3D12
+                                  ? VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_D3D12_FENCE_BIT
+                                  : VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT,
                 .handle = std::bit_cast<HANDLE>(point.handle.value),
                 .name = {},
             };
@@ -2289,48 +2057,30 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(valid.error()));
             }
 
-            const auto& state = queue(point.queueType());
-            const auto completed = counterValue(state);
-            if (!completed)
+            auto& state = queue(point.queueType());
+            const std::scoped_lock lock(state.exportMutex);
+            if (!state.exportedTimeline)
             {
+                auto exported = exportSemaphoreHandle(state.timeline);
+                if (!exported)
+                    return std::unexpected(std::move(exported.error()));
+                state.exportedTimeline =
+                    SharedHandle::adopt({exportType_, reinterpret_cast<std::uintptr_t>(*exported)});
+            }
+            HANDLE duplicate = nullptr;
+            if (!DuplicateHandle(GetCurrentProcess(),
+                                 reinterpret_cast<HANDLE>(state.exportedTimeline.view().value),
+                                 GetCurrentProcess(),
+                                 &duplicate,
+                                 0,
+                                 FALSE,
+                                 DUPLICATE_SAME_ACCESS))
                 return std::unexpected(Error{
-                    ErrorCode::deviceLost,
-                    0,
-                    "The Vulkan timeline semaphore could not be queried.",
-                });
-            }
-            const bool complete = *completed >= point.value();
-            auto semaphore =
-                createQueueTimeline(true, "RHI.exportedTimeline", complete ? point.value() : point.value() - 1);
-            if (!semaphore)
-            {
-                return std::unexpected(std::move(semaphore.error()));
-            }
-            auto handle = exportSemaphoreHandle(*semaphore);
-            if (!handle)
-            {
-                table_->vkDestroySemaphore(device_, *semaphore, nullptr);
-                return std::unexpected(std::move(handle.error()));
-            }
-            if (complete)
-            {
-                table_->vkDestroySemaphore(device_, *semaphore, nullptr);
-            }
-            else if (auto queued = queueTimelineExportSignal(PendingTimelineExport{
-                         .semaphore = *semaphore,
-                         .queue = queueIndex(point.queueType()),
-                         .value = point.value(),
-                     });
-                     !queued)
-            {
-                static_cast<void>(CloseHandle(*handle));
-                table_->vkDestroySemaphore(device_, *semaphore, nullptr);
-                return std::unexpected(std::move(queued.error()));
-            }
+                    ErrorCode::nativeFailure, GetLastError(), "DuplicateHandle failed for a shared queue timeline."});
             return SharedTimelinePoint{
                 .handle = SharedHandle::adopt(SharedHandleView{
-                    .type = SharedHandleType::windowsNt,
-                    .value = reinterpret_cast<std::uintptr_t>(*handle),
+                    .type = exportType_,
+                    .value = reinterpret_cast<std::uintptr_t>(duplicate),
                 }),
                 .value = point.value(),
             };
@@ -2358,7 +2108,7 @@ namespace rachis::vulkan
                     "enqueueSharedTimelineWait is not implemented on the Vulkan backend yet.",
                 });
             }
-            if (!isValidQueueType(queueType) || !point.isValid() || point.handle.type != SharedHandleType::windowsNt ||
+            if (!isValidQueueType(queueType) || !point.isValid() ||
                 point.value == std::numeric_limits<std::uint64_t>::max())
             {
                 return std::unexpected(Error{
@@ -2922,15 +2672,8 @@ namespace rachis::vulkan
         std::uint64_t deviceToken_ = 0;
         bool exportableTimelines_ = false;
         bool retireOnSubmissionFence_ = false;
-#ifdef _WIN32
-        std::mutex exportSignalMutex_{};
-        std::condition_variable exportSignalChanged_{};
-        std::vector<PendingTimelineExport> pendingExports_{};
-        VkSemaphore exportSignalWake_ = VK_NULL_HANDLE;
-        std::uint64_t exportSignalWakeValue_ = 0;
-        bool exportSignallerStopping_ = false;
-        std::thread exportSignaller_{};
-#endif
+        SharedHandleType exportType_ = SharedHandleType::windowsNt;
+
         std::vector<std::unique_ptr<VulkanNativeQueueGate>> gates_;
         std::array<VulkanQueueState, queueCount> queues_{};
         VulkanNativeQueueGate* presentGate_ = nullptr;
@@ -2950,7 +2693,8 @@ namespace rachis::vulkan
                                           const VulkanQueueHandles& queues,
                                           std::uint64_t deviceToken,
                                           bool exportableTimelines,
-                                          const VulkanInstanceTable* instanceTable) noexcept
+                                          const VulkanInstanceTable* instanceTable,
+                                          bool d3d12) noexcept
     {
         if (device == VK_NULL_HANDLE || table == nullptr)
         {
@@ -2972,7 +2716,7 @@ namespace rachis::vulkan
                 "Failed to allocate Vulkan queue timeline state.",
             });
         }
-        auto initialized = impl_->initialize(queues, exportableTimelines);
+        auto initialized = impl_->initialize(queues, exportableTimelines, d3d12);
         if (!initialized)
         {
             impl_.reset();

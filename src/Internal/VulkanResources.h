@@ -270,7 +270,8 @@ namespace rachis::vulkan
                                         std::uint32_t shaderGroupBaseAlignment = 0,
                                         std::uint32_t accelerationStructureScratchAlignment = 0,
                                         ShaderStage enabledShaderStages = coreShaderStages,
-                                        bool imageViewFormatReinterpretation = true);
+                                        bool imageViewFormatReinterpretation = true,
+                                        bool d3d12SharedHandles = false);
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
         [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
         void enableConditionalRendering(bool enabled) noexcept;
@@ -547,6 +548,7 @@ namespace rachis::vulkan
             bool dedicatedAllocation = false;
             bool imported = false;
             void* exportIdentity = nullptr;
+            SharedHandleType importType = SharedHandleType::windowsNt;
             std::shared_ptr<PlacedResourceLease> placement;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             VkDeviceAddress deviceAddress = 0;
@@ -573,6 +575,7 @@ namespace rachis::vulkan
             bool dedicatedAllocation = false;
             bool imported = false;
             void* exportIdentity = nullptr;
+            SharedHandleType importType = SharedHandleType::windowsNt;
             std::shared_ptr<PlacedResourceLease> placement;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
@@ -775,6 +778,7 @@ namespace rachis::vulkan
         bool textureViewComponentSwizzle_ = false;
         bool imageViewFormatReinterpretation_ = true;
         bool sharedHandles_ = false;
+        SharedHandleType exportType_ = SharedHandleType::windowsNt;
         bool memoryBudget_ = false;
         bool memoryPriority_ = false;
         bool variableRateShadingTier2_ = false;

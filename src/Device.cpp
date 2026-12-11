@@ -762,7 +762,7 @@ namespace rachis
             {
                 return valid;
             }
-            if (backend_->backendName() == "D3D12" && !backend_->capabilities().debugMarkers)
+            if (backend_->adapterInfo().backend == Backend::d3d12 && !backend_->capabilities().debugMarkers)
             {
                 return backend_->beginDebugGroup(*commandBuffer.backend_, desc);
             }
@@ -790,7 +790,7 @@ namespace rachis
             {
                 return valid;
             }
-            if (backend_->backendName() == "D3D12" && !backend_->capabilities().debugMarkers)
+            if (backend_->adapterInfo().backend == Backend::d3d12 && !backend_->capabilities().debugMarkers)
             {
                 return backend_->endDebugGroup(*commandBuffer.backend_);
             }
@@ -817,7 +817,7 @@ namespace rachis
             {
                 return valid;
             }
-            if (backend_->backendName() == "D3D12" && !backend_->capabilities().debugMarkers)
+            if (backend_->adapterInfo().backend == Backend::d3d12 && !backend_->capabilities().debugMarkers)
             {
                 return backend_->insertDebugMarker(*commandBuffer.backend_, desc);
             }
@@ -2626,6 +2626,14 @@ namespace rachis
                     "Cannot create a shader module on an invalid device.",
                 });
             }
+            if (desc.flipMetalSpirvVertexY &&
+                (desc.stage != ShaderStage::vertex || desc.codeFormat != ShaderCodeFormat::spirv ||
+                 backend_->adapterInfo().backend != Backend::metal))
+                return std::unexpected(detail::preferDeviceLossError(
+                    *backend_,
+                    Error{ErrorCode::invalidArgument,
+                          0,
+                          "Metal SPIR-V vertex Y inversion requires a Metal vertex module in SPIR-V format."}));
             if (auto valid = detail::validateShaderModuleCode(desc); !valid)
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
@@ -3292,18 +3300,15 @@ namespace rachis
             {
                 return valid;
             }
-            if (auto active = validateRecordingState(*commandBuffer.backend_, detail::validateRenderingEnd); !active)
-            {
-                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
-            }
-            if (auto unconditional = rejectInsideConditionalExecution(
-                    *backend_,
-                    *commandBuffer.backend_,
-                    "A rendering scope cannot end while conditional execution is active.");
-                !unconditional)
-            {
-                return unconditional;
-            }
+            auto ready =
+                validateRecordingState(*commandBuffer.backend_, [](const detail::BackendCommandBuffer& cmd) -> Status {
+                    if (auto active = detail::validateRenderingEnd(cmd); !active)
+                        return active;
+                    return detail::requireOutsideConditionalExecution(
+                        cmd, "A rendering scope cannot end while conditional execution is active.");
+                });
+            if (!ready)
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(ready.error())));
             return backend_->endRendering(*commandBuffer.backend_);
         });
     }
@@ -3441,10 +3446,7 @@ namespace rachis
 
     Status Device::setViewport(CommandBuffer& commandBuffer, const Viewport& viewport)
     {
-        return guardBadAlloc([&]() -> Status {
-            const std::array viewports{viewport};
-            return setViewports(commandBuffer, viewports);
-        });
+        return setViewports(commandBuffer, std::span(&viewport, 1));
     }
 
     Status Device::setViewports(CommandBuffer& commandBuffer, std::span<const Viewport> viewports)
@@ -3466,7 +3468,7 @@ namespace rachis
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
             }
             const auto countExceededCode =
-                backend_->backendName() == "Metal" ? ErrorCode::invalidArgument : ErrorCode::unsupported;
+                backend_->adapterInfo().backend == Backend::metal ? ErrorCode::invalidArgument : ErrorCode::unsupported;
             if (auto valid = detail::validateViewports(
                     viewports, backend_->capabilities().limits.maxViewports, countExceededCode);
                 !valid)
@@ -3479,10 +3481,7 @@ namespace rachis
 
     Status Device::setScissor(CommandBuffer& commandBuffer, const ScissorRect& scissor)
     {
-        return guardBadAlloc([&]() -> Status {
-            const std::array scissors{scissor};
-            return setScissors(commandBuffer, scissors);
-        });
+        return setScissors(commandBuffer, std::span(&scissor, 1));
     }
 
     Status Device::setScissors(CommandBuffer& commandBuffer, std::span<const ScissorRect> scissors)
@@ -3504,7 +3503,7 @@ namespace rachis
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
             }
             const auto countExceededCode =
-                backend_->backendName() == "Metal" ? ErrorCode::invalidArgument : ErrorCode::unsupported;
+                backend_->adapterInfo().backend == Backend::metal ? ErrorCode::invalidArgument : ErrorCode::unsupported;
             if (auto valid =
                     detail::validateScissors(scissors, backend_->capabilities().limits.maxViewports, countExceededCode);
                 !valid)

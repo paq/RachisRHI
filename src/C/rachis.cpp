@@ -3699,6 +3699,7 @@ extern "C"
                 !validArray(desc->metal_source_bindings, desc->metal_source_binding_count) ||
                 desc->vertex_input_location_count > RACHIS_MAX_VERTEX_ATTRIBUTES || desc->draw_index > 1 ||
                 desc->code_format > RACHIS_SHADER_CODE_METAL_SOURCE || desc->reflect_interface > 1 ||
+                desc->flip_metal_spirv_vertex_y > 1 ||
                 (declaresWorkgroup && (desc->workgroup_x == 0 || desc->workgroup_y == 0 || desc->workgroup_z == 0)) ||
                 (!declaresWorkgroup && (desc->workgroup_x != 0 || desc->workgroup_y != 0 || desc->workgroup_z != 0)))
             {
@@ -3778,6 +3779,7 @@ extern "C"
                 native.specializationConstants = specializationConstants;
                 native.codeFormat = static_cast<rachis::ShaderCodeFormat>(desc->code_format);
                 native.reflectInterface = reflectInterface;
+                native.flipMetalSpirvVertexY = desc->flip_metal_spirv_vertex_y != 0;
                 if (stageInterface != nullptr)
                 {
                     native.metalSource.stageInterface =
