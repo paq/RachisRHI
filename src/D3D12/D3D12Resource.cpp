@@ -388,7 +388,7 @@ namespace rachis::d3d12
                 const bool depthAttachment = hasAny(desc.usage, TextureUsage::depthStencil);
                 const bool singleMip2DAttachment = desc.dimension == TextureDimension::texture2D &&
                                                    desc.mipLevels == 1 && colorAttachment != depthAttachment;
-                const bool storage = hasAny(desc.usage, TextureUsage::storage);
+                const bool storage = hasAny(desc.usage, storageTextureUsages);
                 if (desc.sampleCount != 1 && (!singleMip2DAttachment || storage))
                 {
                     return std::unexpected(Error{
@@ -453,7 +453,7 @@ namespace rachis::d3d12
 
             [[nodiscard]] Status validateFormatUsageRestrictions(const TextureDesc& desc, const format::Info& info)
             {
-                if (isDepthFormat(info) && (hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage) ||
+                if (isDepthFormat(info) && (hasAny(desc.usage, TextureUsage::renderTarget | storageTextureUsages) ||
                                             !detail::depthTextureSupportsDimension(desc.dimension)))
                 {
                     return std::unexpected(Error{
@@ -463,7 +463,7 @@ namespace rachis::d3d12
                     });
                 }
                 if (info.compressed &&
-                    hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
+                    hasAny(desc.usage, TextureUsage::renderTarget | storageTextureUsages | TextureUsage::depthStencil))
                 {
                     return std::unexpected(Error{
                         ErrorCode::unsupported,
@@ -652,7 +652,7 @@ namespace rachis::d3d12
                         return supported;
                     }
                 }
-                if (hasAny(desc.usage, TextureUsage::storage))
+                if (hasAny(desc.usage, storageTextureUsages))
                 {
                     supported =
                         requireFormatSupport(device,
@@ -3204,7 +3204,7 @@ namespace rachis::d3d12
         }
         const auto nativeDesc = resource.GetDesc();
         const auto nativeFlags = nativeDesc.Flags;
-        const bool usageFitsNativeFlags = (!hasAny(desc.usage, TextureUsage::storage) ||
+        const bool usageFitsNativeFlags = (!hasAny(desc.usage, storageTextureUsages) ||
                                            (nativeFlags & D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS) != 0) &&
                                           (!hasAny(desc.usage, TextureUsage::renderTarget) ||
                                            (nativeFlags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) != 0) &&

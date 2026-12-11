@@ -491,7 +491,7 @@ namespace rachis::d3d12
             constexpr auto allowed = static_cast<std::uint32_t>(TextureUsage::copySource) |
                                      static_cast<std::uint32_t>(TextureUsage::copyDestination) |
                                      static_cast<std::uint32_t>(TextureUsage::sampled) |
-                                     static_cast<std::uint32_t>(TextureUsage::storage) |
+                                     static_cast<std::uint32_t>(storageTextureUsages) |
                                      static_cast<std::uint32_t>(TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(TextureUsage::shadingRateSource);
@@ -551,7 +551,7 @@ namespace rachis::d3d12
         [[nodiscard]] constexpr D3D12_RESOURCE_FLAGS textureFlags(TextureUsage usage) noexcept
         {
             D3D12_RESOURCE_FLAGS flags = D3D12_RESOURCE_FLAG_NONE;
-            if (hasAny(usage, TextureUsage::storage))
+            if (hasAny(usage, storageTextureUsages))
             {
                 flags |= D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
             }

@@ -2002,7 +2002,7 @@ namespace rachis::metal
                     "Mipmap generation requires a graphics or compute command buffer outside a rendering scope."));
             }
             if (desc.sampleCount != 1 || !hasAny(desc.usage, TextureUsage::sampled) ||
-                !hasAny(desc.usage, TextureUsage::storage) || generation.subresources.aspect != TextureAspect::color)
+                !hasAny(desc.usage, storageTextureUsages) || generation.subresources.aspect != TextureAspect::color)
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument,

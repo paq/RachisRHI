@@ -223,7 +223,7 @@ namespace rachis::detail
                 "clearStorageTexture requires a storage texture view.",
             });
         }
-        if (!hasAny(texture.usage, TextureUsage::storage) || !hasAny(texture.usage, TextureUsage::copyDestination) ||
+        if (!hasAny(texture.usage, storageTextureUsages) || !hasAny(texture.usage, TextureUsage::copyDestination) ||
             texture.sampleCount != 1)
         {
             return std::unexpected(Error{

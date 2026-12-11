@@ -2753,7 +2753,7 @@ namespace rachis::vulkan
         sharing.add(families_.graphics);
         if (hasAny(usage,
                    TextureUsage::copySource | TextureUsage::copyDestination | TextureUsage::sampled |
-                       TextureUsage::storage))
+                       storageTextureUsages))
         {
             sharing.add(families_.compute);
         }
@@ -3274,7 +3274,7 @@ namespace rachis::vulkan
             constexpr auto allowed = static_cast<std::uint32_t>(TextureUsage::copySource) |
                                      static_cast<std::uint32_t>(TextureUsage::copyDestination) |
                                      static_cast<std::uint32_t>(TextureUsage::sampled) |
-                                     static_cast<std::uint32_t>(TextureUsage::storage) |
+                                     static_cast<std::uint32_t>(storageTextureUsages) |
                                      static_cast<std::uint32_t>(TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(TextureUsage::shadingRateSource);
@@ -3329,7 +3329,7 @@ namespace rachis::vulkan
             {
                 flags |= VK_IMAGE_USAGE_SAMPLED_BIT;
             }
-            if (hasAny(usage, TextureUsage::storage))
+            if (hasAny(usage, storageTextureUsages))
             {
                 flags |= VK_IMAGE_USAGE_STORAGE_BIT;
             }
@@ -3636,7 +3636,7 @@ namespace rachis::vulkan
         {
             if (desc.sampleCount != 1 &&
                 (desc.dimension != TextureDimension::texture2D || desc.mipLevels != 1 ||
-                 hasAny(desc.usage, TextureUsage::storage) ||
+                 hasAny(desc.usage, storageTextureUsages) ||
                  (hasAny(desc.usage, TextureUsage::renderTarget) == hasAny(desc.usage, TextureUsage::depthStencil))))
             {
                 return std::unexpected(Error{
@@ -3666,7 +3666,7 @@ namespace rachis::vulkan
         {
             if (isCompressedFormat(desc.format) &&
                 (hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::depthStencil) ||
-                 (hasAny(desc.usage, TextureUsage::storage) && !declaresBlockView(desc))))
+                 (hasAny(desc.usage, storageTextureUsages) && !declaresBlockView(desc))))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
@@ -3684,7 +3684,7 @@ namespace rachis::vulkan
                 });
             }
             if (detail::formatIsDepthStencil(desc.format) &&
-                (hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage) ||
+                (hasAny(desc.usage, TextureUsage::renderTarget | storageTextureUsages) ||
                  !detail::depthTextureSupportsDimension(desc.dimension)))
             {
                 return std::unexpected(Error{
@@ -3776,7 +3776,7 @@ namespace rachis::vulkan
             {
                 features |= FormatFeature::sampled;
             }
-            if (hasAny(desc.usage, TextureUsage::storage))
+            if (hasAny(desc.usage, storageTextureUsages))
             {
                 features |= FormatFeature::storageWrite;
             }
@@ -4917,7 +4917,7 @@ namespace rachis::vulkan
                 }
                 break;
             case TextureViewUsage::storage:
-                if (!hasAny(textureUsage, TextureUsage::storage))
+                if (!hasAny(textureUsage, storageTextureUsages))
                 {
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,

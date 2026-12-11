@@ -878,7 +878,7 @@ namespace rachis::d3d12
             constexpr auto allowedUsage = static_cast<std::uint32_t>(TextureUsage::copySource) |
                                           static_cast<std::uint32_t>(TextureUsage::copyDestination) |
                                           static_cast<std::uint32_t>(TextureUsage::sampled) |
-                                          static_cast<std::uint32_t>(TextureUsage::storage);
+                                          static_cast<std::uint32_t>(storageTextureUsages);
             const auto usage = static_cast<std::uint32_t>(desc.usage);
             if (desc.dimension != TextureDimension::texture2D || desc.depthOrArrayLayers != 1 ||
                 desc.sampleCount != 1 || usage == 0 || (usage & ~allowedUsage) != 0 || info.depth || info.stencil ||
