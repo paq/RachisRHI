@@ -2664,8 +2664,6 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(sets.error()));
         }
-        if (auto slots = metalValidateLayoutStageSlots(record->sets, capabilities_, record.get()); !slots)
-            return std::unexpected(std::move(slots.error()));
         return native_->pipelineLayouts.emplace(std::move(record));
     }
 

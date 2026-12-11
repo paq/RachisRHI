@@ -221,6 +221,7 @@ TEST_CASE("Metal pipeline creation rejects malformed state and unsupported stage
                         .layout = *emptyLayout,
                         .vertexShader = *vertex,
                         .pixelShader = *pixel,
+                        .colorTargets = std::array{rachis::ColorTargetState{.format = rachis::Format::unknown}},
                     })
                     .has_value());
     auto requireHit = device.createGraphicsPipeline({
@@ -253,13 +254,12 @@ TEST_CASE("Metal pipeline creation rejects malformed state and unsupported stage
           (capabilities->meshShaders ? rachis::ErrorCode::invalidArgument : rachis::ErrorCode::unsupported));
 }
 
-TEST_CASE("Metal pipeline layouts charge the draw index and only the stages the device has",
+TEST_CASE("Metal pipeline layouts may declare bindings beyond a single shader interface",
           "[size:large][rhi][metal][pipeline]")
 {
     auto created = rachis::createDevice(metalDesc());
     REQUIRE(created);
     auto device = std::move(*created);
-    const auto capabilities = rachis::test::requireCapabilities(device);
 
     const auto bufferLayout = [&](std::uint32_t count, rachis::ShaderStage visibility) {
         const std::array entries{
@@ -276,9 +276,9 @@ TEST_CASE("Metal pipeline layouts charge the draw index and only the stages the 
     const std::array almostFull{almostFullVertex};
     auto withoutDrawIndex = device.createPipelineLayout({.bindingLayouts = full});
     REQUIRE(withoutDrawIndex.has_value());
-    auto overfull = device.createPipelineLayout({.bindingLayouts = full, .drawIndex = true});
-    REQUIRE_FALSE(overfull.has_value());
-    CHECK(overfull.error().code == rachis::ErrorCode::unsupported);
+    auto withDrawIndex = device.createPipelineLayout({.bindingLayouts = full, .drawIndex = true});
+    REQUIRE(withDrawIndex);
+    REQUIRE(device.destroyPipelineLayout(*withDrawIndex));
     auto fitting = device.createPipelineLayout({.bindingLayouts = almostFull, .drawIndex = true});
     REQUIRE(fitting.has_value());
 
@@ -286,15 +286,8 @@ TEST_CASE("Metal pipeline layouts charge the draw index and only the stages the 
     const auto pixelAndMesh = bufferLayout(16, rachis::ShaderStage::pixel | rachis::ShaderStage::mesh);
     const std::array mixed{vertexAndMesh, pixelAndMesh};
     auto mixedLayout = device.createPipelineLayout({.bindingLayouts = mixed});
-    CHECK(mixedLayout.has_value() == !capabilities.meshShaders);
-    if (mixedLayout.has_value())
-    {
-        REQUIRE(device.destroyPipelineLayout(*mixedLayout).has_value());
-    }
-    else
-    {
-        CHECK(mixedLayout.error().code == rachis::ErrorCode::unsupported);
-    }
+    REQUIRE(mixedLayout);
+    REQUIRE(device.destroyPipelineLayout(*mixedLayout));
 
     REQUIRE(device.destroyPipelineLayout(*fitting).has_value());
     REQUIRE(device.destroyPipelineLayout(*withoutDrawIndex).has_value());
