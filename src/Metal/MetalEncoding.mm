@@ -2752,7 +2752,11 @@ namespace rachis::metal
         const auto prefix = previous ? detail::compatibleSetPrefix(previous->layout->sets,
                                                                    record->layout->sets,
                                                                    previous->layout->pushConstantRanges,
-                                                                   record->layout->pushConstantRanges)
+                                                                   record->layout->pushConstantRanges,
+                                                                   [](const auto& a, const auto& b) {
+                                                                       return a == b || detail::identicalBindingEntries(
+                                                                                            a->entries, b->entries);
+                                                                   })
                                      : 0;
         if (entry->boundGraphicsVersions.size() > prefix)
         {

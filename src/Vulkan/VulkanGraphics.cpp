@@ -1527,10 +1527,11 @@ namespace rachis::vulkan
         }
 
         const auto* previous = static_cast<const VulkanNativePipeline*>(state.pipelineOwner.get());
-        const auto prefix = previous ? detail::compatibleSetPrefix(previous->setLayouts,
-                                                                   bound->setLayouts,
+        const auto prefix = previous ? detail::compatibleSetPrefix(previous->graphicsSetEntries,
+                                                                   bound->graphicsSetEntries,
                                                                    previous->nativePushConstantRanges,
-                                                                   bound->nativePushConstantRanges)
+                                                                   bound->nativePushConstantRanges,
+                                                                   detail::identicalBindingEntries)
                                      : 0;
         state.pipelineOwner = std::const_pointer_cast<VulkanNativePipeline>(bound);
         const auto oldSets = state.boundBindingSets;

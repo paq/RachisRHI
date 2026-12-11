@@ -54,6 +54,7 @@ namespace rachis::vulkan
         std::vector<std::uint8_t> setRequired;
         std::vector<std::uint32_t> setDynamicCounts;
         std::vector<VkDescriptorSetLayout> setLayouts;
+        std::vector<std::vector<BindingLayoutEntry>> graphicsSetEntries = {};
     };
 
     class VulkanPipelineManager final
