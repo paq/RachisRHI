@@ -289,6 +289,10 @@ namespace rachis::metal
                                         std::uint64_t offset,
                                         std::uint64_t size,
                                         std::uint32_t value) override;
+        [[nodiscard]] Status clearTexture(detail::BackendCommandBuffer&,
+                                          TextureHandle,
+                                          const TextureSubresourceRange&,
+                                          const TextureClearValue&) override;
         [[nodiscard]] Status clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
                                                  TextureViewHandle view,
                                                  const StorageTextureClearValue& value) override;

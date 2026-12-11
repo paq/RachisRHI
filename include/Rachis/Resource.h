@@ -1124,6 +1124,13 @@ namespace rachis
         TextureAspect aspect = TextureAspect::color;
     };
 
+    struct TextureClearValue final
+    {
+        StorageTextureClearValue color{};
+        float depth = 1.0F;
+        std::uint32_t stencil = 0;
+    };
+
     struct TextureBarrier final
     {
         TextureHandle texture = {};

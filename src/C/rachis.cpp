@@ -2594,6 +2594,57 @@ extern "C"
         });
     }
 
+    rachis_status rachis_command_clear_texture(rachis_device* device,
+                                               rachis_handle command,
+                                               const rachis_texture_clear_desc* desc,
+                                               rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device || !desc)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or clear descriptor is null");
+            if (!validDesc(desc))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported texture clear descriptor");
+            if (!validAspect(desc->aspect) ||
+                (desc->aspect == RACHIS_ASPECT_COLOR && desc->color.type > RACHIS_STORAGE_TEXTURE_CLEAR_SINT32))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid texture clear aspect or color type");
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& cb) {
+                const auto* tex = findTexture(device->tokens, desc->texture);
+                if (!tex)
+                    return invalidHandle(error);
+                rachis::TextureClearValue value{};
+                if (desc->aspect == RACHIS_ASPECT_DEPTH)
+                    value.depth = desc->depth;
+                else if (desc->aspect == RACHIS_ASPECT_STENCIL)
+                    value.stencil = desc->stencil;
+                else
+                {
+                    value.color.type = static_cast<rachis::StorageTextureClearType>(desc->color.type);
+                    switch (value.color.type)
+                    {
+                    case rachis::StorageTextureClearType::float32:
+                        std::memcpy(value.color.float32.data(), desc->color.float32, sizeof(desc->color.float32));
+                        break;
+                    case rachis::StorageTextureClearType::uint32:
+                        std::memcpy(value.color.uint32.data(), desc->color.uint32, sizeof(desc->color.uint32));
+                        break;
+                    case rachis::StorageTextureClearType::sint32:
+                        std::memcpy(value.color.sint32.data(), desc->color.sint32, sizeof(desc->color.sint32));
+                        break;
+                    }
+                }
+                return result(error,
+                              device->native.clearTexture(cb,
+                                                          rachis::TextureHandle{tex->native},
+                                                          {desc->first_mip_level,
+                                                           desc->mip_level_count,
+                                                           desc->first_array_layer,
+                                                           desc->array_layer_count,
+                                                           static_cast<rachis::TextureAspect>(desc->aspect)},
+                                                          value));
+            });
+        });
+    }
+
     rachis_status rachis_command_clear_storage_texture(rachis_device* device,
                                                        rachis_handle command,
                                                        rachis_handle view,

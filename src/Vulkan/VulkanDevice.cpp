@@ -1618,6 +1618,20 @@ namespace rachis::vulkan
             resources_.copyTextureRegions((*locked)->native(), source, destination, regions, retainSink(**locked)));
     }
 
+    Status VulkanDevice::clearTexture(detail::BackendCommandBuffer& cmd,
+                                      TextureHandle texture,
+                                      const TextureSubresourceRange& range,
+                                      const TextureClearValue& value)
+    {
+        if (auto active = requireActive(); !active)
+            return active;
+        auto locked =
+            lockLiveVulkanCommand(cmd, deviceToken_, "A texture clear requires a live Vulkan command buffer.");
+        if (!locked)
+            return std::unexpected(std::move(locked.error()));
+        return observe(resources_.clearTexture((*locked)->native(), texture, range, value, retainSink(**locked)));
+    }
+
     Status VulkanDevice::clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
                                              TextureViewHandle view,
                                              const StorageTextureClearValue& value)

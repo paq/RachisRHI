@@ -636,6 +636,10 @@ namespace rachis
                                          TextureHandle source,
                                          TextureHandle destination,
                                          std::span<const TextureCopyRegion> regions);
+        [[nodiscard]] Status clearTexture(CommandBuffer& command,
+                                          TextureHandle texture,
+                                          const TextureSubresourceRange& range,
+                                          const TextureClearValue& value);
         [[nodiscard]] Status clearStorageTexture(CommandBuffer& commandBuffer,
                                                  TextureViewHandle view,
                                                  const StorageTextureClearValue& value);

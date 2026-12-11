@@ -1,3 +1,5 @@
+#include "Internal/TextureClear.h"
+
 #include "Common/MonotonicIdentitySource.h"
 #include "D3D12/D3D12Binding.h"
 #include "D3D12/D3D12DebugMarker.h"
@@ -2062,6 +2064,23 @@ namespace rachis::d3d12
                                         std::uint32_t value) override
         {
             return resources_.fillBuffer(queues_, bindings_, commandBuffer, buffer, offset, size, value);
+        }
+
+        [[nodiscard]] Status clearTexture(detail::BackendCommandBuffer& cmd,
+                                          TextureHandle texture,
+                                          const TextureSubresourceRange& range,
+                                          const TextureClearValue& value) override
+        {
+            auto source = resources_.textureViewSource(texture);
+            if (!source)
+                return std::unexpected(std::move(source.error()));
+            return detail::uploadTextureClear(
+                *this, cmd, texture, source->desc, range, value, [&](BufferHandle upload) -> Status {
+                    auto buffer = resources_.bufferBindingSource(upload);
+                    if (!buffer)
+                        return std::unexpected(std::move(buffer.error()));
+                    return queues_.retainInternalResource(cmd, buffer->owner, buffer->residency);
+                });
         }
 
         [[nodiscard]] Status clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,

@@ -376,6 +376,13 @@ namespace rachis::detail
                                                         TextureHandle source,
                                                         TextureHandle destination,
                                                         std::span<const TextureCopyRegion> regions) = 0;
+        [[nodiscard]] virtual Status clearTexture(BackendCommandBuffer&,
+                                                  TextureHandle,
+                                                  const TextureSubresourceRange&,
+                                                  const TextureClearValue&)
+        {
+            return std::unexpected(unsupportedOperation("clearTexture"));
+        }
         [[nodiscard]] virtual Status clearStorageTexture(BackendCommandBuffer&,
                                                          TextureViewHandle,
                                                          const StorageTextureClearValue&)
