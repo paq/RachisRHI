@@ -2109,6 +2109,7 @@ namespace rachis::vulkan
 
             PhysicalDevicePropertyChain properties{};
             queryPropertyChain(instanceTable, physical, record.properties.apiVersion, properties);
+            record.maxBufferSize = properties.v13.maxBufferSize;
             recordDriverIdentity(record, properties.driver);
             const auto families = queueFamilyProperties(instanceTable, physical);
             recordVulkanQueueFamilies(record, families);
@@ -3021,7 +3022,7 @@ namespace rachis::vulkan
                 limits.maxComputeWorkGroupCount[1],
                 limits.maxComputeWorkGroupCount[2],
             };
-            capabilities.limits.maxBufferSize = limits.maxStorageBufferRange;
+            capabilities.limits.maxBufferSize = record.maxBufferSize != 0 ? record.maxBufferSize : limits.maxStorageBufferRange;
             const auto bufferLimits = vulkanBufferBindingLimits(limits);
             capabilities.limits.maxUniformBufferSize = bufferLimits.maxUniformBufferRange;
             capabilities.limits.minUniformBufferOffsetAlignment = bufferLimits.minUniformBufferOffsetAlignment;
