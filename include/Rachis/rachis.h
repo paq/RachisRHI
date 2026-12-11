@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 22U
+#define RACHIS_ABI_VERSION 23U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -961,6 +961,7 @@ extern "C"
         uint32_t attachmentless_height;
         uint32_t attachmentless_layer_count;
         uint32_t attachmentless_sample_count;
+        uint32_t fixed_shading_rate_image;
     } rachis_rendering_desc;
 
     typedef struct rachis_buffer_texture_region

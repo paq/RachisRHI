@@ -944,10 +944,10 @@ namespace rachis::vulkan
         }
 
         [[nodiscard]] VkAttachmentStoreOp vulkanRenderingStoreOp(StoreOperation requested,
-                                                                 const DeviceCapabilities& capabilities) noexcept
+                                                                 bool shadingRateImageMayChange) noexcept
         {
             return vulkanStoreOp(
-                validation_detail::effectiveRenderingStoreOperation(requested, capabilities.variableRateShadingTier2));
+                validation_detail::effectiveRenderingStoreOperation(requested, shadingRateImageMayChange));
         }
 
         [[nodiscard]] VkClearColorValue vulkanClearColorValue(Format format, const ClearColor& clear) noexcept
@@ -978,7 +978,7 @@ namespace rachis::vulkan
         [[nodiscard]] VkRenderingAttachmentInfo makeColorAttachmentInfo(const ColorAttachment& attachment,
                                                                         VkImageView view,
                                                                         Format format,
-                                                                        const DeviceCapabilities& capabilities) noexcept
+                                                                        bool shadingRateImageMayChange) noexcept
         {
             VkClearValue clearValue{};
             clearValue.color = vulkanClearColorValue(format, attachment.clearValue);
@@ -991,7 +991,7 @@ namespace rachis::vulkan
                 .resolveImageView = {},
                 .resolveImageLayout = {},
                 .loadOp = vulkanLoadOp(attachment.loadOperation),
-                .storeOp = vulkanRenderingStoreOp(attachment.storeOperation, capabilities),
+                .storeOp = vulkanRenderingStoreOp(attachment.storeOperation, shadingRateImageMayChange),
                 .clearValue = clearValue,
             };
         }
@@ -1089,7 +1089,7 @@ namespace rachis::vulkan
             }
             rendering.colorFormats.push_back(view->format);
             rendering.colorAttachments.push_back(
-                makeColorAttachmentInfo(attachment, view->view, view->format, builder.capabilities));
+                makeColorAttachmentInfo(attachment, view->view, view->format, rendering.shadingRateImageMayChange));
             if (view->inputAttachment)
             {
                 rendering.hasColorInput = true;
@@ -1166,7 +1166,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkRenderingAttachmentInfo makeDepthAttachmentInfo(const DepthStencilAttachment& attachment,
                                                                         VkImageView view,
-                                                                        const DeviceCapabilities& capabilities) noexcept
+                                                                        bool shadingRateImageMayChange) noexcept
         {
             VkClearValue clearValue{};
             clearValue.depthStencil.depth = attachment.depthClearValue;
@@ -1180,7 +1180,7 @@ namespace rachis::vulkan
                 .resolveImageView = {},
                 .resolveImageLayout = {},
                 .loadOp = vulkanLoadOp(attachment.depthLoadOperation),
-                .storeOp = vulkanRenderingStoreOp(attachment.depthStoreOperation, capabilities),
+                .storeOp = vulkanRenderingStoreOp(attachment.depthStoreOperation, shadingRateImageMayChange),
                 .clearValue = clearValue,
             };
         }
@@ -1224,7 +1224,7 @@ namespace rachis::vulkan
                     return valid;
             }
             rendering.depthStencilFormat = view->format;
-            const auto info = makeDepthAttachmentInfo(attachment, view->view, builder.capabilities);
+            const auto info = makeDepthAttachmentInfo(attachment, view->view, rendering.shadingRateImageMayChange);
             if (detail::formatHasDepth(view->format))
             {
                 rendering.depthAttachment = info;
@@ -1233,7 +1233,8 @@ namespace rachis::vulkan
             {
                 auto stencilInfo = info;
                 stencilInfo.loadOp = vulkanLoadOp(attachment.stencilLoadOperation);
-                stencilInfo.storeOp = vulkanRenderingStoreOp(attachment.stencilStoreOperation, builder.capabilities);
+                stencilInfo.storeOp =
+                    vulkanRenderingStoreOp(attachment.stencilStoreOperation, rendering.shadingRateImageMayChange);
                 rendering.stencilAttachment = stencilInfo;
             }
             if (view->transient)
@@ -1423,6 +1424,7 @@ namespace rachis::vulkan
 
         auto rendering = std::make_shared<VulkanRenderingScope>();
         rendering->viewMask = desc.viewMask;
+        rendering->shadingRateImageMayChange = capabilities_->variableRateShadingTier2 && !desc.fixedShadingRateImage;
         rendering->colorAttachments.reserve(desc.colorAttachments.size());
         RenderingScopeBuilder builder{
             .resources = *resources_,
@@ -3031,6 +3033,9 @@ namespace rachis::vulkan
         {
             return {};
         }
+        if (!scope.shadingRateImageMayChange)
+            return std::unexpected(
+                Error{ErrorCode::invalidState, 0, "The rendering scope fixed its shading-rate image."});
         if (scope.hasTransient)
             return std::unexpected(Error{
                 ErrorCode::unsupported, 0, "Changing the shading-rate image would end the transient rendering scope."});

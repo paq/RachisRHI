@@ -321,9 +321,9 @@ namespace rachis::vulkan::validation_detail
     }
 
     [[nodiscard]] constexpr StoreOperation effectiveRenderingStoreOperation(StoreOperation requested,
-                                                                            bool variableRateShadingTier2) noexcept
+                                                                            bool shadingRateImageMayChange) noexcept
     {
-        if (variableRateShadingTier2 && requested == StoreOperation::discard)
+        if (shadingRateImageMayChange && requested == StoreOperation::discard)
         {
             return StoreOperation::store;
         }

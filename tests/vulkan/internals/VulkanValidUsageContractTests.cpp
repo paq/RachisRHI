@@ -2583,6 +2583,14 @@ TEST_CASE("Vulkan graphics encoder and pipeline manager guard depthBiasClamp, pu
     CHECK(vkCb.graphicsState().renderingOwner == nullptr);
     vkCb.queryState().activePipelineStatistics.reset();
 
+    REQUIRE(
+        graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = colorAttachments, .fixedShadingRateImage = true}));
+    CHECK(mock.beginRenderings.back().firstColorStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE);
+    REQUIRE(graphicsNoClamp.setShadingRateImage(vkCb, {}));
+    mock.timelineEvents.clear();
+    expectRenderingKept(graphicsNoClamp.setShadingRateImage(vkCb, *vrsTex));
+    REQUIRE(graphicsNoClamp.endRendering(vkCb));
+
     {
         rachis::vulkan::VulkanQueryManager passQueries;
         passQueries.initialize(device, &table, &caps, &resources, false, &instanceTable, {true, true, false});
