@@ -865,8 +865,6 @@ namespace rachis::metal
 
         [[nodiscard]] Status metalValidateLayoutRanges(MetalBindingLayoutRecord& record)
         {
-            std::array<std::uint64_t, 4> rangeEnds{};
-            std::array<bool, 4> hasRange{};
             for (const auto& entry : record.entries)
             {
                 if (std::ranges::count(record.entries, entry.binding, &BindingLayoutEntry::binding) != 1)
@@ -874,15 +872,6 @@ namespace rachis::metal
                     return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                                "Binding layout binding numbers must be unique."));
                 }
-                const auto classIndex = metalRangeClassIndex(entry.type);
-                if (hasRange[classIndex] && entry.binding < rangeEnds[classIndex])
-                {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::invalidArgument,
-                        "Binding arrays cannot overlap another range in the same Metal argument table namespace."));
-                }
-                rangeEnds[classIndex] = static_cast<std::uint64_t>(entry.binding) + entry.count;
-                hasRange[classIndex] = true;
                 if (hasAny(entry.flags, BindingFlag::variableDescriptorCount))
                 {
                     continue;

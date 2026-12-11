@@ -226,7 +226,9 @@ namespace
     };
 
     // Draws two triangles that cover the target and returns its RGBA8 texels.
-    [[nodiscard]] std::vector<std::uint8_t> drawAndRead(rachis::Device& device, rachis::PipelineHandle pipeline)
+    [[nodiscard]] std::vector<std::uint8_t> drawAndRead(rachis::Device& device,
+                                                        rachis::PipelineHandle pipeline,
+                                                        std::optional<rachis::BindingSetHandle> set = {})
     {
         auto positions = device.createBuffer({
             .size = sizeof(fullscreenPositions),
@@ -292,6 +294,10 @@ namespace
                     .has_value());
         REQUIRE(device.setScissor(*command, {.width = targetSize, .height = targetSize}).has_value());
         REQUIRE(device.bindGraphicsPipeline(*command, pipeline).has_value());
+        if (set)
+        {
+            REQUIRE(device.bindGraphicsBindingSet(*command, 0, *set));
+        }
         const std::array bindings{
             rachis::VertexBufferBinding{.buffer = *positions},
             rachis::VertexBufferBinding{.buffer = *constants},
@@ -442,6 +448,39 @@ TEST_CASE("Portable pipelines ignore vertex attributes the vertex shader does no
             REQUIRE(pipeline.has_value());
             checkEveryTexel(drawAndRead(device, *pipeline));
             REQUIRE(device.destroyPipeline(*pipeline).has_value());
+
+            if (api == rachis::Backend::metal)
+            {
+                const std::array entries{rachis::BindingLayoutEntry{.binding = 0,
+                                                                    .type = rachis::BindingType::uniformBuffer,
+                                                                    .visibility = rachis::ShaderStage::all,
+                                                                    .count = 31}};
+                auto bindings = device.createBindingLayout({.entries = entries});
+                REQUIRE(bindings);
+                const std::array sets{*bindings};
+                auto layout = device.createPipelineLayout(
+                    {.bindingLayouts = sets, .pushConstantRanges = unreadPushConstantRanges});
+                REQUIRE(layout);
+                auto unusedBuffers = fixture.createPipeline(*layout, fixture.vertex, extra);
+                REQUIRE(unusedBuffers);
+                auto uniform = device.createBuffer({.size = 256, .usage = rachis::BufferUsage::constant});
+                REQUIRE(uniform);
+                std::vector<rachis::BindingWrite> writes;
+                for (std::uint32_t i = 0; i < entries[0].count; ++i)
+                {
+                    writes.push_back({.binding = 0,
+                                      .arrayElement = i,
+                                      .resource = rachis::BufferBinding{.buffer = *uniform, .size = 256}});
+                }
+                auto set = rachis::test::createBindingSet(device, {.layout = *bindings, .writes = writes});
+                REQUIRE(set);
+                checkEveryTexel(drawAndRead(device, *unusedBuffers, *set));
+                REQUIRE(device.destroyBindingSet(*set));
+                REQUIRE(device.destroyBuffer(*uniform));
+                REQUIRE(device.destroyPipeline(*unusedBuffers));
+                REQUIRE(device.destroyPipelineLayout(*layout));
+                REQUIRE(device.destroyBindingLayout(*bindings));
+            }
 
             // A layout that omits a location the shader reads is still rejected.
             const std::array<rachis::VertexBufferLayout, 1> positionOnly{

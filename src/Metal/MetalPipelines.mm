@@ -2594,121 +2594,6 @@ namespace rachis::metal
             return {};
         }
 
-        struct MetalStageArgumentUsage final
-        {
-            std::array<std::uint64_t, 3> slots{};
-        };
-
-        [[nodiscard]] constexpr bool metalStageReadsDrawIndex(ShaderStage stage) noexcept
-        {
-            return stage == ShaderStage::vertex || stage == ShaderStage::task || stage == ShaderStage::mesh;
-        }
-
-        [[nodiscard]] Result<MetalStageArgumentUsage> metalCountStageArguments(
-            ShaderStage stage,
-            std::span<const PushConstantRange> pushConstantRanges,
-            bool drawIndex,
-            const std::vector<std::shared_ptr<MetalBindingLayoutRecord>>& sets)
-        {
-            constexpr std::array<std::uint64_t, 3> argumentLimits{
-                metalMaxBufferArguments,
-                metalMaxTextureArguments,
-                metalMaxSamplerArguments,
-            };
-            MetalStageArgumentUsage usage;
-            auto& stageSlots = usage.slots;
-            if (std::ranges::any_of(pushConstantRanges,
-                                    [&](const PushConstantRange& range) { return hasAny(range.visibility, stage); }))
-            {
-                stageSlots[0] += 1;
-            }
-            if (drawIndex && metalStageReadsDrawIndex(stage))
-            {
-                stageSlots[0] += 1;
-            }
-            for (const auto& set : sets)
-            {
-                if (set == nullptr)
-                {
-                    continue;
-                }
-                for (const auto& entry : set->entries)
-                {
-                    if (!hasAny(entry.visibility, stage))
-                    {
-                        continue;
-                    }
-                    const auto kind = entry.count == unboundedBindingCount ? 0U : metalRangeClassIndex(entry.type);
-                    stageSlots[kind] += entry.count == unboundedBindingCount ? 1U : entry.count;
-                    if (stageSlots[kind] > argumentLimits[kind])
-                    {
-                        return std::unexpected(metalSelectionError(ErrorCode::unsupported,
-                                                                   "Pipeline layout bindings and push constants exceed "
-                                                                   "Metal's per-stage argument-table capacity."));
-                    }
-                }
-            }
-            return usage;
-        }
-
-        [[nodiscard]] Status metalValidateStageArgumentCapacity(std::span<const PushConstantRange> pushConstantRanges,
-                                                                const DeviceCapabilities& capabilities,
-                                                                MetalPipelineLayoutRecord& record)
-        {
-            constexpr std::array<ShaderStage, 5> checkedStages{
-                ShaderStage::compute,
-                ShaderStage::vertex,
-                ShaderStage::pixel,
-                ShaderStage::task,
-                ShaderStage::mesh,
-            };
-            for (const ShaderStage stage : checkedStages)
-            {
-                if ((stage == ShaderStage::task && !capabilities.taskShaders) ||
-                    (stage == ShaderStage::mesh && !capabilities.meshShaders))
-                {
-                    continue;
-                }
-                auto usage = metalCountStageArguments(stage, pushConstantRanges, record.drawIndex, record.sets);
-                if (!usage)
-                {
-                    return std::unexpected(std::move(usage.error()));
-                }
-                if (stage == ShaderStage::vertex)
-                {
-                    record.vertexStageBufferSlots = static_cast<std::uint32_t>(usage->slots[0]);
-                }
-            }
-            return {};
-        }
-
-        void metalRemapLayoutBindings(MetalPipelineLayoutRecord& record)
-        {
-            std::array<std::uint32_t, 3> nextClassIndex{};
-            for (std::uint32_t setIndex = 0; setIndex < record.sets.size(); ++setIndex)
-            {
-                const auto& set = record.sets[setIndex];
-                if (set == nullptr)
-                {
-                    continue;
-                }
-                for (const auto& entry : set->entries)
-                {
-                    const bool unbounded = entry.count == unboundedBindingCount;
-                    const auto kind = unbounded ? 0U : metalRangeClassIndex(entry.type);
-                    const auto count = unbounded ? 1U : entry.count;
-                    record.remappedBindings.push_back(MetalLayoutBindingSlotMap{
-                        .set = setIndex,
-                        .binding = entry.binding,
-                        .count = count,
-                        .metalBaseIndex = nextClassIndex[kind],
-                    });
-                    nextClassIndex[kind] += count;
-                }
-            }
-            record.pushConstantMetalIndex = record.reservePushConstantBuffer ? nextClassIndex[0] : 0U;
-        }
-
     } // namespace
 
     Result<PipelineLayoutHandle> MetalDevice::createPipelineLayout(const PipelineLayoutDesc& desc)
@@ -2743,12 +2628,6 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(sets.error()));
         }
-        if (auto capacity = metalValidateStageArgumentCapacity(desc.pushConstantRanges, capabilities_, *record);
-            !capacity)
-        {
-            return std::unexpected(std::move(capacity.error()));
-        }
-        metalRemapLayoutBindings(*record);
         return native_->pipelineLayouts.emplace(std::move(record));
     }
 
@@ -3635,11 +3514,10 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Result<std::uint32_t> metalVertexBufferBaseIndex(const MetalPipelineLayoutRecord& layout,
-                                                                       const MetalResolvedStageBindings& vertexBindings,
+        [[nodiscard]] Result<std::uint32_t> metalVertexBufferBaseIndex(const MetalResolvedStageBindings& vertexBindings,
                                                                        std::size_t vertexBufferCount)
         {
-            std::uint32_t vertexBufferBaseIndex = layout.vertexStageBufferSlots;
+            std::uint32_t vertexBufferBaseIndex = 0;
             if (vertexBindings.usesPushConstants)
             {
                 vertexBufferBaseIndex = std::max(vertexBufferBaseIndex, vertexBindings.pushConstantMetalIndex + 1U);
@@ -3696,7 +3574,7 @@ namespace rachis::metal
                 };
             }
             auto vertexBufferBaseIndex =
-                metalVertexBufferBaseIndex(*inputs.layout, inputs.vertex.stageBindings, desc.vertexBuffers.size());
+                metalVertexBufferBaseIndex(inputs.vertex.stageBindings, desc.vertexBuffers.size());
             if (!vertexBufferBaseIndex)
             {
                 return std::unexpected(std::move(vertexBufferBaseIndex.error()));
