@@ -125,9 +125,7 @@ When a Vulkan device exposes a transfer-only queue family (supporting neither gr
 
 ## Attachment clears on Metal
 
-- On Metal, `clearColorAttachment` and `clearDepthStencilAttachment` must clear the **entire render target** (either pass no rectangles, or rectangles whose union covers the full target). Clearing a sub-region fails with `ErrorCode::unsupported`, whereas Direct3D 12 and Vulkan clear only the specified rectangles.
-- Empty rectangles, negative offsets, or rectangles extending past the render target fail with `ErrorCode::invalidArgument` on all backends.
-- A clear on Metal ends the current render pass and begins a new one, writing other attachments to memory and reading them back.
+Metal clears sub-rectangles with scissored draws in the active render encoder. Color, depth, and stencil clears affect only the requested attachments and aspects. Empty rectangle lists and lists covering the entire target use full-attachment load actions. Rectangles must have positive extents and fit within the target.
 
 ## Scissors on Metal
 

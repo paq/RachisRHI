@@ -1410,7 +1410,7 @@ TEST_CASE("Metal attachment clears validate rectangles and clear a target that s
         .width = targetSize,
         .height = targetSize,
         .format = rachis::Format::d32Float,
-        .usage = rachis::TextureUsage::depthStencil,
+        .usage = rachis::TextureUsage::depthStencil | rachis::TextureUsage::copySource,
         .label = "Metal clear rectangle depth",
     });
     REQUIRE(depthTexture);
@@ -1478,32 +1478,55 @@ TEST_CASE("Metal attachment clears validate rectangles and clear a target that s
         REQUIRE_FALSE(depthClear);
         CHECK(depthClear.error().code == rachis::ErrorCode::invalidArgument);
     }
+    REQUIRE(device.clearColorAttachment(*command, 0, {.green = 1.0F, .alpha = 1.0F}, halves));
+    REQUIRE(device.clearDepthStencilAttachment(*command, rachis::DepthStencilClearAspect::depth, 0.5F, 0, halves));
     for (const auto rectangles :
          {std::span<const rachis::ScissorRect>{partial}, std::span<const rachis::ScissorRect>{gap}})
     {
-        auto colorClear = device.clearColorAttachment(*command, 0, {.green = 1.0F, .alpha = 1.0F}, rectangles);
-        REQUIRE_FALSE(colorClear);
-        CHECK(colorClear.error().code == rachis::ErrorCode::unsupported);
-        auto depthClear =
-            device.clearDepthStencilAttachment(*command, rachis::DepthStencilClearAspect::depth, 0.5F, 0, rectangles);
-        REQUIRE_FALSE(depthClear);
-        CHECK(depthClear.error().code == rachis::ErrorCode::unsupported);
+        REQUIRE(device.clearColorAttachment(*command, 0, {.blue = 1.F, .alpha = 1.F}, rectangles));
+        REQUIRE(
+            device.clearDepthStencilAttachment(*command, rachis::DepthStencilClearAspect::depth, 0.25F, 0, rectangles));
     }
-    REQUIRE(device.clearColorAttachment(*command, 0, {.green = 1.0F, .alpha = 1.0F}, halves));
-    REQUIRE(device.clearDepthStencilAttachment(*command, rachis::DepthStencilClearAspect::depth, 0.5F, 0, halves));
     REQUIRE(device.endRendering(*command));
     copyColorToReadback(device, *command, color);
+    REQUIRE(device.textureBarrier(*command,
+                                  {.texture = *depthTexture,
+                                   .stagesBefore = rachis::PipelineStage::depthStencil,
+                                   .stagesAfter = rachis::PipelineStage::copy,
+                                   .accessBefore = rachis::Access::depthStencilWrite,
+                                   .accessAfter = rachis::Access::copySource,
+                                   .layoutBefore = rachis::TextureLayout::depthStencilWrite,
+                                   .layoutAfter = rachis::TextureLayout::copySource,
+                                   .subresources = {.aspect = rachis::TextureAspect::depth}}));
+    rachis::BufferTextureCopyRegion copy{.textureSubresource = {.aspect = rachis::TextureAspect::depth},
+                                         .extent = {targetSize, targetSize, 1}};
+    auto footprint = device.queryTextureTransferLayout(*depthTexture, copy);
+    REQUIRE(footprint);
+    auto buffer = device.createBuffer({.size = footprint->requiredBufferSize,
+                                       .usage = rachis::BufferUsage::copyDestination,
+                                       .memoryType = rachis::MemoryType::readback});
+    REQUIRE(buffer);
+    copy.bytesPerRow = footprint->bytesPerRow;
+    copy.rowsPerImage = footprint->rowsPerImage;
+    REQUIRE(device.copyTextureToBuffer(*command, *depthTexture, *buffer, std::span{&copy, 1}));
     auto submitted = device.submit(std::move(*command));
     REQUIRE(submitted);
     REQUIRE(device.wait(*submitted));
+    float depthPixel = 0;
+    REQUIRE(device.readBuffer(*buffer, 0, std::as_writable_bytes(std::span{&depthPixel, 1})));
+    CHECK(depthPixel == 0.25F);
+    REQUIRE(device.readBuffer(
+        *buffer, sizeof(float) * (targetSize / 2), std::as_writable_bytes(std::span{&depthPixel, 1})));
+    CHECK(depthPixel == 0.5F);
     const auto bytes = readTarget(device, color);
     for (const auto& [x, y] : std::array{std::array{0U, 0U},
                                          std::array{targetSize - 1, 0U},
                                          std::array{0U, targetSize - 1},
                                          std::array{targetSize - 1, targetSize - 1}})
     {
-        CHECK(pixelNear(pixelAt(bytes, color.layout, x, y), {0, 255, 0, 255}));
+        CHECK(pixelNear(pixelAt(bytes, color.layout, x, y), {0, 0, 255, 255}));
     }
+    CHECK(pixelNear(pixelAt(bytes, color.layout, targetSize / 2, 0), {0, 255, 0, 255}));
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
