@@ -113,9 +113,10 @@ namespace rachis::test
         for (std::size_t index = 0; index < sizes.size(); ++index)
         {
             const auto type = static_cast<BindingType>(index);
+            const bool usesSamplerHeap = type == BindingType::sampler || type == BindingType::combinedTextureSampler;
             sizes[index] = BindingPoolSize{
                 .type = type,
-                .descriptorCount = type == BindingType::sampler ? samplerCapacity : resourceCapacity,
+                .descriptorCount = usesSamplerHeap ? std::min(resourceCapacity, samplerCapacity / 2) : resourceCapacity,
             };
         }
         auto pool = device.createBindingPool({
