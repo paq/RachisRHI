@@ -47,7 +47,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
-CONSTANTS DeferPublishToSubmit, SelectiveCommit, CheckBeforeLayouts, SkipUnknownEntry
+CONSTANTS AtomicBatch, DeferPublishToSubmit, SelectiveCommit, CheckBeforeLayouts, SkipUnknownEntry
 
 ASSUME {DeferPublishToSubmit, SelectiveCommit, CheckBeforeLayouts, SkipUnknownEntry} \subseteq BOOLEAN
 
@@ -168,7 +168,39 @@ external(s, layout) ==
   /\ actual' = [actual EXCEPT ![s] = layout]
   /\ UNCHANGED <<phase, target, staged, entry, inOrder, committed, accepted, misused>>
 
+\* Validate the second command against the first command's private exit state.
+BatchMatches(a,b) ==
+  /\ EntryMatches(a)
+  /\ (entry[b] = Undefined \/ EntryUnknown(b) \/ entry[b] =
+        IF target[a] = target[b] THEN staged[a][target[a]] ELSE committed[target[b]])
+
+submitPair(a,b) ==
+  /\ a # b /\ phase[a] = "recorded" /\ phase[b] = "recorded"
+  /\ BatchMatches(a,b)
+  /\ phase' = [phase EXCEPT ![a] = "submitted", ![b] = "submitted"]
+  /\ staged' = [staged EXCEPT ![a] = InitialLayouts, ![b] = InitialLayouts]
+  /\ entry' = [entry EXCEPT ![a] = Undefined, ![b] = Undefined]
+  /\ inOrder' = [inOrder EXCEPT ![a] = TRUE, ![b] = TRUE]
+  /\ committed' = [committed EXCEPT ![target[a]] = a+1, ![target[b]] = b+1]
+  /\ accepted' = accepted \o <<[cell |-> target[a], layout |-> a+1],
+                              [cell |-> target[b], layout |-> b+1]>>
+  /\ actual' = [actual EXCEPT ![target[a]] = a+1, ![target[b]] = b+1]
+  /\ misused' = (misused \/ ~inOrder[a] \/ ~inOrder[b] \/
+        (target[a] \notin SharedCells /\ entry[a] # Undefined /\ entry[a] # actual[target[a]]) \/
+        (target[b] \notin SharedCells /\ entry[b] # Undefined /\ entry[b] #
+          IF target[a] = target[b] THEN a+1 ELSE actual[target[b]]))
+  /\ UNCHANGED target
+
+\* Failure after validating the first command must publish neither command.
+rejectPair(a,b) ==
+  /\ a # b /\ phase[a] = "recorded" /\ phase[b] = "recorded"
+  /\ EntryMatches(a)
+  /\ IF AtomicBatch THEN UNCHANGED committed
+     ELSE committed' = [committed EXCEPT ![target[a]] = a+1]
+  /\ UNCHANGED <<phase,target,staged,entry,inOrder,actual,accepted,misused>>
+
 Next ==
+  \/ \E a,b \in Commands : submitPair(a,b) \/ rejectPair(a,b)
   \/ \E c \in Commands :
        \/ \E s \in Cells, before \in BeforeLayouts : record(c, s, before)
        \/ \E before \in BeforeLayouts : rebarrier(c, before)
