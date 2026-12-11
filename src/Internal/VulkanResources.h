@@ -3,6 +3,7 @@
 #include "Common/HandleTable.h"
 #include "Internal/VulkanRuntime.h"
 #include "Internal/VulkanStageSupport.h"
+#include "Internal/VulkanTrackedCommand.h"
 #include "Internal/VulkanValidationHelpers.h"
 #include "Rachis/Device.h"
 #include "Rachis/Resource.h"
@@ -18,6 +19,7 @@
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <shared_mutex>
 #include <span>
 #include <string>
 #include <string_view>
@@ -371,27 +373,27 @@ namespace rachis::vulkan
         [[nodiscard]] Result<ResolvedBindingTextureView> resolveBindingTextureView(TextureViewHandle view) const;
         [[nodiscard]] Result<ResolvedBindingSampler> resolveBindingSampler(SamplerHandle sampler) const;
         [[nodiscard]] Result<ResolvedRenderAttachment> resolveRenderAttachment(TextureViewHandle view) const;
-        [[nodiscard]] Status retainSwapchainImages(VkCommandBuffer command,
+        [[nodiscard]] Status retainSwapchainImages(VulkanTrackedCommand command,
                                                    std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases);
-        [[nodiscard]] std::size_t swapchainImageReferenceMark(VkCommandBuffer command) const;
-        void rollBackSwapchainImages(VkCommandBuffer command, std::size_t mark) noexcept;
-        [[nodiscard]] Status bufferBarrier(VkCommandBuffer command,
+        [[nodiscard]] std::size_t swapchainImageReferenceMark(VulkanTrackedCommand command) const;
+        void rollBackSwapchainImages(VulkanTrackedCommand command, std::size_t mark) noexcept;
+        [[nodiscard]] Status bufferBarrier(VulkanTrackedCommand command,
                                            QueueType queueType,
                                            const BufferBarrier& barrier,
                                            std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status textureBarrier(VkCommandBuffer command,
+        [[nodiscard]] Status textureBarrier(VulkanTrackedCommand command,
                                             QueueType queueType,
                                             const TextureBarrier& barrier,
                                             std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status resourceBarriers(VkCommandBuffer command,
+        [[nodiscard]] Status resourceBarriers(VulkanTrackedCommand command,
                                               QueueType queueType,
                                               const ResourceBarrierBatch& barriers,
                                               std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status activateBufferAlias(VkCommandBuffer command,
+        [[nodiscard]] Status activateBufferAlias(VulkanTrackedCommand command,
                                                  QueueType queueType,
                                                  const BufferAliasActivation& activation,
                                                  std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status activateTextureAlias(VkCommandBuffer command,
+        [[nodiscard]] Status activateTextureAlias(VulkanTrackedCommand command,
                                                   QueueType queueType,
                                                   const TextureAliasActivation& activation,
                                                   std::vector<std::shared_ptr<void>>* retained = nullptr);
@@ -402,19 +404,19 @@ namespace rachis::vulkan
                                                std::vector<std::shared_ptr<void>>* retained = nullptr);
         [[nodiscard]] Result<TextureTransferLayout> queryTextureTransferLayout(
             TextureHandle texture, const BufferTextureCopyRegion& region) const;
-        [[nodiscard]] Status copyBufferToTextureRegions(VkCommandBuffer command,
+        [[nodiscard]] Status copyBufferToTextureRegions(VulkanTrackedCommand command,
                                                         QueueType queueType,
                                                         BufferHandle source,
                                                         TextureHandle destination,
                                                         std::span<const BufferTextureCopyRegion> regions,
                                                         std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status copyTextureToBufferRegions(VkCommandBuffer command,
+        [[nodiscard]] Status copyTextureToBufferRegions(VulkanTrackedCommand command,
                                                         QueueType queueType,
                                                         TextureHandle source,
                                                         BufferHandle destination,
                                                         std::span<const BufferTextureCopyRegion> regions,
                                                         std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status copyTextureRegions(VkCommandBuffer command,
+        [[nodiscard]] Status copyTextureRegions(VulkanTrackedCommand command,
                                                 TextureHandle source,
                                                 TextureHandle destination,
                                                 std::span<const TextureCopyRegion> regions,
@@ -425,7 +427,7 @@ namespace rachis::vulkan
                                         std::uint64_t size,
                                         std::uint32_t value,
                                         std::vector<std::shared_ptr<void>>* retained = nullptr);
-        [[nodiscard]] Status clearStorageTexture(VkCommandBuffer command,
+        [[nodiscard]] Status clearStorageTexture(VulkanTrackedCommand command,
                                                  TextureViewHandle view,
                                                  const StorageTextureClearValue& value,
                                                  std::vector<std::shared_ptr<void>>* retained = nullptr);
@@ -441,7 +443,7 @@ namespace rachis::vulkan
         };
 
         [[nodiscard]] Result<NativeTexture> nativeTexture(TextureHandle texture,
-                                                          VkCommandBuffer command = VK_NULL_HANDLE,
+                                                          VulkanTrackedCommand command = {},
                                                           TextureSubresource subresource = {}) const;
 
         struct PendingImageBarrierTransition final
@@ -461,15 +463,15 @@ namespace rachis::vulkan
             std::vector<PendingImageBarrierTransition> postTransitions;
         };
 
-        void recordSubresourceTransferRequirement(VkCommandBuffer command,
+        void recordSubresourceTransferRequirement(VulkanTrackedCommand command,
                                                   TextureHandle texture,
                                                   TextureSubresource subresource,
                                                   VkImageLayout expectedLayout,
                                                   validation_detail::SubresourceTransferUse use);
         [[nodiscard]] Result<std::vector<CommandLayoutBridgePlan>> planBatchLayoutTransitions(
-            std::span<const VkCommandBuffer> commands) const;
-        void commitCommandLayouts(VkCommandBuffer command) noexcept;
-        void discardCommandLayouts(VkCommandBuffer command) noexcept;
+            std::span<const VulkanTrackedCommand> commands) const;
+        void commitCommandLayouts(VulkanTrackedCommand command) noexcept;
+        void discardCommandLayouts(VulkanTrackedCommand command) noexcept;
         [[nodiscard]] BackendAllocationSnapshot captureBackendAllocationSnapshot() const noexcept;
         [[nodiscard]] FormatProperties queryFormatProperties(Format format) const noexcept;
         [[nodiscard]] bool queueFamilySupportsGraphics(QueueType queueType) const noexcept;
@@ -685,64 +687,19 @@ namespace rachis::vulkan
                                                                             const SharedMemoryImport& source);
         void discardAllRecordsLocked() noexcept;
 
-        struct LayoutWrite final
-        {
-            std::shared_ptr<std::vector<VkImageLayout>> submitted;
-            std::size_t index = 0;
-            VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
-            std::shared_ptr<std::vector<TextureLayout>> submittedPublic;
-            TextureLayout publicLayout = TextureLayout::undefined;
-        };
-        struct LayoutCell final
-        {
-            const std::vector<VkImageLayout>* submitted = nullptr;
-            std::size_t index = 0;
-
-            [[nodiscard]] bool operator==(const LayoutCell&) const noexcept = default;
-        };
-        struct LayoutCellHash final
-        {
-            [[nodiscard]] std::size_t operator()(const LayoutCell& cell) const noexcept
-            {
-                const auto pointer = std::hash<const void*>{}(cell.submitted);
-                return pointer ^ (std::hash<std::size_t>{}(cell.index) + 0x9e3779b97f4a7c15ULL + (pointer << 6U) +
-                                  (pointer >> 2U));
-            }
-        };
-        struct LayoutEntryRequirement final
-        {
-            std::shared_ptr<std::vector<TextureLayout>> submittedPublic;
-            std::size_t index = 0;
-            TextureLayout layout = TextureLayout::undefined;
-            TextureSubresource subresource{};
-        };
-        struct LayoutRequirement final
-        {
-            std::shared_ptr<std::vector<VkImageLayout>> submitted;
-            std::shared_ptr<void> keepAlive;
-            VkImage image = VK_NULL_HANDLE;
-            VkImageAspectFlags aspectMask = 0;
-            std::uint32_t mipLevel = 0;
-            std::uint32_t arrayLayer = 0;
-            std::size_t index = 0;
-            VkImageLayout expectedLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-            validation_detail::SubresourceTransferUse use = validation_detail::SubresourceTransferUse::copySource;
-            bool hasSubsequentBarrier = false;
-            VkImageLayout firstBarrierOldLayout = VK_IMAGE_LAYOUT_UNDEFINED;
-        };
-        [[nodiscard]] VkImageLayout recordedLayout(VkCommandBuffer command,
+        [[nodiscard]] VkImageLayout recordedLayout(VulkanTrackedCommand command,
                                                    const TextureRecord& record,
                                                    TextureSubresource subresource) const;
-        void recordTransferRequirementLocked(VkCommandBuffer command,
+        void recordTransferRequirementLocked(VulkanTrackedCommand command,
                                              TextureRecord& record,
                                              TextureSubresource subresource,
                                              VkImageLayout expectedLayout,
                                              validation_detail::SubresourceTransferUse use);
-        void noteBarrierOldLayoutLocked(VkCommandBuffer command,
+        void noteBarrierOldLayoutLocked(VulkanTrackedCommand command,
                                         TextureRecord& record,
                                         const VkImageSubresourceRange& range,
                                         VkImageLayout oldLayout);
-        void stageLayout(VkCommandBuffer command,
+        void stageLayout(VulkanTrackedCommand command,
                          TextureRecord& record,
                          const VkImageSubresourceRange& range,
                          VkImageLayout layout,
@@ -761,43 +718,33 @@ namespace rachis::vulkan
             std::span<const BufferBarrier> barriers, QueueType queueType);
         [[nodiscard]] Result<ResolvedTextureBarriers> resolveTextureBarriersLocked(
             std::span<const TextureBarrier> barriers, QueueType queueType);
-        [[nodiscard]] Status validateBarrierEntryLayoutsLocked(VkCommandBuffer command,
+        [[nodiscard]] Status validateBarrierEntryLayoutsLocked(VulkanTrackedCommand command,
                                                                const ResolvedTextureBarriers& textures) const;
-        void recordBarrierLayoutTransitionsLocked(VkCommandBuffer command, const ResolvedTextureBarriers& textures);
+        void recordBarrierLayoutTransitionsLocked(VulkanTrackedCommand command,
+                                                  const ResolvedTextureBarriers& textures);
 
-        struct CommandLayoutState final
-        {
-            std::vector<LayoutWrite> writes;
-            std::unordered_map<LayoutCell, std::size_t, LayoutCellHash> writeIndex;
-            std::vector<LayoutRequirement> transfers;
-            std::unordered_map<LayoutCell, std::size_t, LayoutCellHash> transferIndex;
-            std::vector<LayoutEntryRequirement> entries;
-        };
         struct CommandLayoutMark final
         {
             std::size_t writes = 0;
             std::size_t transfers = 0;
             std::size_t entries = 0;
         };
-        [[nodiscard]] const CommandLayoutState* commandLayoutState(VkCommandBuffer command) const noexcept;
-        [[nodiscard]] CommandLayoutMark markCommandLayoutsLocked(VkCommandBuffer command) const noexcept;
-        void rollBackCommandLayoutsLocked(VkCommandBuffer command, const CommandLayoutMark& mark) noexcept;
+        [[nodiscard]] const CommandLayoutState* commandLayoutState(VulkanTrackedCommand command) const noexcept;
+        [[nodiscard]] CommandLayoutMark markCommandLayoutsLocked(VulkanTrackedCommand command) const noexcept;
+        void rollBackCommandLayoutsLocked(VulkanTrackedCommand command, const CommandLayoutMark& mark) noexcept;
         [[nodiscard]] static std::optional<VkImageLayout> nonGeneralTransferLayout(const CommandLayoutState& state,
                                                                                    const LayoutCell& cell) noexcept;
-        void recordStorageClearEntryTransitionsLocked(VkCommandBuffer command,
+        void recordStorageClearEntryTransitionsLocked(VulkanTrackedCommand command,
                                                       TextureRecord& texture,
                                                       const VkImageSubresourceRange& range,
                                                       const CommandLayoutMark& mark);
         [[nodiscard]] static std::optional<TextureLayout> commandPublicLayout(const CommandLayoutState* state,
                                                                               const LayoutCell& cell) noexcept;
         static void stageLayoutWrite(CommandLayoutState& state, const LayoutWrite& write);
-        std::unordered_map<VkCommandBuffer, CommandLayoutState> commandLayouts_;
+
         [[nodiscard]] Status retainSwapchainImagesLocked(
-            VkCommandBuffer command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases);
-        void rollBackSwapchainImagesLocked(VkCommandBuffer command, std::size_t mark) noexcept;
-        void releaseSwapchainImagesLocked(VkCommandBuffer command) noexcept;
-        std::unordered_map<VkCommandBuffer, std::vector<std::shared_ptr<VulkanSwapchainImageLease>>>
-            recordedSwapchainImages_;
+            VulkanTrackedCommand command, std::span<const std::shared_ptr<VulkanSwapchainImageLease>> leases);
+        void rollBackSwapchainImagesLocked(VulkanTrackedCommand command, std::size_t mark) noexcept;
 
         const VulkanInstanceTable* instanceTable_ = nullptr;
         VkPhysicalDevice physical_ = VK_NULL_HANDLE;
@@ -852,7 +799,7 @@ namespace rachis::vulkan
             return handle;
         }
 
-        mutable std::mutex mutex_;
+        mutable std::shared_mutex mutex_;
         detail::HandleTable<std::shared_ptr<BufferRecord>, BufferHandle> buffers_;
         [[nodiscard]] Result<BufferHandle> emplaceBufferLocked(std::shared_ptr<BufferRecord> record);
         [[nodiscard]] std::shared_ptr<BufferRecord> acquireHostBuffer(BufferHandle buffer) const;

@@ -267,7 +267,7 @@ namespace rachis::vulkan
             std::vector<VulkanCommandBuffer*> nativeCommands;
             std::vector<std::shared_ptr<VulkanCommandPoolState>> pools;
             std::vector<VulkanCommandEntry*> entries;
-            std::vector<VkCommandBuffer> rawCommands;
+            std::vector<VulkanTrackedCommand> trackedCommands;
             std::vector<VulkanResourceAllocator::CommandLayoutBridgePlan> layoutPlans;
         };
 
@@ -292,18 +292,18 @@ namespace rachis::vulkan
             {
                 batch.pools.reserve(batch.nativeCommands.size());
                 batch.entries.reserve(batch.nativeCommands.size());
-                batch.rawCommands.reserve(batch.nativeCommands.size());
+                batch.trackedCommands.reserve(batch.nativeCommands.size());
                 for (auto* native : batch.nativeCommands)
                 {
                     batch.pools.push_back(native->ownerShared());
                     batch.entries.push_back(native->entry());
-                    batch.rawCommands.push_back(native->native());
+                    batch.trackedCommands.push_back(native->native());
                 }
 
                 auto* batchResources = firstResourceAllocator(batch.pools);
                 if (batchResources != nullptr)
                 {
-                    auto planned = batchResources->planBatchLayoutTransitions(batch.rawCommands);
+                    auto planned = batchResources->planBatchLayoutTransitions(batch.trackedCommands);
                     if (!planned)
                     {
                         return std::unexpected(std::move(planned.error()));
@@ -478,7 +478,7 @@ namespace rachis::vulkan
             std::size_t index) noexcept
         {
             return CommandBridgeWork{
-                .command = batch.rawCommands[index],
+                .command = batch.trackedCommands[index],
                 .queryResets = preQueryResets[index],
                 .preTransitions = batch.layoutPlans[index].preTransitions,
                 .postTransitions = batch.layoutPlans[index].postTransitions,
@@ -626,7 +626,7 @@ namespace rachis::vulkan
             {
                 if (batch.pools[index]->resources != nullptr)
                 {
-                    batch.pools[index]->resources->commitCommandLayouts(batch.entries[index]->command);
+                    batch.pools[index]->resources->commitCommandLayouts(batch.entries[index]->tracked());
                 }
                 auto& pending = batchPendingEntry(state, batch, index);
                 pending.accelerationStructurePublications.clear();
@@ -1149,7 +1149,7 @@ namespace rachis::vulkan
                 const std::scoped_lock poolLock(batch.pools[index]->mutex);
                 if (batch.pools[index]->resources != nullptr)
                 {
-                    batch.pools[index]->resources->discardCommandLayouts(batch.entries[index]->command);
+                    batch.pools[index]->resources->discardCommandLayouts(batch.entries[index]->tracked());
                 }
                 batch.entries[index]->inFlight = false;
                 batch.entries[index]->lease = nullptr;

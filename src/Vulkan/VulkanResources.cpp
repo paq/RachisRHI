@@ -1039,15 +1039,6 @@ namespace rachis::vulkan
     {
         const std::scoped_lock lock(mutex_);
         formatCache_.reset();
-        commandLayouts_.clear();
-        for (const auto& recorded : recordedSwapchainImages_)
-        {
-            for (const auto& lease : recorded.second)
-            {
-                lease->releaseRecordedReference();
-            }
-        }
-        recordedSwapchainImages_.clear();
         discardAllRecordsLocked();
         releaseKeepAlivesViewsFirst(nativeKeepAlives_);
         nativeKeepAlives_.clear();
@@ -3229,7 +3220,7 @@ namespace rachis::vulkan
     std::shared_ptr<VulkanResourceAllocator::BufferRecord> VulkanResourceAllocator::acquireHostBuffer(
         BufferHandle buffer) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* owner = buffers_.find(buffer);
         return owner ? *owner : nullptr;
     }
@@ -5475,13 +5466,14 @@ namespace rachis::vulkan
             trackKeepAliveLocked(view);
             record.shadingRateView = std::move(view);
         }
+        ensureTrackedLayouts(record);
         return emplaceRecordLocked(textures_, std::move(record));
     }
 
     Result<VulkanResourceAllocator::ResolvedTexture> VulkanResourceAllocator::resolveTexture(
         TextureHandle texture) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = textures_.find(texture);
         if (record == nullptr || !record->alive)
         {
@@ -5502,7 +5494,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedBindingBuffer> VulkanResourceAllocator::resolveBindingBuffer(
         BufferHandle buffer) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = findBuffer(buffer);
         if (record == nullptr || !record->alive)
         {
@@ -5523,7 +5515,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedBindingTextureView> VulkanResourceAllocator::resolveBindingTextureView(
         TextureViewHandle view) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = views_.find(view);
         if (record == nullptr || !record->alive)
         {
@@ -5545,7 +5537,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedBindingSampler> VulkanResourceAllocator::resolveBindingSampler(
         SamplerHandle sampler) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = samplers_.find(sampler);
         if (record == nullptr || !record->alive)
         {
@@ -5564,7 +5556,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedRenderAttachment> VulkanResourceAllocator::resolveRenderAttachment(
         TextureViewHandle view) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = views_.find(view);
         if (record == nullptr || !record->alive)
         {
@@ -5764,15 +5756,14 @@ namespace rachis::vulkan
         }
 
         const auto aspect = nativeAspect(TextureAspect::color, textureRecord->desc.format);
-        const auto toDestination =
-            imageLayoutBarrier(textureRecord->image,
-                               recordedLayout(VK_NULL_HANDLE, *textureRecord, {mipLevel, arrayLayer}),
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               VK_ACCESS_2_NONE,
-                               VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                               aspect,
-                               mipLevel,
-                               arrayLayer);
+        const auto toDestination = imageLayoutBarrier(textureRecord->image,
+                                                      recordedLayout({}, *textureRecord, {mipLevel, arrayLayer}),
+                                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                      VK_ACCESS_2_NONE,
+                                                      VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                                      aspect,
+                                                      mipLevel,
+                                                      arrayLayer);
         recordImageBarrier(*table_, *command, toDestination);
         const auto region = subresourceCopyRegion(aspect, mipLevel, arrayLayer, footprint);
         table_->vkCmdCopyBufferToImage(
@@ -5851,7 +5842,7 @@ namespace rachis::vulkan
         }
 
         const auto aspect = nativeAspect(TextureAspect::color, textureRecord->desc.format);
-        const auto previousLayout = recordedLayout(VK_NULL_HANDLE, *textureRecord, {mipLevel, arrayLayer});
+        const auto previousLayout = recordedLayout({}, *textureRecord, {mipLevel, arrayLayer});
         std::vector<LayoutWrite> writes;
         if (previousLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
         {

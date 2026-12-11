@@ -4,6 +4,7 @@
 #include "Common/HandleTable.h"
 #include "Internal/BackendCommandBuffer.h"
 #include "Internal/VulkanRuntime.h"
+#include "Internal/VulkanTrackedCommand.h"
 #include "Rachis/AccelerationStructure.h"
 #include "Rachis/Pipeline.h"
 
@@ -144,6 +145,11 @@ namespace rachis::vulkan
 
     struct VulkanCommandEntry final
     {
+        CommandLayoutState layouts;
+        [[nodiscard]] VulkanTrackedCommand tracked() noexcept
+        {
+            return {command, &layouts};
+        }
         VkCommandBuffer command = VK_NULL_HANDLE;
         VulkanCommandBuffer* lease = nullptr;
         bool inFlight = false;
@@ -240,7 +246,7 @@ namespace rachis::vulkan
             return entry_;
         }
         [[nodiscard]] VulkanCommandEntry* release() noexcept;
-        [[nodiscard]] VkCommandBuffer native() const noexcept;
+        [[nodiscard]] VulkanTrackedCommand native() const noexcept;
         [[nodiscard]] Status validateReset(bool requireIndividualOptIn) const;
         [[nodiscard]] Status resetRecording();
         void clearRecordingState() noexcept;

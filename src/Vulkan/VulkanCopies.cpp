@@ -1061,7 +1061,7 @@ namespace rachis::vulkan
                 "A buffer-copy batch must contain at least one region and fit within portable count limits."));
         }
 
-        std::unique_lock lock(mutex_);
+        std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdCopyBuffer == nullptr || table_->vkCmdPipelineBarrier2 == nullptr ||
             command == VK_NULL_HANDLE)
         {
@@ -1115,7 +1115,7 @@ namespace rachis::vulkan
     Result<TextureTransferLayout> VulkanResourceAllocator::queryTextureTransferLayout(
         TextureHandle texture, const BufferTextureCopyRegion& region) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = textures_.find(texture);
         if (record == nullptr || !record->alive || record->image == VK_NULL_HANDLE)
         {
@@ -1130,7 +1130,7 @@ namespace rachis::vulkan
         return resolved->layout;
     }
 
-    Status VulkanResourceAllocator::copyBufferToTextureRegions(VkCommandBuffer command,
+    Status VulkanResourceAllocator::copyBufferToTextureRegions(VulkanTrackedCommand command,
                                                                QueueType queueType,
                                                                BufferHandle source,
                                                                TextureHandle destination,
@@ -1143,7 +1143,7 @@ namespace rachis::vulkan
                 "A buffer-to-texture batch must contain at least one region and fit within portable count limits."));
         }
 
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdCopyBufferToImage == nullptr || command == VK_NULL_HANDLE)
         {
             return std::unexpected(Error{
@@ -1204,7 +1204,7 @@ namespace rachis::vulkan
         return {};
     }
 
-    Status VulkanResourceAllocator::copyTextureToBufferRegions(VkCommandBuffer command,
+    Status VulkanResourceAllocator::copyTextureToBufferRegions(VulkanTrackedCommand command,
                                                                QueueType queueType,
                                                                TextureHandle source,
                                                                BufferHandle destination,
@@ -1217,7 +1217,7 @@ namespace rachis::vulkan
                 "A texture-to-buffer batch must contain at least one region and fit within portable count limits."));
         }
 
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdCopyImageToBuffer == nullptr ||
             table_->vkCmdPipelineBarrier2 == nullptr || command == VK_NULL_HANDLE)
         {
@@ -1283,7 +1283,7 @@ namespace rachis::vulkan
         return {};
     }
 
-    Status VulkanResourceAllocator::copyTextureRegions(VkCommandBuffer command,
+    Status VulkanResourceAllocator::copyTextureRegions(VulkanTrackedCommand command,
                                                        TextureHandle source,
                                                        TextureHandle destination,
                                                        std::span<const TextureCopyRegion> regions,
@@ -1295,7 +1295,7 @@ namespace rachis::vulkan
                 "A texture-copy batch must contain at least one region and fit within portable count limits."));
         }
 
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdCopyImage == nullptr || command == VK_NULL_HANDLE)
         {
             return std::unexpected(Error{
@@ -1372,7 +1372,7 @@ namespace rachis::vulkan
                                                std::uint32_t value,
                                                std::vector<std::shared_ptr<void>>* retained)
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdFillBuffer == nullptr || command == VK_NULL_HANDLE)
         {
             return std::unexpected(Error{
@@ -1399,12 +1399,12 @@ namespace rachis::vulkan
         return {};
     }
 
-    Status VulkanResourceAllocator::clearStorageTexture(VkCommandBuffer command,
+    Status VulkanResourceAllocator::clearStorageTexture(VulkanTrackedCommand command,
                                                         TextureViewHandle viewHandle,
                                                         const StorageTextureClearValue& value,
                                                         std::vector<std::shared_ptr<void>>* retained)
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdClearColorImage == nullptr || command == VK_NULL_HANDLE)
         {
             return std::unexpected(Error{
@@ -1486,11 +1486,10 @@ namespace rachis::vulkan
         {
             detail::reserveAdditional(*retained, 2U);
         }
-        ensureTrackedLayouts(*texture);
         const auto mark = markCommandLayoutsLocked(command);
         try
         {
-            auto& commandState = commandLayouts_[command];
+            auto& commandState = *command.state;
             for (std::uint32_t layer = range.baseArrayLayer; layer < range.baseArrayLayer + range.layerCount; ++layer)
             {
                 const TextureSubresource subresource{.mipLevel = range.baseMipLevel, .arrayLayer = layer};
@@ -1560,7 +1559,7 @@ namespace rachis::vulkan
         return {};
     }
 
-    void VulkanResourceAllocator::recordStorageClearEntryTransitionsLocked(VkCommandBuffer command,
+    void VulkanResourceAllocator::recordStorageClearEntryTransitionsLocked(VulkanTrackedCommand command,
                                                                            TextureRecord& texture,
                                                                            const VkImageSubresourceRange& range,
                                                                            const CommandLayoutMark& mark)
@@ -1598,9 +1597,9 @@ namespace rachis::vulkan
     }
 
     Result<VulkanResourceAllocator::NativeTexture> VulkanResourceAllocator::nativeTexture(
-        TextureHandle texture, VkCommandBuffer command, TextureSubresource subresource) const
+        TextureHandle texture, VulkanTrackedCommand command, TextureSubresource subresource) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = textures_.find(texture);
         if (record == nullptr || !record->alive || record->image == VK_NULL_HANDLE)
         {
