@@ -1613,6 +1613,14 @@ namespace rachis::vulkan
                 record.fragmentShaderPixelInterlock = interlock.fragmentShaderPixelInterlock == VK_TRUE;
             }
 #endif
+            if (hasExtension(device.extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
+            {
+                const auto local = queryExtensionFeatures<VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR>(
+                    device.instanceTable,
+                    device.physical,
+                    VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
+                record.dynamicRenderingLocalRead = local.dynamicRenderingLocalRead == VK_TRUE;
+            }
             record.maintenance5 = false;
 #ifdef VK_KHR_maintenance5
             if (hasExtension(device.extensions, VK_KHR_MAINTENANCE_5_EXTENSION_NAME))
@@ -2647,6 +2655,7 @@ namespace rachis::vulkan
 #ifdef VK_KHR_fragment_shader_barycentric
             appendIf(names, record.fragmentBarycentric, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
 #endif
+            appendIf(names, record.dynamicRenderingLocalRead, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
 #ifdef VK_KHR_maintenance5
             appendIf(names, record.maintenance5, VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
 #endif
@@ -2667,6 +2676,7 @@ namespace rachis::vulkan
             VkPhysicalDeviceVulkan11Features v11{};
             VkPhysicalDeviceVulkan12Features v12{};
             VkPhysicalDeviceVulkan13Features v13{};
+            VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR localRead{};
 #ifdef VK_KHR_maintenance5
             VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5{};
 #endif
@@ -2973,6 +2983,13 @@ namespace rachis::vulkan
             chain.v13.subgroupSizeControl = record.subgroupSizeControl ? VK_TRUE : VK_FALSE;
             chain.v13.computeFullSubgroups = record.subgroupSizeControl ? VK_TRUE : VK_FALSE;
             prependToChain(chain.features2, chain.v13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+            if (record.dynamicRenderingLocalRead)
+            {
+                chain.localRead.dynamicRenderingLocalRead = VK_TRUE;
+                prependToChain(chain.features2,
+                               chain.localRead,
+                               VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
+            }
 #ifdef VK_KHR_maintenance5
             if (record.maintenance5)
             {
@@ -3415,6 +3432,7 @@ namespace rachis::vulkan
         void publishRenderStateCapabilities(DeviceCapabilities& capabilities,
                                             const VulkanPhysicalDeviceRecord& record) noexcept
         {
+            capabilities.colorInputAttachments = record.dynamicRenderingLocalRead;
             capabilities.variableRateShading = record.variableRateShading;
             capabilities.additionalShadingRates = record.additionalShadingRates;
             capabilities.variableRateShadingTier2 = record.variableRateShadingTier2;

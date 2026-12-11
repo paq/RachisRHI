@@ -195,14 +195,15 @@ namespace
         rachis::TextureTransferLayout layout{};
     };
 
-    [[nodiscard]] ColorTarget createColorTarget(rachis::Device& device)
+    [[nodiscard]] ColorTarget createColorTarget(rachis::Device& device,
+                                                rachis::TextureUsage extra = rachis::TextureUsage::none)
     {
         ColorTarget target;
         auto texture = device.createTexture({
             .width = targetSize,
             .height = targetSize,
             .format = rachis::Format::rgba8Unorm,
-            .usage = rachis::TextureUsage::renderTarget | rachis::TextureUsage::copySource,
+            .usage = rachis::TextureUsage::renderTarget | rachis::TextureUsage::copySource | extra,
             .label = "Runtime shader color",
         });
         REQUIRE(texture.has_value());
@@ -1148,6 +1149,46 @@ kernel void fill(constant Params& params [[buffer(2)]],
     CHECK(wrongMslDefaultModule.error().code == rachis::ErrorCode::invalidArgument);
 
     CHECK(device.destroyShaderModule(*module).has_value());
+}
+#endif
+
+#if RACHIS_ENABLE_VULKAN
+TEST_CASE("Vulkan SPIR-V reads a color attachment in the current rendering scope", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    auto created = createDevice(rachis::test::vulkanDeviceDesc());
+    if (!created && created.error().code == ErrorCode::unsupported)
+        SKIP(created.error().message);
+    REQUIRE(created);
+    auto& device = *created;
+    auto capabilities = device.capabilities();
+    REQUIRE(capabilities);
+    if (!capabilities->colorInputAttachments)
+        SKIP("Vulkan dynamic rendering local read is unavailable");
+    auto vertex =
+        device.createShaderModule(spirvModule(ShaderStage::vertex, spirvBytes(spirv::subpassVertex), "Input VS"));
+    auto pixel = device.createShaderModule(
+        spirvModule(ShaderStage::pixel, spirvBytes(spirv::storedInputPixel), "Local input PS"));
+    REQUIRE(vertex);
+    REQUIRE(pixel);
+    const auto layout = createDerivedLayout(device, std::array{*vertex, *pixel});
+    const auto target = createColorTarget(device, TextureUsage::inputAttachment);
+    const std::array half{0.5F, 0.5F, 0.5F, 1.F};
+    const auto tint = createUploadBuffer(device, std::as_bytes(std::span{half}), "Local input tint");
+    const std::array writes{BindingWrite{.binding = 4, .resource = target.view},
+                            BindingWrite{.binding = 13, .resource = BufferBinding{.buffer = tint}}};
+    const auto set = createSet(device, layout, 0, writes);
+    const std::array colors{ColorTargetState{.format = Format::rgba8Unorm}};
+    auto pipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
+                                                   .vertexShader = *vertex,
+                                                   .pixelShader = *pixel,
+                                                   .cullMode = CullMode::none,
+                                                   .colorTargets = colors});
+    REQUIRE(pipeline);
+    const auto first = drawAndReadPixel(device, *pipeline, set.set, {}, target, targetSize / 4, {}, {1, 0, 0, 1});
+    const auto second = drawAndReadPixel(device, *pipeline, set.set, {}, target, 3 * targetSize / 4, {}, {1, 0, 0, 1});
+    CHECK((near(first, {128, 0, 0, 255}) || near(second, {128, 0, 0, 255})));
+    CHECK(device.diagnosticCounts().errors == 0);
 }
 #endif
 

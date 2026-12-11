@@ -1042,7 +1042,10 @@ namespace rachis::vulkan
                 info.resolveMode = native;
             }
             info.resolveImageView = target->view;
-            info.resolveImageLayout = info.imageLayout;
+            info.resolveImageLayout =
+                aspect == TextureAspect::color
+                    ? (target->inputAttachment ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+                    : info.imageLayout;
             if (target->swapchainLease)
                 builder.swapchainLeases.push_back(target->swapchainLease);
             builder.rendering.attachments.push_back(target->keepAlive);
@@ -1087,6 +1090,11 @@ namespace rachis::vulkan
             rendering.colorFormats.push_back(view->format);
             rendering.colorAttachments.push_back(
                 makeColorAttachmentInfo(attachment, view->view, view->format, builder.capabilities));
+            if (view->inputAttachment)
+            {
+                rendering.hasColorInput = true;
+                rendering.colorAttachments.back().imageLayout = VK_IMAGE_LAYOUT_GENERAL;
+            }
             if (view->transient)
                 rendering.colorAttachments.back().storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             return attachResolveTarget(builder,
@@ -1338,6 +1346,27 @@ namespace rachis::vulkan
             });
         }
         return {};
+    }
+
+    void VulkanGraphicsEncoder::synchronizeColorInputs(const VulkanCommandBuffer& commandBuffer) const noexcept
+    {
+        const auto* scope =
+            static_cast<const VulkanRenderingScope*>(commandBuffer.graphicsState().renderingOwner.get());
+        if (!scope || !scope->hasColorInput)
+            return;
+        const VkMemoryBarrier2 memory{.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2,
+                                      .srcStageMask = VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT,
+                                      .srcAccessMask = VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
+                                      .dstStageMask = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT,
+                                      .dstAccessMask = VK_ACCESS_2_INPUT_ATTACHMENT_READ_BIT};
+        const VkDependencyInfo dependency{
+            .sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+            .dependencyFlags = static_cast<VkDependencyFlags>(
+                VK_DEPENDENCY_BY_REGION_BIT |
+                (multiviewLayerCount(scope->viewMask) > 1 ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0)),
+            .memoryBarrierCount = 1,
+            .pMemoryBarriers = &memory};
+        table_->vkCmdPipelineBarrier2(commandBuffer.native(), &dependency);
     }
 
     bool VulkanGraphicsEncoder::drawScissoredOut(const VulkanCommandBuffer& commandBuffer) const noexcept
@@ -2147,6 +2176,7 @@ namespace rachis::vulkan
         {
             return {};
         }
+        synchronizeColorInputs(commandBuffer);
         table_->vkCmdDraw(commandBuffer.native(), vertexCount, instanceCount, firstVertex, firstInstance);
         return {};
     }
@@ -2181,6 +2211,7 @@ namespace rachis::vulkan
         {
             return {};
         }
+        synchronizeColorInputs(commandBuffer);
         table_->vkCmdDrawIndexed(
             commandBuffer.native(), indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
         return {};
@@ -2242,6 +2273,7 @@ namespace rachis::vulkan
         {
             return {};
         }
+        synchronizeColorInputs(commandBuffer);
         auto* const retained = retainSink(commandBuffer);
         if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
         {
@@ -2326,6 +2358,7 @@ namespace rachis::vulkan
         {
             return {};
         }
+        synchronizeColorInputs(commandBuffer);
         auto* const retained = retainSink(commandBuffer);
         if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
         {
@@ -3141,6 +3174,7 @@ namespace rachis::vulkan
         {
             return {};
         }
+        synchronizeColorInputs(commandBuffer);
         table_->vkCmdDrawMeshTasksEXT(commandBuffer.native(), groupCountX, groupCountY, groupCountZ);
         return {};
     }
@@ -3201,6 +3235,7 @@ namespace rachis::vulkan
         {
             return {};
         }
+        synchronizeColorInputs(commandBuffer);
         auto* const retained = retainSink(commandBuffer);
         if (auto reserved = reserveIndirectArgumentRetention(retained, *arguments); !reserved)
         {

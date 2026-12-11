@@ -819,7 +819,8 @@ namespace rachis::vulkan
                                                ShaderStage enabledShaderStages,
                                                bool imageViewFormatReinterpretation,
                                                bool d3d12SharedHandles,
-                                               std::optional<bool> sharedTextures)
+                                               std::optional<bool> sharedTextures,
+                                               bool colorInputAttachments)
     {
         if (instance == VK_NULL_HANDLE || instanceTable == nullptr || physical == VK_NULL_HANDLE ||
             device == VK_NULL_HANDLE || table == nullptr || transferQueue == VK_NULL_HANDLE ||
@@ -884,6 +885,7 @@ namespace rachis::vulkan
         memoryBudget_ = allocator->memoryBudgetEnabled;
         memoryPriority_ = memoryPriority;
         variableRateShadingTier2_ = variableRateShadingTier2;
+        colorInputAttachments_ = colorInputAttachments;
         bufferDeviceAddress_ = bufferDeviceAddress;
         accelerationStructures_ = accelerationStructures;
         rayTracingPipeline_ = rayTracingPipeline;
@@ -3360,6 +3362,7 @@ namespace rachis::vulkan
                                      static_cast<std::uint32_t>(TextureUsage::sampled) |
                                      static_cast<std::uint32_t>(storageTextureUsages) |
                                      static_cast<std::uint32_t>(TextureUsage::transientAttachment) |
+                                     static_cast<std::uint32_t>(TextureUsage::inputAttachment) |
                                      static_cast<std::uint32_t>(TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(TextureUsage::shadingRateSource);
@@ -3401,11 +3404,13 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkImageUsageFlags nativeImageUsage(TextureUsage usage) noexcept
         {
+            const VkImageUsageFlags local =
+                hasAny(usage, TextureUsage::inputAttachment) ? VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT : 0;
             if (hasAny(usage, TextureUsage::transientAttachment))
-                return VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                return local | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
                        (hasAny(usage, TextureUsage::renderTarget) ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
                                                                   : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
-            VkImageUsageFlags flags = 0;
+            VkImageUsageFlags flags = local;
             if (hasAny(usage, TextureUsage::copySource))
             {
                 flags |= VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
@@ -3965,6 +3970,17 @@ namespace rachis::vulkan
 
     Status VulkanResourceAllocator::validateTextureDesc(const TextureDesc& desc) const
     {
+        if (hasAny(desc.usage, TextureUsage::inputAttachment))
+        {
+            if (!colorInputAttachments_)
+                return std::unexpected(
+                    Error{ErrorCode::unsupported, 0, "Dynamic rendering local read is unavailable."});
+            if (!hasAny(desc.usage, TextureUsage::renderTarget) || desc.sampleCount != 1 ||
+                desc.dimension != TextureDimension::texture2D)
+                return std::unexpected(Error{ErrorCode::invalidArgument,
+                                             0,
+                                             "Color input attachments require a single-sample 2D render target."});
+        }
         if (desc.cubeCompatible.value_or(false) && !detail::cubeTextureShape(desc))
         {
             return std::unexpected(
@@ -5332,7 +5348,10 @@ namespace rachis::vulkan
         const VkImageViewUsageCreateInfo usageInfo{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_USAGE_CREATE_INFO,
             .pNext = {},
-            .usage = nativeViewUsage(desc.usage),
+            .usage = nativeViewUsage(desc.usage) | (desc.usage == TextureViewUsage::renderTarget &&
+                                                            hasAny(texture->desc.usage, TextureUsage::inputAttachment)
+                                                        ? VkImageUsageFlags{VK_IMAGE_USAGE_INPUT_ATTACHMENT_BIT}
+                                                        : 0U),
         };
         const VkImageViewCreateInfo info{
             .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
@@ -5661,6 +5680,7 @@ namespace rachis::vulkan
         }
         const auto* texture = textures_.find(record->texture);
         return ResolvedBindingTextureView{
+            .inputAttachment = texture && hasAny(texture->desc.usage, TextureUsage::inputAttachment),
             .view = record->view,
             .shaderLayout = record->shaderLayout,
             .usage = record->desc.usage,
@@ -5713,6 +5733,7 @@ namespace rachis::vulkan
         const auto mip = record->desc.firstMipLevel;
         return ResolvedRenderAttachment{
             .transient = hasAny(texture->desc.usage, TextureUsage::transientAttachment),
+            .inputAttachment = hasAny(texture->desc.usage, TextureUsage::inputAttachment),
             .texture = record->texture,
             .aspect = record->desc.aspect,
             .range = viewSubresourceRange(

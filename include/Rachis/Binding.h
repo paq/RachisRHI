@@ -72,9 +72,10 @@ namespace rachis
         uniformTexelBuffer,
         storageTexelBuffer,
         combinedTextureSampler,
+        inputAttachment,
     };
 
-    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::combinedTextureSampler) + 1U;
+    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::inputAttachment) + 1U;
 
     [[nodiscard]] constexpr bool isTexelBufferBinding(BindingType type) noexcept
     {

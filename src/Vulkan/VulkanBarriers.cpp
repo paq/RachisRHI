@@ -710,7 +710,9 @@ namespace rachis::vulkan
             return flags;
         }
 
-        [[nodiscard]] constexpr VkImageLayout nativeLayout(TextureLayout layout, VkImageLayout shaderLayout) noexcept
+        [[nodiscard]] constexpr VkImageLayout nativeLayout(TextureLayout layout,
+                                                           VkImageLayout shaderLayout,
+                                                           bool inputAttachment) noexcept
         {
             switch (layout)
             {
@@ -725,7 +727,7 @@ namespace rachis::vulkan
             case TextureLayout::unorderedAccess:
                 return VK_IMAGE_LAYOUT_GENERAL;
             case TextureLayout::renderTarget:
-                return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+                return inputAttachment ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             case TextureLayout::depthStencilWrite:
                 return VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL;
             case TextureLayout::depthStencilRead:
@@ -1202,6 +1204,7 @@ namespace rachis::vulkan
         [[nodiscard]] VkImageMemoryBarrier2 nativeTextureBarrier(const TextureBarrier& barrier,
                                                                  VkImage image,
                                                                  VkImageLayout shaderLayout,
+                                                                 bool inputAttachment,
                                                                  const NativeTextureRange& range,
                                                                  PipelineStage enabledStages,
                                                                  const NativeQueueFamilyTransfer& families) noexcept
@@ -1213,8 +1216,8 @@ namespace rachis::vulkan
                 .srcAccessMask = nativeAccessForStages(barrier.stagesBefore & enabledStages, barrier.accessBefore),
                 .dstStageMask = nativeStagesForAccess(barrier.stagesAfter & enabledStages, barrier.accessAfter),
                 .dstAccessMask = nativeAccessForStages(barrier.stagesAfter & enabledStages, barrier.accessAfter),
-                .oldLayout = nativeLayout(barrier.layoutBefore, shaderLayout),
-                .newLayout = nativeLayout(barrier.layoutAfter, shaderLayout),
+                .oldLayout = nativeLayout(barrier.layoutBefore, shaderLayout, inputAttachment),
+                .newLayout = nativeLayout(barrier.layoutAfter, shaderLayout, inputAttachment),
                 .srcQueueFamilyIndex = families.source,
                 .dstQueueFamilyIndex = families.destination,
                 .image = image,
@@ -1382,6 +1385,7 @@ namespace rachis::vulkan
         [[nodiscard]] VkImageMemoryBarrier2 textureAliasActivationBarrier(const TextureAliasActivation& activation,
                                                                           VkImage image,
                                                                           VkImageLayout shaderLayout,
+                                                                          bool inputAttachment,
                                                                           const NativeTextureRange& range,
                                                                           PipelineStage enabledStages) noexcept
         {
@@ -1393,7 +1397,7 @@ namespace rachis::vulkan
                 .dstStageMask = nativeStagesForAccess(activation.stagesAfter & enabledStages, activation.accessAfter),
                 .dstAccessMask = nativeAccessForStages(activation.stagesAfter & enabledStages, activation.accessAfter),
                 .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout = nativeLayout(activation.layoutAfter, shaderLayout),
+                .newLayout = nativeLayout(activation.layoutAfter, shaderLayout, inputAttachment),
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = image,
@@ -2146,6 +2150,7 @@ namespace rachis::vulkan
                 barrier,
                 record->image,
                 shaderImageDescriptorLayout(record->desc.usage, record->shared || record->swapchainBorrowed),
+                hasAny(record->desc.usage, TextureUsage::inputAttachment),
                 *range,
                 support.stages,
                 nativeQueueFamilyTransfer(barrier.ownership, record->sharingFamilies, currentFamily)));
@@ -2627,6 +2632,7 @@ namespace rachis::vulkan
             activation,
             after->image,
             shaderImageDescriptorLayout(after->desc.usage, after->shared || after->swapchainBorrowed),
+            hasAny(after->desc.usage, TextureUsage::inputAttachment),
             *afterRange,
             support.stages);
         if (allCommandsBarrierSources_)

@@ -792,6 +792,17 @@ namespace rachis::detail
     [[nodiscard]] inline Status validateBindingLayoutSupport(const BindingLayoutDesc& desc,
                                                              const DeviceCapabilities& capabilities)
     {
+        for (const auto& entry : desc.entries)
+        {
+            if (entry.type != BindingType::inputAttachment)
+                continue;
+            if (!capabilities.colorInputAttachments)
+                return std::unexpected(
+                    Error{ErrorCode::unsupported, 0, "Native input attachment descriptors are unavailable."});
+            if (entry.visibility != ShaderStage::pixel || entry.flags != BindingFlag::none)
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument, 0, "Input attachments require fixed pixel shader bindings."});
+        }
         const bool hasUpdateAfterBind = std::ranges::any_of(desc.entries, [](const BindingLayoutEntry& entry) {
             return hasAny(entry.flags, BindingFlag::updateAfterBind);
         });

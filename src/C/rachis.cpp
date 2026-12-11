@@ -507,8 +507,8 @@ namespace
         RACHIS_ACCESS_RESOLVE_SOURCE | RACHIS_ACCESS_RESOLVE_DESTINATION | RACHIS_ACCESS_PREDICATE;
     constexpr std::uint32_t knownTextureUsage =
         RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION | RACHIS_TEXTURE_SAMPLED | RACHIS_TEXTURE_STORAGE |
-        RACHIS_TEXTURE_STORAGE_WRITE_ONLY | RACHIS_TEXTURE_TRANSIENT_ATTACHMENT | RACHIS_TEXTURE_RENDER_TARGET |
-        RACHIS_TEXTURE_DEPTH_STENCIL;
+        RACHIS_TEXTURE_STORAGE_WRITE_ONLY | RACHIS_TEXTURE_INPUT_ATTACHMENT | RACHIS_TEXTURE_TRANSIENT_ATTACHMENT |
+        RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_DEPTH_STENCIL;
     constexpr std::uint32_t knownBindingFlags = RACHIS_BINDING_FLAG_PARTIALLY_BOUND |
                                                 RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT |
                                                 RACHIS_BINDING_FLAG_UPDATE_AFTER_BIND;
@@ -598,7 +598,8 @@ namespace
     [[nodiscard]] constexpr bool validBindingType(std::uint32_t type) noexcept
     {
         return type <= RACHIS_BINDING_SAMPLER || type == RACHIS_BINDING_UNIFORM_TEXEL_BUFFER ||
-               type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER || type == RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER;
+               type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER || type == RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER ||
+               type == RACHIS_BINDING_INPUT_ATTACHMENT;
     }
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
@@ -1901,6 +1902,8 @@ extern "C"
             output->reserved0 = 0;
             output->max_storage_buffer_binding_size = capabilities->limits.maxStorageBufferBindingSize;
             output->max_uniform_buffer_binding_size = capabilities->limits.maxUniformBufferSize;
+            output->color_input_attachments = capabilities->colorInputAttachments;
+            output->reserved2 = 0;
             output->min_uniform_buffer_offset_alignment = capabilities->limits.minUniformBufferOffsetAlignment;
             output->min_storage_buffer_offset_alignment = capabilities->limits.minStorageBufferOffsetAlignment;
             output->swapchain_view_formats = capabilities->swapchainViewFormats ? 1U : 0U;

@@ -10,7 +10,7 @@ _Static_assert(sizeof(rachis_draw_indexed_indirect_arguments) == 20, "an indexed
 _Static_assert(sizeof(rachis_binding_layout_entry) == 24 + sizeof(void*),
                "a binding layout entry is six words and a pointer");
 _Static_assert(sizeof(rachis_storage_texture_clear_value) == 52, "a clear value is a type and three vectors");
-_Static_assert(sizeof(rachis_device_capabilities) == 256, "device capabilities have no implicit tail padding");
+_Static_assert(sizeof(rachis_device_capabilities) == 264, "device capabilities have no implicit tail padding");
 _Static_assert(sizeof(rachis_format_properties) == 24, "format properties are six words");
 _Static_assert(sizeof(rachis_stencil_face_state) == 16, "a stencil face state is four words");
 _Static_assert(sizeof(rachis_depth_stencil_state) == 60, "depth-stencil state has no padding");
