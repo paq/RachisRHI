@@ -304,6 +304,9 @@ namespace rachis::metal
             capabilities.drawIndirectCount = true;
             capabilities.multiDispatchIndirect = true;
             capabilities.bufferDeviceAddress = true;
+            capabilities.rayQuery = device.supportsRaytracing && [device supportsFamily:MTLGPUFamilyApple9];
+            if (capabilities.rayQuery)
+                capabilities.rayTracingLimits = metalRayQueryLimits;
             capabilities.dispatchIndirectCount = true;
             capabilities.updateAfterBindBindingArrays = true;
             capabilities.shaderDrawIndex = true;

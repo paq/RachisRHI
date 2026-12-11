@@ -92,6 +92,6 @@ TEST_CASE("Metal sizes triangle and instance acceleration structures and reserve
         rachis::BindingLayoutEntry{0, rachis::BindingType::accelerationStructure, rachis::ShaderStage::compute, 1},
     };
     auto accelerationLayout = device.createBindingLayout({.entries = acceleration});
-    REQUIRE_FALSE(accelerationLayout);
-    CHECK(accelerationLayout.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(accelerationLayout);
+    REQUIRE(device.destroyBindingLayout(*accelerationLayout));
 }

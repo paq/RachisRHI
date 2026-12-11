@@ -201,6 +201,13 @@ namespace rachis::metal
     Status resetMetalRecording(MetalCommandEntry& entry)
     {
         const MetalAutoreleasePool autoreleasePool;
+        for (const auto& build : entry.accelerationBuilds)
+        {
+            auto recorded = MetalBuildStatus::recorded;
+            build->status.compare_exchange_strong(recorded, MetalBuildStatus::abandoned);
+        }
+        entry.accelerationBuilds.clear();
+        entry.accelerationReads.clear();
         endMetalRecording(entry);
         entry.residencyBound = false;
         entry.residencyDirty = false;
@@ -459,6 +466,12 @@ namespace rachis::metal
         }
         for (const auto& slot : version.slots)
         {
+            if (slot.accelerationBuild)
+            {
+                metalRetainResidency(entry, slot.acceleration);
+                for (const auto& child : slot.accelerationBuild->bottomLevels)
+                    metalRetainResidency(entry, child->acceleration);
+            }
             if (slot.buffer != nil)
             {
                 metalRetainResidency(entry, slot.buffer);
@@ -1660,6 +1673,10 @@ namespace rachis::metal
             {
                 state.pending.pop_back();
                 const std::scoped_lock poolLock(batch.pools[index]->mutex);
+                for (const auto& build : batch.entries[index]->accelerationBuilds)
+                    build->status.store(MetalBuildStatus::abandoned);
+                batch.entries[index]->accelerationBuilds.clear();
+                batch.entries[index]->accelerationReads.clear();
                 batch.pools[index]->quarantined.push_back(batch.entries[index]);
             }
             return std::unexpected(
@@ -1814,6 +1831,21 @@ namespace rachis::metal
             return std::unexpected(std::move(gathered.error()));
         }
         std::vector<std::mutex*> foldedMutexes;
+        for (std::size_t i = 0; i < batch.entries.size(); ++i)
+        {
+            for (const auto& dependency : batch.entries[i]->accelerationReads)
+            {
+                if (dependency->status.load() == MetalBuildStatus::submitted)
+                    continue;
+                const auto producers = std::span(batch.entries).first(i + 1);
+                if (!std::ranges::any_of(producers, [&](const auto* entry) {
+                        return std::ranges::find(entry->accelerationBuilds, dependency) !=
+                               entry->accelerationBuilds.end();
+                    }))
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidState, "Submit the acceleration structure build before its first use."));
+            }
+        }
         std::vector<std::unique_lock<std::mutex>> foldedLocks;
         if (auto reserved = reserveMetalFoldedArgumentLocks(batch, foldedMutexes, foldedLocks); !reserved)
         {
@@ -1904,6 +1936,13 @@ namespace rachis::metal
                 [native_->commandQueue waitForEvent:state.event value:submittedValue];
             }
             publishMetalSubmittedBatch(state, batch, querySlots, submittedValue);
+            for (auto* entry : batch.entries)
+            {
+                for (const auto& build : entry->accelerationBuilds)
+                    build->status.store(MetalBuildStatus::submitted);
+                entry->accelerationBuilds.clear();
+                entry->accelerationReads.clear();
+            }
             metalPublishBatchLayouts(*layouts);
             return detail::TimelinePointAccess::make(state.type, submittedValue, native_->deviceToken);
         }
