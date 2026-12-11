@@ -577,14 +577,14 @@ namespace rachis::vulkan
             }
             retainBindingSetUses(**uses, scratch.resolvedSets);
 
-            table->vkCmdBindDescriptorSets(commandBuffer.native(),
-                                           bindPoint,
-                                           pipeline.layout,
-                                           firstSet,
-                                           static_cast<std::uint32_t>(scratch.nativeSets.size()),
-                                           scratch.nativeSets.data(),
-                                           static_cast<std::uint32_t>(dynamicOffsets.size()),
-                                           dynamicOffsets.empty() ? nullptr : dynamicOffsets.data());
+            commandBuffer.native().emit(table->vkCmdBindDescriptorSets,
+                                        bindPoint,
+                                        pipeline.layout,
+                                        firstSet,
+                                        static_cast<std::uint32_t>(scratch.nativeSets.size()),
+                                        std::span(scratch.nativeSets),
+                                        static_cast<std::uint32_t>(dynamicOffsets.size()),
+                                        dynamicOffsets);
             for (std::size_t index = 0; index < bindingSets.size(); ++index)
             {
                 boundBindingSets[firstSet + index] = true;
@@ -943,13 +943,6 @@ namespace rachis::vulkan
             return {};
         }
 
-        [[nodiscard]] VkAttachmentStoreOp vulkanRenderingStoreOp(StoreOperation requested,
-                                                                 bool shadingRateImageMayChange) noexcept
-        {
-            return vulkanStoreOp(
-                validation_detail::effectiveRenderingStoreOperation(requested, shadingRateImageMayChange));
-        }
-
         [[nodiscard]] VkClearColorValue vulkanClearColorValue(Format format, const ClearColor& clear) noexcept
         {
             const std::array channels{clear.red, clear.green, clear.blue, clear.alpha};
@@ -977,8 +970,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkRenderingAttachmentInfo makeColorAttachmentInfo(const ColorAttachment& attachment,
                                                                         VkImageView view,
-                                                                        Format format,
-                                                                        bool shadingRateImageMayChange) noexcept
+                                                                        Format format) noexcept
         {
             VkClearValue clearValue{};
             clearValue.color = vulkanClearColorValue(format, attachment.clearValue);
@@ -991,7 +983,7 @@ namespace rachis::vulkan
                 .resolveImageView = {},
                 .resolveImageLayout = {},
                 .loadOp = vulkanLoadOp(attachment.loadOperation),
-                .storeOp = vulkanRenderingStoreOp(attachment.storeOperation, shadingRateImageMayChange),
+                .storeOp = vulkanStoreOp(attachment.storeOperation),
                 .clearValue = clearValue,
             };
         }
@@ -1088,8 +1080,7 @@ namespace rachis::vulkan
                     return valid;
             }
             rendering.colorFormats.push_back(view->format);
-            rendering.colorAttachments.push_back(
-                makeColorAttachmentInfo(attachment, view->view, view->format, rendering.shadingRateImageMayChange));
+            rendering.colorAttachments.push_back(makeColorAttachmentInfo(attachment, view->view, view->format));
             if (view->inputAttachment)
             {
                 rendering.hasColorInput = true;
@@ -1165,8 +1156,7 @@ namespace rachis::vulkan
         }
 
         [[nodiscard]] VkRenderingAttachmentInfo makeDepthAttachmentInfo(const DepthStencilAttachment& attachment,
-                                                                        VkImageView view,
-                                                                        bool shadingRateImageMayChange) noexcept
+                                                                        VkImageView view) noexcept
         {
             VkClearValue clearValue{};
             clearValue.depthStencil.depth = attachment.depthClearValue;
@@ -1180,7 +1170,7 @@ namespace rachis::vulkan
                 .resolveImageView = {},
                 .resolveImageLayout = {},
                 .loadOp = vulkanLoadOp(attachment.depthLoadOperation),
-                .storeOp = vulkanRenderingStoreOp(attachment.depthStoreOperation, shadingRateImageMayChange),
+                .storeOp = vulkanStoreOp(attachment.depthStoreOperation),
                 .clearValue = clearValue,
             };
         }
@@ -1224,7 +1214,7 @@ namespace rachis::vulkan
                     return valid;
             }
             rendering.depthStencilFormat = view->format;
-            const auto info = makeDepthAttachmentInfo(attachment, view->view, rendering.shadingRateImageMayChange);
+            const auto info = makeDepthAttachmentInfo(attachment, view->view);
             if (detail::formatHasDepth(view->format))
             {
                 rendering.depthAttachment = info;
@@ -1233,8 +1223,7 @@ namespace rachis::vulkan
             {
                 auto stencilInfo = info;
                 stencilInfo.loadOp = vulkanLoadOp(attachment.stencilLoadOperation);
-                stencilInfo.storeOp =
-                    vulkanRenderingStoreOp(attachment.stencilStoreOperation, rendering.shadingRateImageMayChange);
+                stencilInfo.storeOp = vulkanStoreOp(attachment.stencilStoreOperation);
                 rendering.stencilAttachment = stencilInfo;
             }
             if (view->transient)
@@ -1367,7 +1356,7 @@ namespace rachis::vulkan
                 (multiviewLayerCount(scope->viewMask) > 1 ? VK_DEPENDENCY_VIEW_LOCAL_BIT : 0)),
             .memoryBarrierCount = 1,
             .pMemoryBarriers = &memory};
-        table_->vkCmdPipelineBarrier2(commandBuffer.native(), &dependency);
+        commandBuffer.native().pipelineBarrier(table_->vkCmdPipelineBarrier2, dependency);
     }
 
     bool VulkanGraphicsEncoder::drawScissoredOut(const VulkanCommandBuffer& commandBuffer) const noexcept
@@ -1466,11 +1455,26 @@ namespace rachis::vulkan
             return attachmentsRetained;
         }
 
+        const auto discards = [](const VkRenderingAttachmentInfo& attachment) {
+            return attachment.storeOp == VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        };
+        if (rendering->shadingRateImageMayChange && !rendering->hasTransient &&
+            (std::ranges::any_of(rendering->colorAttachments, discards) ||
+             (rendering->depthAttachment && discards(*rendering->depthAttachment)) ||
+             (rendering->stencilAttachment && discards(*rendering->stencilAttachment))))
+        {
+            rendering->commands.emplace(*this, commandBuffer, *rendering);
+        }
         if (beforeNativeBegin)
         {
             beforeNativeBegin();
         }
-        beginNativeRendering(commandBuffer, *rendering);
+        state = {};
+        state.renderingOwner = rendering;
+        if (rendering->commands)
+            commandBuffer.setPendingRenderCommands(&*rendering->commands);
+        else
+            beginNativeRendering(commandBuffer, *rendering);
         if (capabilities_->variableRateShading)
         {
             const VkExtent2D fragmentSize{1, 1};
@@ -1478,11 +1482,10 @@ namespace rachis::vulkan
                 VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
                 VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR,
             };
-            table_->vkCmdSetFragmentShadingRateKHR(commandBuffer.native(), &fragmentSize, combiners.data());
+            commandBuffer.native().emit(
+                table_->vkCmdSetFragmentShadingRateKHR, std::span(&fragmentSize, 1), std::span(combiners));
         }
 
-        state = {};
-        state.renderingOwner = std::move(rendering);
         commandBuffer.computeState() = {};
         commandBuffer.rayTracingState() = {};
         return {};
@@ -1497,6 +1500,11 @@ namespace rachis::vulkan
         if (auto queriesEnded = detail::validateRenderingQueriesEnded(commandBuffer); !queriesEnded)
         {
             return queriesEnded;
+        }
+        if (commandBuffer.native().pending)
+        {
+            auto& scope = *static_cast<VulkanRenderingScope*>(commandBuffer.graphicsState().renderingOwner.get());
+            beginNativeRendering(commandBuffer, scope);
         }
         table_->vkCmdEndRendering(commandBuffer.native());
         commandBuffer.graphicsState() = {};
@@ -1534,8 +1542,11 @@ namespace rachis::vulkan
             .colorAttachment = attachmentIndex,
             .clearValue = value,
         };
-        table_->vkCmdClearAttachments(
-            commandBuffer.native(), 1, &attachment, static_cast<std::uint32_t>(nativeRects.size()), nativeRects.data());
+        commandBuffer.native().emit(table_->vkCmdClearAttachments,
+                                    1,
+                                    std::span(&attachment, 1),
+                                    static_cast<std::uint32_t>(nativeRects.size()),
+                                    std::span(nativeRects));
         return {};
     }
 
@@ -1593,8 +1604,11 @@ namespace rachis::vulkan
             .colorAttachment = {},
             .clearValue = value,
         };
-        table_->vkCmdClearAttachments(
-            commandBuffer.native(), 1, &attachment, static_cast<std::uint32_t>(nativeRects.size()), nativeRects.data());
+        commandBuffer.native().emit(table_->vkCmdClearAttachments,
+                                    1,
+                                    std::span(&attachment, 1),
+                                    static_cast<std::uint32_t>(nativeRects.size()),
+                                    std::span(nativeRects));
         return {};
     }
 
@@ -1655,7 +1669,7 @@ namespace rachis::vulkan
             });
         }
 
-        table_->vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_GRAPHICS, bound->pipeline);
+        commandBuffer.native().emit(table_->vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_GRAPHICS, bound->pipeline);
         if (retained != nullptr)
         {
             retained->push_back(std::const_pointer_cast<void>(std::static_pointer_cast<const void>(bound)));
@@ -1736,12 +1750,12 @@ namespace rachis::vulkan
         }
         for (const auto& subrange : *subranges)
         {
-            table_->vkCmdPushConstants(commandBuffer.native(),
-                                       pipeline->layout,
-                                       nativePushConstantStages(capabilities_, subrange.stages),
-                                       subrange.offset,
-                                       subrange.size,
-                                       data.data() + (subrange.offset - offset));
+            commandBuffer.native().emit(table_->vkCmdPushConstants,
+                                        pipeline->layout,
+                                        nativePushConstantStages(capabilities_, subrange.stages),
+                                        subrange.offset,
+                                        subrange.size,
+                                        data.subspan(subrange.offset - offset, subrange.size));
         }
         return {};
     }
@@ -1792,13 +1806,13 @@ namespace rachis::vulkan
         }
         if (capabilities_->multiViewport)
         {
-            table_->vkCmdSetViewportWithCount(
-                commandBuffer.native(), static_cast<std::uint32_t>(native.size()), native.data());
+            commandBuffer.native().emit(
+                table_->vkCmdSetViewportWithCount, static_cast<std::uint32_t>(native.size()), std::span(native));
         }
         else
         {
-            table_->vkCmdSetViewport(
-                commandBuffer.native(), 0, static_cast<std::uint32_t>(native.size()), native.data());
+            commandBuffer.native().emit(
+                table_->vkCmdSetViewport, 0, static_cast<std::uint32_t>(native.size()), std::span(native));
         }
         commandBuffer.graphicsState().viewportCount = static_cast<std::uint32_t>(native.size());
         return {};
@@ -1854,13 +1868,13 @@ namespace rachis::vulkan
         }
         if (capabilities_->multiViewport)
         {
-            table_->vkCmdSetScissorWithCount(
-                commandBuffer.native(), static_cast<std::uint32_t>(native.size()), native.data());
+            commandBuffer.native().emit(
+                table_->vkCmdSetScissorWithCount, static_cast<std::uint32_t>(native.size()), std::span(native));
         }
         else
         {
-            table_->vkCmdSetScissor(
-                commandBuffer.native(), 0, static_cast<std::uint32_t>(native.size()), native.data());
+            commandBuffer.native().emit(
+                table_->vkCmdSetScissor, 0, static_cast<std::uint32_t>(native.size()), std::span(native));
         }
         commandBuffer.graphicsState().scissorCount = static_cast<std::uint32_t>(native.size());
         if (scope != nullptr)
@@ -1886,7 +1900,7 @@ namespace rachis::vulkan
             });
         }
         const float values[]{constants.red, constants.green, constants.blue, constants.alpha};
-        table_->vkCmdSetBlendConstants(commandBuffer.native(), values);
+        commandBuffer.native().emit(table_->vkCmdSetBlendConstants, std::span(values));
         commandBuffer.graphicsState().blendConstantsSet = true;
         return {};
     }
@@ -1920,7 +1934,7 @@ namespace rachis::vulkan
         const auto nativeReference = static_cast<std::uint8_t>(reference);
         if (face == StencilFace::frontAndBack)
         {
-            table_->vkCmdSetStencilReference(commandBuffer.native(), VK_STENCIL_FACE_FRONT_AND_BACK, reference);
+            commandBuffer.native().emit(table_->vkCmdSetStencilReference, VK_STENCIL_FACE_FRONT_AND_BACK, reference);
             state.frontStencilReference = nativeReference;
             state.backStencilReference = nativeReference;
             state.stencilReferenceFacesSet = bothFacesMask;
@@ -1928,7 +1942,7 @@ namespace rachis::vulkan
         else
         {
             const auto nativeFace = face == StencilFace::front ? VK_STENCIL_FACE_FRONT_BIT : VK_STENCIL_FACE_BACK_BIT;
-            table_->vkCmdSetStencilReference(commandBuffer.native(), nativeFace, reference);
+            commandBuffer.native().emit(table_->vkCmdSetStencilReference, nativeFace, reference);
             if (face == StencilFace::front)
             {
                 state.frontStencilReference = nativeReference;
@@ -1967,7 +1981,7 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(valid.error()));
         }
-        table_->vkCmdSetDepthBias(commandBuffer.native(), bias.constantFactor, bias.clamp, bias.slopeScale);
+        commandBuffer.native().emit(table_->vkCmdSetDepthBias, bias.constantFactor, bias.clamp, bias.slopeScale);
         state.depthBiasSet = true;
         return {};
     }
@@ -1992,7 +2006,7 @@ namespace rachis::vulkan
                 "Depth bounds must be a finite ordered range within [0, 1].",
             });
         }
-        table_->vkCmdSetDepthBounds(commandBuffer.native(), bounds.minimum, bounds.maximum);
+        commandBuffer.native().emit(table_->vkCmdSetDepthBounds, bounds.minimum, bounds.maximum);
         state.depthBoundsSet = true;
         return {};
     }
@@ -2068,11 +2082,11 @@ namespace rachis::vulkan
                 keepAlives.push_back(buffer->keepAlive);
             }
         }
-        table_->vkCmdBindVertexBuffers(commandBuffer.native(),
-                                       firstSlot,
-                                       static_cast<std::uint32_t>(nativeBuffers.size()),
-                                       nativeBuffers.data(),
-                                       offsets.data());
+        commandBuffer.native().emit(table_->vkCmdBindVertexBuffers,
+                                    firstSlot,
+                                    static_cast<std::uint32_t>(nativeBuffers.size()),
+                                    std::span(nativeBuffers),
+                                    std::span(offsets));
         if (retained != nullptr)
         {
             for (auto& owner : keepAlives)
@@ -2135,10 +2149,10 @@ namespace rachis::vulkan
                 });
             }
         }
-        table_->vkCmdBindIndexBuffer(commandBuffer.native(),
-                                     native->buffer,
-                                     offset,
-                                     format == IndexFormat::uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+        commandBuffer.native().emit(table_->vkCmdBindIndexBuffer,
+                                    native->buffer,
+                                    offset,
+                                    format == IndexFormat::uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
         if (retained != nullptr)
         {
             retained->push_back(native->keepAlive);
@@ -2179,7 +2193,7 @@ namespace rachis::vulkan
             return {};
         }
         synchronizeColorInputs(commandBuffer);
-        table_->vkCmdDraw(commandBuffer.native(), vertexCount, instanceCount, firstVertex, firstInstance);
+        commandBuffer.native().emit(table_->vkCmdDraw, vertexCount, instanceCount, firstVertex, firstInstance);
         return {};
     }
 
@@ -2214,8 +2228,8 @@ namespace rachis::vulkan
             return {};
         }
         synchronizeColorInputs(commandBuffer);
-        table_->vkCmdDrawIndexed(
-            commandBuffer.native(), indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
+        commandBuffer.native().emit(
+            table_->vkCmdDrawIndexed, indexCount, instanceCount, firstIndex, baseVertex, firstInstance);
         return {};
     }
 
@@ -2283,21 +2297,21 @@ namespace rachis::vulkan
         }
         if (arguments->counted)
         {
-            table_->vkCmdDrawIndirectCount(commandBuffer.native(),
-                                           arguments->buffer,
-                                           nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
-                                           arguments->countBuffer,
-                                           desc.countOffset,
-                                           desc.maxDrawCount,
-                                           arguments->stride);
+            commandBuffer.native().emit(table_->vkCmdDrawIndirectCount,
+                                        arguments->buffer,
+                                        nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                        arguments->countBuffer,
+                                        desc.countOffset,
+                                        desc.maxDrawCount,
+                                        arguments->stride);
         }
         else
         {
-            table_->vkCmdDrawIndirect(commandBuffer.native(),
-                                      arguments->buffer,
-                                      nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
-                                      desc.maxDrawCount,
-                                      arguments->stride);
+            commandBuffer.native().emit(table_->vkCmdDrawIndirect,
+                                        arguments->buffer,
+                                        nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                        desc.maxDrawCount,
+                                        arguments->stride);
         }
         retainIndirectArguments(retained, *arguments);
         return {};
@@ -2368,21 +2382,21 @@ namespace rachis::vulkan
         }
         if (arguments->counted)
         {
-            table_->vkCmdDrawIndexedIndirectCount(commandBuffer.native(),
-                                                  arguments->buffer,
-                                                  nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
-                                                  arguments->countBuffer,
-                                                  desc.countOffset,
-                                                  desc.maxDrawCount,
-                                                  arguments->stride);
+            commandBuffer.native().emit(table_->vkCmdDrawIndexedIndirectCount,
+                                        arguments->buffer,
+                                        nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                        arguments->countBuffer,
+                                        desc.countOffset,
+                                        desc.maxDrawCount,
+                                        arguments->stride);
         }
         else
         {
-            table_->vkCmdDrawIndexedIndirect(commandBuffer.native(),
-                                             arguments->buffer,
-                                             nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
-                                             desc.maxDrawCount,
-                                             arguments->stride);
+            commandBuffer.native().emit(table_->vkCmdDrawIndexedIndirect,
+                                        arguments->buffer,
+                                        nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                        desc.maxDrawCount,
+                                        arguments->stride);
         }
         retainIndirectArguments(retained, *arguments);
         return {};
@@ -2429,7 +2443,7 @@ namespace rachis::vulkan
             });
         }
 
-        table_->vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_COMPUTE, bound->pipeline);
+        commandBuffer.native().emit(table_->vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, bound->pipeline);
         if (retained != nullptr)
         {
             retained->push_back(std::const_pointer_cast<void>(std::static_pointer_cast<const void>(bound)));
@@ -2499,12 +2513,12 @@ namespace rachis::vulkan
         }
         for (const auto& subrange : *subranges)
         {
-            table_->vkCmdPushConstants(commandBuffer.native(),
-                                       pipeline->layout,
-                                       nativePushConstantStages(capabilities_, subrange.stages),
-                                       subrange.offset,
-                                       subrange.size,
-                                       data.data() + (subrange.offset - offset));
+            commandBuffer.native().emit(table_->vkCmdPushConstants,
+                                        pipeline->layout,
+                                        nativePushConstantStages(capabilities_, subrange.stages),
+                                        subrange.offset,
+                                        subrange.size,
+                                        data.subspan(subrange.offset - offset, subrange.size));
         }
         return {};
     }
@@ -2517,14 +2531,14 @@ namespace rachis::vulkan
         {
             return;
         }
-        table_->vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
+        commandBuffer.native().emit(table_->vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
     }
 
     void VulkanGraphicsEncoder::suspendConditionalRendering(VulkanCommandBuffer& commandBuffer) const noexcept
     {
         if (commandBuffer.conditionalRendering().has_value() && table_->vkCmdEndConditionalRenderingEXT != nullptr)
         {
-            table_->vkCmdEndConditionalRenderingEXT(commandBuffer.native());
+            commandBuffer.native().emit(table_->vkCmdEndConditionalRenderingEXT);
         }
     }
 
@@ -2544,7 +2558,7 @@ namespace rachis::vulkan
                          ? static_cast<VkConditionalRenderingFlagsEXT>(VK_CONDITIONAL_RENDERING_INVERTED_BIT_EXT)
                          : static_cast<VkConditionalRenderingFlagsEXT>(0),
         };
-        table_->vkCmdBeginConditionalRenderingEXT(commandBuffer.native(), &info);
+        commandBuffer.native().emit(table_->vkCmdBeginConditionalRenderingEXT, std::span(&info, 1));
     }
 
     void VulkanGraphicsEncoder::setCountedDispatchPass(VulkanCountedDispatchPass* pass) noexcept
@@ -2822,8 +2836,14 @@ namespace rachis::vulkan
         return {};
     }
 
+    void VulkanRenderCommands::beginPreserving() noexcept
+    {
+        encoder_.beginNativeRendering(command_, scope_, true);
+    }
+
     void VulkanGraphicsEncoder::beginNativeRendering(VulkanCommandBuffer& commandBuffer,
-                                                     VulkanRenderingScope& scope) const noexcept
+                                                     VulkanRenderingScope& scope,
+                                                     bool preserve) const noexcept
     {
         VkRenderingFragmentShadingRateAttachmentInfoKHR rateInfo{
             .sType = VK_STRUCTURE_TYPE_RENDERING_FRAGMENT_SHADING_RATE_ATTACHMENT_INFO_KHR,
@@ -2836,7 +2856,7 @@ namespace rachis::vulkan
                     capabilities_->shadingRateImageTileSize,
                 },
         };
-        const auto info = VkRenderingInfo{
+        auto info = VkRenderingInfo{
             .sType = VK_STRUCTURE_TYPE_RENDERING_INFO,
             .pNext = scope.shadingRateView == VK_NULL_HANDLE ? nullptr : &rateInfo,
             .flags = {},
@@ -2852,7 +2872,32 @@ namespace rachis::vulkan
             .pDepthAttachment = scope.depthAttachment.has_value() ? &*scope.depthAttachment : nullptr,
             .pStencilAttachment = scope.stencilAttachment.has_value() ? &*scope.stencilAttachment : nullptr,
         };
-        table_->vkCmdBeginRendering(commandBuffer.native(), &info);
+        std::array<VkRenderingAttachmentInfo, maxColorAttachments> colors;
+        VkRenderingAttachmentInfo depth, stencil;
+        if (preserve)
+        {
+            std::ranges::copy(scope.colorAttachments, colors.begin());
+            for (auto& color : std::span(colors).first(info.colorAttachmentCount))
+                color.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+            info.pColorAttachments = colors.data();
+            if (scope.depthAttachment)
+            {
+                depth = *scope.depthAttachment;
+                depth.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                info.pDepthAttachment = &depth;
+            }
+            if (scope.stencilAttachment)
+            {
+                stencil = *scope.stencilAttachment;
+                stencil.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
+                info.pStencilAttachment = &stencil;
+            }
+        }
+        commandBuffer.setPendingRenderCommands(nullptr);
+        const auto command = commandBuffer.native();
+        table_->vkCmdBeginRendering(command, &info);
+        if (scope.commands)
+            scope.commands->replay(command);
     }
 
     namespace
@@ -3051,11 +3096,16 @@ namespace rachis::vulkan
                     Error{ErrorCode::outOfMemory, 0, "The shading-rate image could not be retained."});
             }
         }
+        if (commandBuffer.native().pending)
+            beginNativeRendering(commandBuffer, scope, true);
         table_->vkCmdEndRendering(commandBuffer.native());
         recordRenderingSplitBarrier(*table_, commandBuffer.native(), scope, view != VK_NULL_HANDLE);
         preserveAttachmentContentsOnResume(scope);
         scope.shadingRateView = view;
-        beginNativeRendering(commandBuffer, scope);
+        if (scope.commands)
+            commandBuffer.setPendingRenderCommands(&*scope.commands);
+        else
+            beginNativeRendering(commandBuffer, scope);
         return {};
     }
 
@@ -3120,7 +3170,8 @@ namespace rachis::vulkan
             });
         }
         const std::array nativeCombiners{*primitiveCombiner, *imageCombiner};
-        table_->vkCmdSetFragmentShadingRateKHR(commandBuffer.native(), &*fragmentSize, nativeCombiners.data());
+        commandBuffer.native().emit(
+            table_->vkCmdSetFragmentShadingRateKHR, std::span(&*fragmentSize, 1), std::span(nativeCombiners));
         return {};
     }
 
@@ -3180,7 +3231,7 @@ namespace rachis::vulkan
             return {};
         }
         synchronizeColorInputs(commandBuffer);
-        table_->vkCmdDrawMeshTasksEXT(commandBuffer.native(), groupCountX, groupCountY, groupCountZ);
+        commandBuffer.native().emit(table_->vkCmdDrawMeshTasksEXT, groupCountX, groupCountY, groupCountZ);
         return {};
     }
 
@@ -3248,21 +3299,21 @@ namespace rachis::vulkan
         }
         if (arguments->counted)
         {
-            table_->vkCmdDrawMeshTasksIndirectCountEXT(commandBuffer.native(),
-                                                       arguments->buffer,
-                                                       nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
-                                                       arguments->countBuffer,
-                                                       desc.countOffset,
-                                                       desc.maxDispatchCount,
-                                                       arguments->stride);
+            commandBuffer.native().emit(table_->vkCmdDrawMeshTasksIndirectCountEXT,
+                                        arguments->buffer,
+                                        nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                        arguments->countBuffer,
+                                        desc.countOffset,
+                                        desc.maxDispatchCount,
+                                        arguments->stride);
         }
         else
         {
-            table_->vkCmdDrawMeshTasksIndirectEXT(commandBuffer.native(),
-                                                  arguments->buffer,
-                                                  nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
-                                                  desc.maxDispatchCount,
-                                                  arguments->stride);
+            commandBuffer.native().emit(table_->vkCmdDrawMeshTasksIndirectEXT,
+                                        arguments->buffer,
+                                        nativeArgumentOffset(desc.argumentOffset, desc.drawIndexPrefix),
+                                        desc.maxDispatchCount,
+                                        arguments->stride);
         }
         retainIndirectArguments(retained, *arguments);
         return {};
@@ -3309,7 +3360,7 @@ namespace rachis::vulkan
             });
         }
 
-        table_->vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, bound->pipeline);
+        commandBuffer.native().emit(table_->vkCmdBindPipeline, VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, bound->pipeline);
         if (retained != nullptr)
         {
             retained->push_back(std::const_pointer_cast<void>(std::static_pointer_cast<const void>(bound)));
@@ -3379,12 +3430,12 @@ namespace rachis::vulkan
         }
         for (const auto& subrange : *subranges)
         {
-            table_->vkCmdPushConstants(commandBuffer.native(),
-                                       pipeline->layout,
-                                       nativePushConstantStages(capabilities_, subrange.stages),
-                                       subrange.offset,
-                                       subrange.size,
-                                       data.data() + (subrange.offset - offset));
+            commandBuffer.native().emit(table_->vkCmdPushConstants,
+                                        pipeline->layout,
+                                        nativePushConstantStages(capabilities_, subrange.stages),
+                                        subrange.offset,
+                                        subrange.size,
+                                        data.subspan(subrange.offset - offset, subrange.size));
         }
         return {};
     }

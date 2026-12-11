@@ -471,7 +471,7 @@ Add `TextureUsage::transientAttachment` (`RACHIS_TEXTURE_TRANSIENT_ATTACHMENT` i
 
 ## Resolving multisampled attachments
 
-Set the attachment’s `resolveView` to a single-sample attachment view with the same format, mip extent, and layer count. Transition both views to the appropriate attachment layout before beginning the pass. Choose a supported `resolveMode` from `queryFormatProperties`. For depth or stencil, select the aspect with `resolveAspect`. The resolved view contains the result after `endRendering`. On Vulkan, set `RenderingDesc::fixedShadingRateImage` on passes that keep the same shading-rate image. This lets a Tier 2 device discard color, depth, and stencil attachments at pass end. Changing the image inside such a pass returns `invalidState`. Use `StoreOperation::discard` when the source samples are no longer needed, or `store` to preserve them.
+Set the attachment’s `resolveView` to a single-sample attachment view with the same format, mip extent, and layer count. Transition both views to the appropriate attachment layout before beginning the pass. Choose a supported `resolveMode` from `queryFormatProperties`. For depth or stencil, select the aspect with `resolveAspect`. The resolved view contains the result after `endRendering`. On Vulkan, an actual mid-pass shading-rate image change stores and reloads the attachments across the split. The final segment honors the requested color, depth, and stencil store operations. Setting `RenderingDesc::fixedShadingRateImage` lets Vulkan encode discard immediately and makes a mid-pass image change return `invalidState`. Use `StoreOperation::discard` when the source samples are no longer needed, or `store` to preserve them.
 
 ## Reading multisampled attachments
 

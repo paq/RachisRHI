@@ -24,6 +24,7 @@ namespace rachis::vulkan
     struct VulkanRenderingScope final
     {
         bool shadingRateImageMayChange = false;
+        std::optional<VulkanRenderCommands> commands;
         bool hasTransient = false;
         bool hasColorInput = false;
         std::uint32_t width = 1;
@@ -146,13 +147,17 @@ namespace rachis::vulkan
                                                   const RayTracingIndirectDispatchDesc& desc);
 
     private:
+        friend class VulkanRenderCommands;
+
         [[nodiscard]] std::vector<std::shared_ptr<void>>* retainSink(VulkanCommandBuffer& commandBuffer) const noexcept;
         [[nodiscard]] Status requireRendering(const VulkanCommandBuffer& commandBuffer) const;
         [[nodiscard]] Status requireBoundPipeline(const VulkanCommandBuffer& commandBuffer) const;
         [[nodiscard]] Status requireMeshDispatchState(const VulkanCommandBuffer& commandBuffer) const;
         void synchronizeColorInputs(const VulkanCommandBuffer& commandBuffer) const noexcept;
         [[nodiscard]] bool drawScissoredOut(const VulkanCommandBuffer& commandBuffer) const noexcept;
-        void beginNativeRendering(VulkanCommandBuffer& commandBuffer, VulkanRenderingScope& scope) const noexcept;
+        void beginNativeRendering(VulkanCommandBuffer& commandBuffer,
+                                  VulkanRenderingScope& scope,
+                                  bool preserve = false) const noexcept;
         [[nodiscard]] Status applyShadingRateImage(VulkanCommandBuffer& commandBuffer,
                                                    VulkanRenderingScope& scope,
                                                    TextureHandle image);
