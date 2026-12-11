@@ -110,6 +110,7 @@ namespace rachis
         std::uint32_t count = 1;
 
         BindingFlag flags = BindingFlag::none;
+        std::span<const SamplerHandle> immutableSamplers = {};
     };
 
     struct BindingLayoutDesc final

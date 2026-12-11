@@ -3274,6 +3274,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "binding layout entries are null");
             }
+            std::unique_lock lock(device->mutex);
+            if (const auto lost = rejectLostDevice(*device, error))
+            {
+                return *lost;
+            }
+            std::vector<std::vector<rachis::SamplerHandle>> immutableSamplers;
             std::vector<rachis::BindingLayoutEntry> entries;
             entries.reserve(desc->entry_count);
             for (std::uint32_t i = 0; i < desc->entry_count; ++i)
@@ -3284,18 +3290,33 @@ extern "C"
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid binding layout entry");
                 }
+                if (!validArray(value.immutable_samplers, value.immutable_sampler_count) ||
+                    (value.immutable_sampler_count &&
+                     (value.type != RACHIS_BINDING_SAMPLER || value.immutable_sampler_count != value.count)))
+                    return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid immutable sampler array");
+                std::span<const rachis::SamplerHandle> handles;
+                if (value.immutable_sampler_count)
+                {
+                    auto& retained = immutableSamplers.emplace_back();
+                    retained.reserve(value.immutable_sampler_count);
+                    for (std::uint32_t j = 0; j < value.immutable_sampler_count; ++j)
+                    {
+                        const auto* sampler =
+                            findToken(device->tokens, value.immutable_samplers[j], TokenKind::sampler);
+                        if (!sampler)
+                            return invalidHandle(error);
+                        retained.push_back(rachis::SamplerHandle{sampler->native});
+                    }
+                    handles = retained;
+                }
                 entries.push_back(rachis::BindingLayoutEntry{
                     .binding = value.binding,
                     .type = static_cast<rachis::BindingType>(value.type),
                     .visibility = static_cast<rachis::ShaderStage>(value.visibility),
                     .count = value.count,
                     .flags = static_cast<rachis::BindingFlag>(value.flags),
+                    .immutableSamplers = handles,
                 });
-            }
-            std::unique_lock lock(device->mutex);
-            if (const auto lost = rejectLostDevice(*device, error))
-            {
-                return *lost;
             }
             return createToken(*device, lock, TokenKind::bindingLayout, output, error, [&] {
                 return device->native.createBindingLayout({.entries = entries, .label = optionalString(desc->label)});

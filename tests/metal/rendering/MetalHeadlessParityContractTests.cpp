@@ -891,11 +891,24 @@ TEST_CASE(
     auto textureBindingLayout = device.createBindingLayout({.entries = textureLayoutEntries});
     REQUIRE(textureBindingLayout);
     auto emptyBindingLayout = device.createBindingLayout({});
+    auto sampler = device.createSampler({
+        .minFilter = rachis::FilterMode::nearest,
+        .magFilter = rachis::FilterMode::nearest,
+        .mipFilter = rachis::MipmapFilterMode::nearest,
+    });
+    REQUIRE(sampler);
+    const std::array immutableSamplers{*sampler};
     auto samplerBindingLayout = device.createBindingLayout({
-        .entries = std::array{rachis::BindingLayoutEntry{1, rachis::BindingType::sampler, rachis::ShaderStage::pixel}},
+        .entries = std::array{rachis::BindingLayoutEntry{1,
+                                                         rachis::BindingType::sampler,
+                                                         rachis::ShaderStage::pixel,
+                                                         1,
+                                                         rachis::BindingFlag::none,
+                                                         immutableSamplers}},
     });
     REQUIRE(emptyBindingLayout);
     REQUIRE(samplerBindingLayout);
+    REQUIRE(device.destroySampler(*sampler));
     auto texturePipelineLayout = device.createPipelineLayout({
         .bindingLayouts =
             std::array{*emptyBindingLayout, *textureBindingLayout, *emptyBindingLayout, *samplerBindingLayout},
@@ -950,13 +963,7 @@ TEST_CASE(
     }
     REQUIRE(device.writeBuffer(*upload, 0, checker).has_value());
     auto albedoView = device.createTextureView({.texture = *albedo, .usage = rachis::TextureViewUsage::sampled});
-    auto sampler = device.createSampler({
-        .minFilter = rachis::FilterMode::nearest,
-        .magFilter = rachis::FilterMode::nearest,
-        .mipFilter = rachis::MipmapFilterMode::nearest,
-    });
     REQUIRE(albedoView);
-    REQUIRE(sampler);
     const std::array textureWrites{
         rachis::BindingWrite{.binding = 0, .resource = *albedoView},
     };
@@ -966,12 +973,10 @@ TEST_CASE(
                                                          .writes = textureWrites,
                                                      });
     REQUIRE(textureSet);
-    auto samplerSet = rachis::test::createBindingSet(
-        device,
-        {
-            .layout = *samplerBindingLayout,
-            .writes = std::array{rachis::BindingWrite{.binding = 1, .resource = *sampler}},
-        });
+    auto samplerSet = rachis::test::createBindingSet(device,
+                                                     {
+                                                         .layout = *samplerBindingLayout,
+                                                     });
     REQUIRE(samplerSet);
     auto textureTarget = device.createTexture({
         .width = targetWidth,

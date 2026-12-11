@@ -134,7 +134,8 @@ namespace rachis::d3d12
                                         bool variableDescriptorCountSupported,
                                         bool rayTracingSupported,
                                         bool samplerFeedbackSupported);
-        [[nodiscard]] Result<BindingLayoutHandle> createBindingLayout(const BindingLayoutDesc& desc);
+        [[nodiscard]] Result<BindingLayoutHandle> createBindingLayout(const BindingLayoutDesc& desc,
+                                                                      SamplerManager* samplers = nullptr);
         [[nodiscard]] Status destroyBindingLayout(BindingLayoutHandle layout);
         [[nodiscard]] Result<BindingPoolHandle> createBindingPool(const BindingPoolDesc& desc);
         [[nodiscard]] Status destroyBindingPool(BindingPoolHandle pool);

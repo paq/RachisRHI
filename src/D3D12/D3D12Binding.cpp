@@ -36,6 +36,8 @@ namespace rachis::d3d12
         struct BindingLayoutRecordEntry final
         {
             BindingLayoutEntry entry;
+            std::vector<SamplerHandle> immutableHandles;
+            std::vector<NativeSampler> immutableSamplers;
             D3D12_DESCRIPTOR_RANGE_TYPE rangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
             std::uint32_t descriptorOffset = 0;
             std::uint32_t shaderRegister = 0;
@@ -885,6 +887,13 @@ namespace rachis::d3d12
             for (const auto& entry : layout.entries)
             {
                 const auto logicalCount = entryLogicalCount(entry, record);
+                if (!entry.immutableSamplers.empty())
+                {
+                    for (std::size_t i = 0; i < entry.immutableSamplers.size(); ++i)
+                        record.samplerSources[entry.descriptorOffset + i] =
+                            SamplerDescriptorSource{.source = entry.immutableSamplers[i]};
+                    continue;
+                }
                 const bool backendOnlyPlaceholder =
                     logicalCount == 0 && hasAny(entry.entry.flags, BindingFlag::variableDescriptorCount);
                 if (!hasAny(entry.entry.flags, BindingFlag::partiallyBound) && !backendOnlyPlaceholder)
@@ -1143,7 +1152,8 @@ namespace rachis::d3d12
             for (const auto& write : writes)
             {
                 const auto* entry = findEntry(layout, write.binding);
-                if (entry == nullptr || write.arrayElement >= entryLogicalCount(*entry, record))
+                if (entry == nullptr || !entry->immutableSamplers.empty() ||
+                    write.arrayElement >= entryLogicalCount(*entry, record))
                 {
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,
@@ -3375,13 +3385,32 @@ namespace rachis::d3d12
         return {};
     }
 
-    Result<BindingLayoutHandle> BindingManager::createBindingLayout(const BindingLayoutDesc& desc)
+    Result<BindingLayoutHandle> BindingManager::createBindingLayout(const BindingLayoutDesc& desc,
+                                                                    SamplerManager* samplers)
     {
         auto record = buildLayout(
             desc, impl_->variableDescriptorCountSupported, impl_->rayTracingSupported, impl_->samplerFeedbackSupported);
         if (!record)
         {
             return std::unexpected(std::move(record.error()));
+        }
+        for (auto& item : (*record)->entries)
+        {
+            if (item.entry.immutableSamplers.empty())
+                continue;
+            if (!samplers || item.entry.type != BindingType::sampler ||
+                item.entry.immutableSamplers.size() != item.entry.count)
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument, 0, "Invalid D3D12 immutable sampler binding."});
+            item.immutableHandles.assign(item.entry.immutableSamplers.begin(), item.entry.immutableSamplers.end());
+            item.entry.immutableSamplers = item.immutableHandles;
+            for (const auto handle : item.immutableHandles)
+            {
+                auto resolved = samplers->nativeSampler(handle);
+                if (!resolved)
+                    return std::unexpected(std::move(resolved.error()));
+                item.immutableSamplers.push_back(std::move(*resolved));
+            }
         }
         const std::scoped_lock lock(impl_->mutex);
         return impl_->layouts.emplace(std::move(*record));

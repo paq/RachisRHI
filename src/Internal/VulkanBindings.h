@@ -11,6 +11,7 @@
 #include <atomic>
 #include <cstdint>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -135,7 +136,8 @@ namespace rachis::vulkan
         void setAccelerationManager(VulkanAccelerationManager* acceleration) noexcept;
         void shutdown() noexcept;
 
-        [[nodiscard]] Result<BindingLayoutHandle> createBindingLayout(const BindingLayoutDesc& desc);
+        [[nodiscard]] Result<BindingLayoutHandle> createBindingLayout(const BindingLayoutDesc& desc,
+                                                                      VulkanResourceAllocator* resources = nullptr);
         [[nodiscard]] Status destroyBindingLayout(BindingLayoutHandle layout);
         [[nodiscard]] Result<BindingPoolHandle> createBindingPool(const BindingPoolDesc& desc);
         [[nodiscard]] Status destroyBindingPool(BindingPoolHandle pool);
@@ -171,6 +173,9 @@ namespace rachis::vulkan
         struct BindingLayoutRecord final
         {
             std::vector<BindingLayoutEntry> entries;
+            std::vector<std::vector<SamplerHandle>> immutableHandles;
+            std::map<std::uint32_t, std::vector<VkSampler>> immutableSamplers;
+            std::vector<std::shared_ptr<void>> samplerOwners;
             std::uint32_t resourceDescriptorCount = 0;
             std::uint32_t samplerDescriptorCount = 0;
             std::uint32_t dynamicBufferCount = 0;
