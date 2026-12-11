@@ -144,22 +144,12 @@ TEST_CASE("multisampled color and depth attachments resolve on WARP", "[size:med
                         .usage = rachis::TextureUsage::renderTarget,
                     })
                     .has_value());
-    CHECK_FALSE(device
-                    .createTexture(rachis::TextureDesc{
-                        .width = targetWidth,
-                        .height = targetHeight,
-                        .sampleCount = colorSampleCount,
-                        .format = rachis::Format::rgba8Unorm,
-                        .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::renderTarget,
-                    })
-                    .has_value());
-
     auto colorSource = device.createTexture(rachis::TextureDesc{
         .width = targetWidth,
         .height = targetHeight,
         .sampleCount = colorSampleCount,
         .format = rachis::Format::rgba8Unorm,
-        .usage = rachis::TextureUsage::renderTarget,
+        .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::renderTarget,
         .label = "MSAA color source",
     });
     auto colorDestination = device.createTexture(rachis::TextureDesc{
