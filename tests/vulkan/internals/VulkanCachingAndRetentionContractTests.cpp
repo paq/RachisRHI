@@ -3543,6 +3543,31 @@ TEST_CASE("Vulkan query resolves make results copied into readback buffers visib
     REQUIRE(statisticsPool.has_value());
     REQUIRE(meshStatisticsPool.has_value());
 
+    {
+        auto command = commands.acquireCommandBuffer(*cmdPool);
+        REQUIRE(command.has_value());
+        auto& native = static_cast<rachis::vulkan::VulkanCommandBuffer&>(**command);
+        const auto retained = native.retained().size();
+        for (const bool profile : {false, true})
+        {
+            rachis::vulkan::injectVulkanBadAlloc(rachis::vulkan::VulkanBadAllocPoint::queryPoolUse, true);
+            const auto rejected = profile ? queries.beginGpuProfileScope(native,
+                                                                         {.queryPool = *timestampPool,
+                                                                          .beginningQueryIndex = 0,
+                                                                          .endQueryIndex = 1,
+                                                                          .label = "profile"})
+                                          : queries.writeTimestamp(native, *timestampPool, 0);
+            rachis::vulkan::injectVulkanBadAlloc(rachis::vulkan::VulkanBadAllocPoint::queryPoolUse, false);
+            REQUIRE_FALSE(rejected.has_value());
+            CHECK(rejected.error().code == rachis::ErrorCode::outOfMemory);
+            CHECK(native.retained().size() == retained);
+            CHECK(native.queryPoolUses().empty());
+            CHECK(native.queryState().timestampWrites.empty());
+            CHECK(native.queryState().activeGpuProfileScopeDepth == 0);
+        }
+        REQUIRE(queries.writeTimestamp(native, *timestampPool, 0).has_value());
+    }
+
     constexpr std::uint64_t destinationSize = 512;
     const auto readback = resources.createBuffer({
         .size = destinationSize,

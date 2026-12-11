@@ -447,6 +447,9 @@ namespace rachis::vulkan
         }
         try
         {
+#ifdef RACHIS_TESTING
+            throwInjectedVulkanBadAlloc(VulkanBadAllocPoint::queryPoolUse);
+#endif
             VulkanCommandQueryPoolUse use{
                 .poolState = poolState,
                 .keepAlive = keepAlive,

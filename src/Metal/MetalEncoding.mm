@@ -3177,14 +3177,6 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        for (auto& owner : owners)
-        {
-            auto kept = retainMetalApplicationResource(*native, owner);
-            if (!kept)
-            {
-                return kept;
-            }
-        }
         const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
         if (state.renderingOwner == nullptr || state.pipelineOwner == nullptr ||
@@ -3202,6 +3194,18 @@ namespace rachis::metal
                 !aligned)
             {
                 return aligned;
+            }
+        }
+        if (auto reserved = reserveMetalApplicationResources(*native, owners.size()); !reserved)
+        {
+            return reserved;
+        }
+        for (auto& owner : owners)
+        {
+            auto kept = retainMetalApplicationResource(*native, owner);
+            if (!kept)
+            {
+                return kept;
             }
         }
         auto* entry = native->entry();

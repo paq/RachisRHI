@@ -155,7 +155,7 @@ namespace rachis::vulkan
     namespace
     {
 
-        thread_local std::array<bool, 6> injectedBadAllocs{};
+        thread_local std::array<bool, static_cast<std::size_t>(VulkanBadAllocPoint::count)> injectedBadAllocs{};
 
         void throwInjectedBadAlloc(VulkanBadAllocPoint point)
         {

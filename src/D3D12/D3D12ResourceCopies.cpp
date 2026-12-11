@@ -3,6 +3,7 @@
 #include "D3D12/D3D12Binding.h"
 #include "D3D12/D3D12Pipeline.h"
 #include "Internal/TextureFormatRules.h"
+#include "Internal/TextureTransferOverlap.h"
 #include "Rachis/Rendering.h"
 
 namespace rachis::d3d12
@@ -550,50 +551,6 @@ namespace rachis::d3d12
                    extent.height == subresource.mipExtent.height && extent.depth == subresource.mipExtent.depth;
         }
 
-        [[nodiscard]] constexpr std::uint64_t linearRowCount(const LinearTextureLayout& layout) noexcept
-        {
-            return static_cast<std::uint64_t>(layout.transfer.rowCount) * layout.footprint.Footprint.Depth;
-        }
-
-        [[nodiscard]] constexpr BufferInterval linearRowInterval(const LinearTextureLayout& layout,
-                                                                 std::uint64_t row) noexcept
-        {
-            const std::uint64_t slice = row / layout.transfer.rowCount;
-            const std::uint64_t rowInSlice = row % layout.transfer.rowCount;
-            const std::uint64_t rowPitch = layout.footprint.Footprint.RowPitch;
-            const std::uint64_t begin =
-                layout.footprint.Offset + slice * layout.transfer.bytesPerImage + rowInSlice * rowPitch;
-            return BufferInterval{
-                .begin = begin,
-                .end = begin + layout.transfer.rowDataSize,
-            };
-        }
-
-        [[nodiscard]] constexpr bool linearLayoutsOverlap(const LinearTextureLayout& left,
-                                                          const LinearTextureLayout& right) noexcept
-        {
-            std::uint64_t leftRow = 0;
-            std::uint64_t rightRow = 0;
-            while (leftRow < linearRowCount(left) && rightRow < linearRowCount(right))
-            {
-                const auto leftInterval = linearRowInterval(left, leftRow);
-                const auto rightInterval = linearRowInterval(right, rightRow);
-                if (leftInterval.begin < rightInterval.end && rightInterval.begin < leftInterval.end)
-                {
-                    return true;
-                }
-                if (leftInterval.end <= rightInterval.begin)
-                {
-                    ++leftRow;
-                }
-                else
-                {
-                    ++rightRow;
-                }
-            }
-            return false;
-        }
-
         [[nodiscard]] Status validateBufferCopyRegion(const PreparedBufferCopyBatch& batch,
                                                       const BufferCopyRegion& region)
         {
@@ -1041,7 +998,11 @@ namespace rachis::d3d12
                     return linearFootprintSweepKey(layout.footprint.Offset, layout.transfer, pitch);
                 },
                 [&](std::size_t earlier, std::size_t later) {
-                    return linearLayoutsOverlap(batch.layouts[later], batch.layouts[earlier]);
+                    const auto& left = batch.layouts[earlier];
+                    const auto& right = batch.layouts[later];
+                    return detail::textureTransferFootprintsOverlap(
+                        {left.transfer, left.footprint.Offset, left.footprint.Footprint.Depth},
+                        {right.transfer, right.footprint.Offset, right.footprint.Footprint.Depth});
                 });
             if (overlapping)
             {
