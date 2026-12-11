@@ -43,9 +43,8 @@ namespace rachis::vulkan
                         VkDevice device,
                         const VolkDeviceTable* table,
                         VulkanResourceAllocator* resources,
-                        VulkanQueueManager* queues,
+                        VulkanQueueManager& queues,
                         std::uint32_t graphicsFamily,
-                        VkQueue graphicsQueue,
                         VulkanPresentCompletionStrategy presentCompletion,
                         bool khrSwapchainMaintenance1,
                         bool presentWaitEnabled = false,
@@ -105,6 +104,7 @@ namespace rachis::vulkan
             VkFence presentFence = VK_NULL_HANDLE;
             std::uint64_t presentId = 0;
             bool presentFencePending = false;
+            bool presentInFlight = false;
             bool contentsDefined = false;
         };
 
@@ -136,7 +136,7 @@ namespace rachis::vulkan
             bool suspended = false;
             bool destroyed = false;
             std::uint32_t presentsCompleted = 0;
-            std::uint32_t inFlightPresents = 0;
+            bool unfencedQueueWork = false;
             std::uint64_t lastAcquireNs = 0;
             std::uint64_t lastPresentSubmitNs = 0;
             std::uint64_t lastPresentIntervalNs = 0;
@@ -202,10 +202,8 @@ namespace rachis::vulkan
             VkSwapchainKHR swapchain,
             const VkSurfaceCapabilitiesKHR& nativeCaps);
         [[nodiscard]] Result<SwapchainHandle> publishSwapchain(const std::shared_ptr<SwapchainRecord>& record);
-        [[nodiscard]] Status waitNativeGraphicsQueueIdle();
         [[nodiscard]] Status waitGraphicsAndPresentQueuesIdle();
         [[nodiscard]] Status waitLastPresentId(SwapchainRecord& record);
-        void waitLastPresentDisplayed(SwapchainRecord& record, std::uint64_t timeoutNs) noexcept;
         [[nodiscard]] Result<VkSurfaceCapabilitiesKHR> nativeSurfaceCapabilities(const SwapchainRecord& record) const;
         [[nodiscard]] Status replaceNativeSwapchain(SwapchainRecord& record,
                                                     const VkSurfaceCapabilitiesKHR& nativeCaps,
@@ -237,7 +235,6 @@ namespace rachis::vulkan
         VulkanResourceAllocator* resources_ = nullptr;
         VulkanQueueManager* queues_ = nullptr;
         std::uint32_t graphicsFamily_ = VK_QUEUE_FAMILY_IGNORED;
-        VkQueue graphicsQueue_ = VK_NULL_HANDLE;
         VulkanPresentCompletionStrategy presentCompletion_ = VulkanPresentCompletionStrategy::imageLifetimeAssociation;
         bool khrSwapchainMaintenance1_ = false;
         bool presentWaitEnabled_ = false;

@@ -1642,9 +1642,8 @@ namespace rachis::vulkan
                                   device,
                                   &table,
                                   &resources,
-                                  &queues,
+                                  queues,
                                   0,
-                                  queueHandles.graphics,
                                   presentStrategy,
                                   khrSwapchainMaintenance1,
                                   presentWaitEnabled);
@@ -4840,7 +4839,7 @@ TEST_CASE("VulkanSwapchainManager destroys the swapchain that a failed resize re
     CHECK(std::ranges::count(mock.state.destroyedSwapchains, retired) == 1);
 }
 
-TEST_CASE("VulkanSwapchainManager retires a fenced XCB swapchain when the bounded present wait reports a loss",
+TEST_CASE("VulkanSwapchainManager retires fenced presents without idling unrelated queues",
           "[size:small][rhi][vulkan][present-wait]")
 {
     ScopedPerfMock mock;
@@ -4884,11 +4883,13 @@ TEST_CASE("VulkanSwapchainManager retires a fenced XCB swapchain when the bounde
 
     SECTION("destroySwapchain succeeds while the queues stay healthy")
     {
+        mock.state.queueWaitIdleResult.store(VK_ERROR_DEVICE_LOST);
         const auto destroyed = fixture.swapchains.destroySwapchain(*swapchain);
+        mock.state.queueWaitIdleResult.store(VK_SUCCESS);
         REQUIRE(destroyed.has_value());
         const std::scoped_lock lock(mock.state.mutex);
-        CHECK(mock.state.waitedPresentIds == std::vector<std::uint64_t>{3});
-        CHECK(mock.state.waitedPresentTimeouts == std::vector<std::uint64_t>{250'000'000});
+        CHECK(mock.state.waitedPresentIds.empty());
+        CHECK(mock.state.waitedPresentTimeouts.empty());
         CHECK(std::ranges::count(mock.state.destroyedSwapchains, original) == 1);
     }
 
@@ -4897,18 +4898,23 @@ TEST_CASE("VulkanSwapchainManager retires a fenced XCB swapchain when the bounde
         REQUIRE(fixture.swapchains.resizeSwapchain(*swapchain, 128, 128).has_value());
         {
             const std::scoped_lock lock(mock.state.mutex);
-            CHECK(mock.state.waitedPresentIds == std::vector<std::uint64_t>{3});
+            CHECK(mock.state.waitedPresentIds.empty());
             REQUIRE(mock.state.createdSwapchains.size() == 2U);
             CHECK(mock.state.oldSwapchains.back() == original);
         }
+        auto timing = fixture.swapchains.queryFrameTiming(*swapchain);
+        REQUIRE(timing.has_value());
+        CHECK(timing->inFlightPresents == 0);
         presentFrame();
         REQUIRE(fixture.swapchains.destroySwapchain(*swapchain).has_value());
         const std::scoped_lock lock(mock.state.mutex);
-        CHECK(mock.state.waitedPresentIds == std::vector<std::uint64_t>{3, 1});
+        CHECK(mock.state.waitedPresentIds.empty());
     }
 
-    SECTION("destroySwapchain still reports a loss that the queue idle wait sees")
+    SECTION("a cancelled acquire still drains queue work and reports a queue loss")
     {
+        REQUIRE(fixture.swapchains.acquireNextImage(*swapchain).has_value());
+        REQUIRE(fixture.swapchains.cancelSwapchainImage(*swapchain).has_value());
         mock.state.queueWaitIdleResult.store(VK_ERROR_DEVICE_LOST);
         const auto lost = fixture.swapchains.destroySwapchain(*swapchain);
         REQUIRE_FALSE(lost.has_value());

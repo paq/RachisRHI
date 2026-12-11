@@ -635,9 +635,8 @@ namespace rachis::vulkan
                                             VkDevice device,
                                             const VolkDeviceTable* table,
                                             VulkanResourceAllocator* resources,
-                                            VulkanQueueManager* queues,
+                                            VulkanQueueManager& queues,
                                             std::uint32_t graphicsFamily,
-                                            VkQueue graphicsQueue,
                                             VulkanPresentCompletionStrategy presentCompletion,
                                             bool khrSwapchainMaintenance1,
                                             bool presentWaitEnabled,
@@ -649,9 +648,8 @@ namespace rachis::vulkan
         device_ = device;
         table_ = table;
         resources_ = resources;
-        queues_ = queues;
+        queues_ = &queues;
         graphicsFamily_ = graphicsFamily;
-        graphicsQueue_ = graphicsQueue;
         presentCompletion_ = presentCompletion;
         khrSwapchainMaintenance1_ = khrSwapchainMaintenance1;
         presentWaitEnabled_ = presentWaitEnabled;
@@ -1308,14 +1306,7 @@ namespace rachis::vulkan
                 return displayed;
             }
         }
-        else
-        {
-            return {};
-        }
-        if (record.inFlightPresents > 0)
-        {
-            --record.inFlightPresents;
-        }
+        image.presentInFlight = false;
         return {};
     }
 
@@ -1449,33 +1440,14 @@ namespace rachis::vulkan
         if (queues_ != nullptr)
         {
             static_cast<void>(queues_->waitIdle());
-            return;
         }
-        if (table_ != nullptr && table_->vkQueueWaitIdle != nullptr && graphicsQueue_ != VK_NULL_HANDLE)
-        {
-            static_cast<void>(table_->vkQueueWaitIdle(graphicsQueue_));
-        }
-    }
-
-    Status VulkanSwapchainManager::waitNativeGraphicsQueueIdle()
-    {
-        if (table_ == nullptr || table_->vkQueueWaitIdle == nullptr || graphicsQueue_ == VK_NULL_HANDLE)
-        {
-            return {};
-        }
-        const auto idle = table_->vkQueueWaitIdle(graphicsQueue_);
-        if (idle != VK_SUCCESS)
-        {
-            return std::unexpected(makeVulkanError(vulkanResultErrorCode(idle), idle, "vkQueueWaitIdle"));
-        }
-        return {};
     }
 
     Status VulkanSwapchainManager::waitGraphicsAndPresentQueuesIdle()
     {
         if (queues_ == nullptr)
         {
-            return waitNativeGraphicsQueueIdle();
+            return {};
         }
         auto graphicsIdle = queues_->waitIdle(QueueType::graphics);
         if (!graphicsIdle)
@@ -1500,15 +1472,6 @@ namespace rachis::vulkan
         return {};
     }
 
-    void VulkanSwapchainManager::waitLastPresentDisplayed(SwapchainRecord& record, std::uint64_t timeoutNs) noexcept
-    {
-        if (record.swapchain != VK_NULL_HANDLE && record.lastPresentId != 0)
-        {
-            static_cast<void>(vkWaitForPresentKHR_(device_, record.swapchain, record.lastPresentId, timeoutNs));
-        }
-        record.lastPresentId = 0;
-    }
-
     Status VulkanSwapchainManager::waitPresentationRetirement(SwapchainRecord& record)
     {
         if (presentCompletion_ == VulkanPresentCompletionStrategy::swapchainMaintenancePresentFence)
@@ -1520,12 +1483,14 @@ namespace rachis::vulkan
                 {
                     return waited;
                 }
+                image.presentInFlight = false;
             }
-            if (presentWaitEnabled_ && vkWaitForPresentKHR_ != nullptr)
+            record.lastPresentId = 0;
+            if (!record.cancelledAcquire && !record.unfencedQueueWork)
             {
-                constexpr std::uint64_t displayedTimeoutNs = 250'000'000;
-                waitLastPresentDisplayed(record, displayedTimeoutNs);
+                return {};
             }
+            // Cancellation and failed presents can enqueue semaphore operations without a present fence.
             return waitGraphicsAndPresentQueuesIdle();
         }
 
@@ -1548,16 +1513,7 @@ namespace rachis::vulkan
             }
             return queues_->waitIdle();
         }
-        if (table_ != nullptr && table_->vkDeviceWaitIdle != nullptr && device_ != VK_NULL_HANDLE)
-        {
-            const auto idle = table_->vkDeviceWaitIdle(device_);
-            if (idle != VK_SUCCESS)
-            {
-                return std::unexpected(makeVulkanError(vulkanResultErrorCode(idle), idle, "vkDeviceWaitIdle"));
-            }
-            return {};
-        }
-        return waitNativeGraphicsQueueIdle();
+        return {};
     }
 
     Status VulkanSwapchainManager::destroyNativeSwapchain(SwapchainRecord& record) noexcept
@@ -1859,6 +1815,7 @@ namespace rachis::vulkan
         {
             if (info.oldSwapchain != VK_NULL_HANDLE)
             {
+                // Vulkan retires oldSwapchain on this call even when replacement creation fails.
                 static_cast<void>(destroyNativeSwapchain(record));
                 record.cancelledAcquire = false;
             }
@@ -1871,6 +1828,7 @@ namespace rachis::vulkan
             vkDestroySwapchainKHR_(device_, record.swapchain, nullptr);
         }
         record.swapchain = created;
+        record.unfencedQueueWork = false;
         record.desc.width = extent.width;
         record.desc.height = extent.height;
         record.desc.imageCount = imageCount;
@@ -2067,6 +2025,7 @@ namespace rachis::vulkan
         }
         if (index >= record.images.size())
         {
+            record.unfencedQueueWork = true;
             auto bridged = queues_->submitGraphicsPresentationSync({.waitBinary = pending});
             releaseAcquireSemaphore(record, pending, bridged.value_or(TimelinePoint{}));
             return std::unexpected(
@@ -2097,10 +2056,7 @@ namespace rachis::vulkan
             }
             return {};
         }
-        if (image.contentsDefined && record.inFlightPresents > 0)
-        {
-            --record.inFlightPresents;
-        }
+        image.presentInFlight = false;
         return {};
     }
 
@@ -2397,6 +2353,7 @@ namespace rachis::vulkan
         auto presented = queues_->presentOnPresentQueue(info);
         if (!presented)
         {
+            record.unfencedQueueWork = true;
             static_cast<void>(retireBinarySemaphore(image.present));
             return std::unexpected(std::move(presented.error()));
         }
@@ -2425,6 +2382,7 @@ namespace rachis::vulkan
         }
         if (result != VK_ERROR_DEVICE_LOST || submitted.outcome.injectedDeviceLoss)
         {
+            record.unfencedQueueWork = true;
             return retireBinarySemaphore(image.present);
         }
         return {};
@@ -2442,10 +2400,7 @@ namespace rachis::vulkan
         image.contentsDefined = true;
         record.contentsDefined = true;
         recordPresentCompletion(record);
-        if (record.inFlightPresents < static_cast<std::uint32_t>(record.images.size()))
-        {
-            ++record.inFlightPresents;
-        }
+        image.presentInFlight = true;
         if (surfaceIsHidden(record))
         {
             record.suspended = record.suspended || hiddenSurfaceHasZeroExtent(record);
@@ -2703,7 +2658,8 @@ namespace rachis::vulkan
             .lastPresentSubmitNs = record.lastPresentSubmitNs,
             .lastPresentIntervalNs = record.lastPresentIntervalNs,
             .presentsCompleted = record.presentsCompleted,
-            .inFlightPresents = record.inFlightPresents,
+            .inFlightPresents =
+                static_cast<std::uint32_t>(std::ranges::count(record.images, true, &SwapchainImage::presentInFlight)),
             .hidden = surfaceIsHidden(record) || record.suspended,
         };
     }
