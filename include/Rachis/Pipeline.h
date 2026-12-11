@@ -254,6 +254,7 @@ namespace rachis
         bool reflectInterface = false;
 
         MetalSourceInterface metalSource = {};
+        bool flipMetalSpirvVertexY = false;
     };
 
     struct PushConstantRange final

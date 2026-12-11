@@ -71,6 +71,7 @@ namespace rachis::metal
             buffer,
             texture,
             sampler,
+            combinedImageSampler,
         };
 
         struct ReflectedBinding final
@@ -141,19 +142,13 @@ namespace rachis::metal
 
         [[nodiscard]] Status rejectUnsupportedResources(const sc::ShaderResources& resources)
         {
-            if (!resources.sampled_images.empty())
-            {
-                return std::unexpected(translationError(
-                    ErrorCode::invalidArgument,
-                    "Combined image samplers are not supported; declare a separate texture and sampler."));
-            }
-            if (!resources.subpass_inputs.empty() || !resources.atomic_counters.empty() ||
-                !resources.acceleration_structures.empty() || !resources.shader_record_buffers.empty() ||
-                !resources.gl_plain_uniforms.empty() || !resources.tensors.empty())
+            if (!resources.atomic_counters.empty() || !resources.acceleration_structures.empty() ||
+                !resources.shader_record_buffers.empty() || !resources.gl_plain_uniforms.empty() ||
+                !resources.tensors.empty())
             {
                 return std::unexpected(translationError(
                     ErrorCode::unsupported,
-                    "The SPIR-V module uses a resource kind that Metal does not translate (subpass inputs, atomic "
+                    "The SPIR-V module uses a resource kind that Metal does not translate (atomic "
                     "counters, acceleration structures, shader records, plain uniforms, or tensors)."));
             }
             for (const auto& builtin : resources.builtin_inputs)
@@ -210,6 +205,28 @@ namespace rachis::metal
                 }
                 return ResourceKind{type, MetalArgumentClass::texture};
             };
+            if (auto status = appendBindings(compiler,
+                                             resources.sampled_images,
+                                             bindings,
+                                             [](const sc::Resource&, const sc::SPIRType& base) -> Result<ResourceKind> {
+                                                 if (base.image.dim == spv::DimBuffer)
+                                                     return std::unexpected(
+                                                         translationError(ErrorCode::unsupported,
+                                                                          "Combined texel buffers are unsupported."));
+                                                 return ResourceKind{ShaderResourceType::sampledTexture,
+                                                                     MetalArgumentClass::combinedImageSampler};
+                                             });
+                !status)
+                return std::unexpected(std::move(status.error()));
+            if (auto status = appendBindings(compiler,
+                                             resources.subpass_inputs,
+                                             bindings,
+                                             [](const sc::Resource&, const sc::SPIRType&) -> Result<ResourceKind> {
+                                                 return ResourceKind{ShaderResourceType::sampledTexture,
+                                                                     MetalArgumentClass::texture};
+                                             });
+                !status)
+                return std::unexpected(std::move(status.error()));
             if (auto status = appendBindings(compiler,
                                              resources.separate_images,
                                              bindings,
@@ -292,6 +309,25 @@ namespace rachis::metal
                     limit = maxBufferIndices;
                     binding.msl_buffer = nextBuffer;
                     break;
+                case MetalArgumentClass::combinedImageSampler: {
+                    auto sampler = reflected.binding;
+                    sampler.type = ShaderResourceType::sampler;
+                    sampler.binding ^= 0x80000000U;
+                    if (std::ranges::any_of(bindings, [&](const auto& candidate) {
+                            return candidate.binding.set == sampler.set && candidate.binding.binding == sampler.binding;
+                        }))
+                        return std::unexpected(
+                            translationError(ErrorCode::invalidArgument,
+                                             "The companion sampler binding collides with another SPIR-V resource."));
+                    if (sampler.count > maxSamplerIndices - nextSampler)
+                        return std::unexpected(
+                            translationError(ErrorCode::unsupported,
+                                             "The combined SPIR-V samplers exceed Metal's sampler argument limit."));
+                    binding.msl_sampler = nextSampler;
+                    assigned.push_back({.binding = sampler, .metalIndex = nextSampler});
+                    nextSampler += sampler.count;
+                    [[fallthrough]];
+                }
                 case MetalArgumentClass::texture:
                     next = &nextTexture;
                     limit = maxTextureIndices;
@@ -686,7 +722,8 @@ namespace rachis::metal
         [[nodiscard]] Result<MetalSpirvTranslation> translate(std::vector<std::uint32_t>&& words,
                                                               std::string_view entryPoint,
                                                               ShaderStage stage,
-                                                              std::span<const SpecializationConstant> moduleDefaults)
+                                                              std::span<const SpecializationConstant> moduleDefaults,
+                                                              bool flipVertexY)
         {
             auto model = executionModelFor(stage);
             if (!model)
@@ -707,6 +744,9 @@ namespace rachis::metal
             }
             compiler.set_entry_point(entryName, *model);
 
+            auto common = compiler.get_common_options();
+            common.vertex.flip_vert_y = flipVertexY;
+            compiler.set_common_options(common);
             auto options = compiler.get_msl_options();
             options.platform = sc::CompilerMSL::Options::macOS;
             options.set_msl_version(3, 2);
@@ -809,7 +849,8 @@ namespace rachis::metal
     Result<MetalSpirvTranslation> translateSpirvToMetal(std::span<const std::byte> spirv,
                                                         std::string_view entryPoint,
                                                         ShaderStage stage,
-                                                        std::span<const SpecializationConstant> moduleDefaults)
+                                                        std::span<const SpecializationConstant> moduleDefaults,
+                                                        bool flipVertexY)
     {
         auto words = spirvWords(spirv);
         if (!words)
@@ -818,7 +859,7 @@ namespace rachis::metal
         }
         try
         {
-            return translate(std::move(*words), entryPoint, stage, moduleDefaults);
+            return translate(std::move(*words), entryPoint, stage, moduleDefaults, flipVertexY);
         }
         catch (const std::bad_alloc&)
         {

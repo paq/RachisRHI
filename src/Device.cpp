@@ -2601,6 +2601,14 @@ namespace rachis
                     "Cannot create a shader module on an invalid device.",
                 });
             }
+            if (desc.flipMetalSpirvVertexY &&
+                (desc.stage != ShaderStage::vertex || desc.codeFormat != ShaderCodeFormat::spirv ||
+                 backend_->adapterInfo().backend != Backend::metal))
+                return std::unexpected(detail::preferDeviceLossError(
+                    *backend_,
+                    Error{ErrorCode::invalidArgument,
+                          0,
+                          "Metal SPIR-V vertex Y inversion requires a Metal vertex module in SPIR-V format."}));
             if (auto valid = detail::validateShaderModuleCode(desc); !valid)
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
