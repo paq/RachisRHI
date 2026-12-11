@@ -354,10 +354,11 @@ namespace rachis::vulkan
                                                        const std::shared_ptr<BindingSetRecord>& current,
                                                        std::shared_ptr<BindingSetVersion> version,
                                                        std::span<const BindingWrite> writes);
-        [[nodiscard]] Status publishInPlaceUpdate(BindingSetHandle set,
-                                                  const std::shared_ptr<BindingSetRecord>& current,
-                                                  std::vector<StagedSlot> staged,
-                                                  std::span<const BindingWrite> writes);
+        [[nodiscard]] Result<bool> tryPublishInPlaceUpdate(BindingSetHandle set,
+                                                           const std::shared_ptr<BindingSetRecord>& current,
+                                                           std::vector<StagedSlot> staged,
+                                                           std::span<const BindingWrite> writes,
+                                                           bool allowRetained);
         [[nodiscard]] std::vector<BindingSlot> snapshotSlots(const BindingSetRecord& record) const;
         [[nodiscard]] Result<std::vector<StagedSlot>> stageSlots(VulkanResourceAllocator& resources,
                                                                  const BindingSetRecord& record,

@@ -494,7 +494,7 @@ namespace
 
 } // namespace
 
-TEST_CASE("Vulkan binding set updates republish a large array in full on every update",
+TEST_CASE("Vulkan binding set updates reuse idle arrays and version retained arrays",
           "[size:medium][requires:HardwareVulkan][rhi][vulkan][binding][compute]")
 {
     auto created = rachis::createDevice(rachis::test::vulkanDeviceDesc());
@@ -537,7 +537,7 @@ TEST_CASE("Vulkan binding set updates republish a large array in full on every u
     const auto idle = resourceDelta(beforeIdle, device.bindingUpdateStatistics());
     CHECK(idle.prepared == 1);
     CHECK(idle.tablePublishes == 1);
-    CHECK(idle.published == inputCount + 1);
+    CHECK(idle.published == 1);
 
     checkCleanDiagnostics(device);
 }
@@ -1019,7 +1019,7 @@ TEST_CASE("Vulkan binding set updates count every variable descriptor they repub
     const auto replaced = resourceDelta(beforeReplace, device.bindingUpdateStatistics());
     CHECK(replaced.prepared == 1);
     CHECK(replaced.tablePublishes == 1);
-    CHECK(replaced.published == variableCount + 1);
+    CHECK(replaced.published == 1);
 
     REQUIRE(device.destroyBindingSet(*set).has_value());
     REQUIRE(device.destroyBindingPool(*pool).has_value());

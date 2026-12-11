@@ -2380,10 +2380,11 @@ namespace rachis::vulkan
         return staged;
     }
 
-    Status VulkanBindingManager::publishInPlaceUpdate(BindingSetHandle set,
-                                                      const std::shared_ptr<BindingSetRecord>& current,
-                                                      std::vector<StagedSlot> staged,
-                                                      std::span<const BindingWrite> writes)
+    Result<bool> VulkanBindingManager::tryPublishInPlaceUpdate(BindingSetHandle set,
+                                                               const std::shared_ptr<BindingSetRecord>& current,
+                                                               std::vector<StagedSlot> staged,
+                                                               std::span<const BindingWrite> writes,
+                                                               bool allowRetained)
     {
         auto& currentVersion = *current->version;
         if (currentVersion.versionLease == nullptr || currentVersion.versionLease->descriptorSet == VK_NULL_HANDLE)
@@ -2435,6 +2436,10 @@ namespace rachis::vulkan
                     "A concurrent binding set update published a newer version.",
                 });
             }
+            if (!allowRetained && current->poolSet->activeCommandRetentions.load(std::memory_order_acquire) != 0)
+            {
+                return false;
+            }
             {
                 const std::scoped_lock poolLock(currentVersion.pool->mutex);
                 if (!currentVersion.pool->logicalAlive)
@@ -2459,7 +2464,7 @@ namespace rachis::vulkan
             recordPublishedDescriptors(statistics_, written, written);
             retired = std::exchange(*stored, std::move(updated));
         }
-        return {};
+        return true;
     }
 
     Status VulkanBindingManager::updateBindingSet(VulkanResourceAllocator& resources,
@@ -2489,14 +2494,31 @@ namespace rachis::vulkan
                 "The Vulkan binding manager is not initialized.",
             });
         }
-        if (current->layout->updateAfterBind && writesOnlyUpdateAfterBindEntries(current->layout->entries, writes))
+        const bool allowRetained =
+            current->layout->updateAfterBind && writesOnlyUpdateAfterBindEntries(current->layout->entries, writes);
+        const bool ordinaryIdle =
+            current->poolSet && current->poolSet->activeCommandRetentions.load(std::memory_order_acquire) == 0 &&
+            current->layout->dynamicBufferCount == 0 &&
+            std::ranges::none_of(current->layout->entries,
+                                 [](const auto& entry) { return entry.type == BindingType::accelerationStructure; }) &&
+            std::ranges::none_of(
+                writes, [](const auto& write) { return std::holds_alternative<std::monostate>(write.resource); });
+        if (allowRetained || ordinaryIdle)
         {
             auto staged = stageSlots(resources, *current, writes);
             if (!staged)
             {
                 return std::unexpected(std::move(staged.error()));
             }
-            return publishInPlaceUpdate(set, current, std::move(*staged), writes);
+            auto published = tryPublishInPlaceUpdate(set, current, std::move(*staged), writes, allowRetained);
+            if (!published)
+            {
+                return std::unexpected(std::move(published.error()));
+            }
+            if (*published)
+            {
+                return {};
+            }
         }
 
         const BindingResourceSources sources{

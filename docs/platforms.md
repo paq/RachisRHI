@@ -74,9 +74,10 @@ When provided by the driver, RachisRHI also enables swapchain maintenance, prese
 Each `QueueType` receives its own native Vulkan queue when the device exposes enough queues:
 
 - **Compute queue selection order:**
-  1. A second queue from the graphics family (preferred first because concurrent submissions to the graphics queue and compute-only family on an RTX 4080 can trigger device loss under NVIDIA Windows driver `621.14`).
-  2. A compute family without graphics.
-  3. Any remaining compute-capable family.
+  1. A compute family without graphics.
+  2. Any remaining compute-capable family.
+
+  On a GeForce RTX 4080 running NVIDIA Windows driver `621.14`, the backend first tries a second graphics-family queue to avoid device loss during concurrent graphics and compute submissions.
 - **Copy queue selection order:**
   1. A transfer-only family (no graphics or compute) with `minImageTransferGranularity == (1, 1, 1)`.
   2. The graphics family.

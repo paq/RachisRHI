@@ -608,9 +608,12 @@ namespace rachis::vulkan
             std::vector<std::uint32_t> claimed_;
         };
 
-        [[nodiscard]] std::uint32_t computeQueueFamily(const QueueFamilyClaims& claims, std::uint32_t graphics) noexcept
+        [[nodiscard]] std::uint32_t computeQueueFamily(const QueueFamilyClaims& claims,
+                                                       std::uint32_t graphics,
+                                                       bool preferGraphicsCompute) noexcept
         {
-            if (claims.supports(graphics, VK_QUEUE_COMPUTE_BIT) && claims.hasUnclaimedQueue(graphics))
+            if (preferGraphicsCompute && claims.supports(graphics, VK_QUEUE_COMPUTE_BIT) &&
+                claims.hasUnclaimedQueue(graphics))
             {
                 return graphics;
             }
@@ -666,7 +669,8 @@ namespace rachis::vulkan
 
     } // namespace
 
-    VulkanQueueFamilies selectVulkanQueueFamilies(std::span<const VkQueueFamilyProperties> families)
+    VulkanQueueFamilies selectVulkanQueueFamilies(std::span<const VkQueueFamilyProperties> families,
+                                                  bool preferGraphicsCompute)
     {
         QueueFamilyClaims claims(families);
         VulkanQueueFamilies selected{};
@@ -680,7 +684,8 @@ namespace rachis::vulkan
         }
         selected.graphicsIndex = claims.claim(selected.graphics);
         const QueueSlot graphics{.family = selected.graphics, .index = selected.graphicsIndex};
-        const auto compute = claimQueueOrShareGraphics(claims, computeQueueFamily(claims, graphics.family), graphics);
+        const auto compute = claimQueueOrShareGraphics(
+            claims, computeQueueFamily(claims, graphics.family, preferGraphicsCompute), graphics);
         selected.compute = compute.family;
         selected.computeIndex = compute.index;
         const auto transfer = claimQueueOrShareGraphics(claims, transferQueueFamily(claims, graphics.family), graphics);
@@ -3444,7 +3449,14 @@ namespace rachis::vulkan
     void recordVulkanQueueFamilies(VulkanPhysicalDeviceRecord& record,
                                    std::span<const VkQueueFamilyProperties> families)
     {
-        record.queues = selectVulkanQueueFamilies(families);
+        bool preferGraphicsCompute = false;
+#if defined(_WIN32)
+        const auto& properties = record.properties;
+        preferGraphicsCompute =
+            properties.vendorID == 0x10de && std::string_view(properties.deviceName) == "NVIDIA GeForce RTX 4080" &&
+            (properties.driverVersion >> 22U) == 621U && ((properties.driverVersion >> 14U) & 0xffU) == 14U;
+#endif
+        record.queues = selectVulkanQueueFamilies(families, preferGraphicsCompute);
         record.queueTraits = VulkanQueueFamilyTraitSet{
             .graphics = queueFamilyTraits(families, record.queues.graphics),
             .compute = queueFamilyTraits(families, record.queues.compute),
