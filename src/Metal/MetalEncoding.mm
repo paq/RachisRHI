@@ -96,44 +96,6 @@ namespace rachis::metal
             return status;
         }
 
-        [[nodiscard]] id<MTL4ArgumentTable> metalFindReusableSingleSetTable(
-            const MetalResolvedStageBindings& stageBindings,
-            std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
-            std::span<const MetalBoundBuffer> vertexBuffers)
-        {
-            bool anyVertexBuffer = false;
-            for (const auto& bound : vertexBuffers)
-            {
-                anyVertexBuffer = anyVertexBuffer || bound.buffer != nil;
-            }
-
-            if (stageBindings.usesPushConstants || stageBindings.usesDrawIndex || anyVertexBuffer ||
-                stageBindings.resources.empty() ||
-                std::ranges::any_of(stageBindings.resources,
-                                    [](const MetalResolvedResourceBinding& res) { return res.argumentBuffer; }))
-            {
-                return nil;
-            }
-            const std::uint32_t onlySet = stageBindings.resources.front().set;
-            if (onlySet >= versions.size() || versions[onlySet] == nullptr || versions[onlySet]->table == nil)
-            {
-                return nil;
-            }
-            const auto& slots = versions[onlySet]->slots;
-            const bool reusableSingleSet =
-                std::ranges::all_of(stageBindings.resources, [&](const MetalResolvedResourceBinding& res) {
-                    return res.set == onlySet && std::ranges::any_of(slots, [&](const MetalBindingSlot& slot) {
-                               return slot.binding == res.binding && slot.arrayElement == 0 &&
-                                      slot.metalIndex == res.metalIndex;
-                           });
-                });
-            if (reusableSingleSet)
-            {
-                return versions[onlySet]->table;
-            }
-            return nil;
-        }
-
         struct MetalArgumentTableCapacity final
         {
             std::uint32_t maxBuffer = 0;
@@ -316,11 +278,14 @@ namespace rachis::metal
             return {};
         }
 
-        void metalWriteBindingSlot(id<MTL4ArgumentTable> table, const MetalBindingSlot& slot, std::uint32_t targetIndex)
+        void metalWriteBindingSlot(id<MTL4ArgumentTable> table,
+                                   const MetalBindingSlot& slot,
+                                   std::uint32_t targetIndex,
+                                   std::uint32_t dynamicOffset)
         {
             if (metalIsBufferType(slot.type) && slot.buffer != nil)
             {
-                [table setAddress:(slot.gpuAddress + slot.offset) atIndex:targetIndex];
+                [table setAddress:(slot.gpuAddress + slot.offset + dynamicOffset) atIndex:targetIndex];
             }
             else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture) &&
                      slot.texture != nil)
@@ -335,7 +300,8 @@ namespace rachis::metal
 
         void metalWriteResourceSlots(id<MTL4ArgumentTable> table,
                                      const MetalResolvedStageBindings& stageBindings,
-                                     std::span<const std::shared_ptr<MetalBindingSetVersion>> versions)
+                                     std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
+                                     const MetalDynamicOffsets& offsets)
         {
             for (const auto& res : stageBindings.resources)
             {
@@ -344,14 +310,16 @@ namespace rachis::metal
                     [table setAddress:versions[res.set]->argumentNative->buffer.gpuAddress atIndex:res.metalIndex];
                     continue;
                 }
+                std::size_t dynamicIndex = 0;
                 for (const auto& slot : versions[res.set]->slots)
                 {
+                    const auto extra = metalIsDynamicBuffer(slot.type) ? offsets[res.set][dynamicIndex++] : 0U;
                     if (slot.binding != res.binding || slot.arrayElement >= res.count ||
                         std::holds_alternative<std::monostate>(slot.resource))
                     {
                         continue;
                     }
-                    metalWriteBindingSlot(table, slot, res.metalIndex + slot.arrayElement);
+                    metalWriteBindingSlot(table, slot, res.metalIndex + slot.arrayElement, extra);
                 }
             }
         }
@@ -379,18 +347,8 @@ namespace rachis::metal
             std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
             std::optional<std::uint64_t> pushConstantGpuAddress,
             std::span<const MetalBoundBuffer> vertexBuffers,
-            std::uint32_t vertexBufferBaseIndex,
-            bool freshTable = false)
+            std::uint32_t vertexBufferBaseIndex)
         {
-            if (!freshTable)
-            {
-                if (auto reusable = metalFindReusableSingleSetTable(stageBindings, versions, vertexBuffers);
-                    reusable != nil)
-                {
-                    return reusable;
-                }
-            }
-
             MetalArgumentTableCapacity capacity{};
             if (auto measured = metalMeasurePushConstantSlot(capacity, stageBindings, pushConstantGpuAddress);
                 !measured)
@@ -428,7 +386,11 @@ namespace rachis::metal
             }
             id<MTL4ArgumentTable> const table = *acquired;
 
-            metalWriteResourceSlots(table, stageBindings, versions);
+            metalWriteResourceSlots(table,
+                                    stageBindings,
+                                    versions,
+                                    stage == MetalArgumentTableStage::compute ? entry.computeDynamicOffsets
+                                                                              : entry.graphicsDynamicOffsets);
 
             if (stageBindings.usesPushConstants && pushConstantGpuAddress.has_value())
             {
@@ -953,8 +915,7 @@ namespace rachis::metal
         [[nodiscard]] Status metalApplyMeshStageArgumentTables(id<MTLDevice> device,
                                                                MetalCommandEntry& entry,
                                                                const MetalPipelineRecord& pipeline,
-                                                               std::optional<std::uint64_t> pushConstantGpuAddress,
-                                                               bool freshTables)
+                                                               std::optional<std::uint64_t> pushConstantGpuAddress)
         {
             if (!entry.vertexTableDirty)
             {
@@ -970,8 +931,7 @@ namespace rachis::metal
                     entry.boundGraphicsVersions,
                     pipeline.objectStageBindings.usesPushConstants ? pushConstantGpuAddress : std::nullopt,
                     {},
-                    0,
-                    freshTables);
+                    0);
                 if (!objectTable)
                 {
                     return std::unexpected(std::move(objectTable.error()));
@@ -989,8 +949,7 @@ namespace rachis::metal
                 entry.boundGraphicsVersions,
                 pipeline.meshStageBindings.usesPushConstants ? pushConstantGpuAddress : std::nullopt,
                 {},
-                0,
-                freshTables);
+                0);
             if (!meshTable)
             {
                 return std::unexpected(std::move(meshTable.error()));
@@ -1145,8 +1104,7 @@ namespace rachis::metal
 
         [[nodiscard]] Status metalApplyGraphicsDrawState(id<MTLDevice> device,
                                                          MetalCommandEntry& entry,
-                                                         const MetalPipelineRecord& pipeline,
-                                                         bool freshMeshTables = false)
+                                                         const MetalPipelineRecord& pipeline)
         {
             if (entry.renderEncoder == nil)
             {
@@ -1175,8 +1133,7 @@ namespace rachis::metal
                 return std::unexpected(std::move(pushConstantGpuAddress.error()));
             }
             auto applied = pipeline.mesh
-                               ? metalApplyMeshStageArgumentTables(
-                                     device, entry, pipeline, *pushConstantGpuAddress, freshMeshTables)
+                               ? metalApplyMeshStageArgumentTables(device, entry, pipeline, *pushConstantGpuAddress)
                                : metalApplyVertexArgumentTable(device, entry, pipeline, *pushConstantGpuAddress);
             if (!applied)
             {
@@ -1404,7 +1361,8 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        if (auto adjusted = metalApplyDynamicOffsets(versions, dynamicOffsets); !adjusted)
+        MetalDynamicOffsets capturedOffsets{};
+        if (auto adjusted = metalCaptureDynamicOffsets(versions, dynamicOffsets, capturedOffsets); !adjusted)
         {
             return adjusted;
         }
@@ -1440,6 +1398,7 @@ namespace rachis::metal
         {
             auto& version = versions[index];
             entry->boundComputeVersions[firstSet + index] = version;
+            entry->computeDynamicOffsets[firstSet + index] = capturedOffsets[index];
             metalRetainBindingSetResidency(*entry, *version);
         }
         entry->computeTableDirty = true;
@@ -1462,17 +1421,12 @@ namespace rachis::metal
                 ErrorCode::invalidArgument,
                 "Compute push constants require a non-empty, 4-byte aligned range within 128 bytes."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
-                                                           "Metal setComputePushConstants requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                       "Metal setComputePushConstants requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -1523,17 +1477,12 @@ namespace rachis::metal
                 metalSelectionError(ErrorCode::invalidArgument,
                                     "Dispatch group counts must be between one and the device per-dimension limit."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal dispatch requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal dispatch requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -2467,17 +2416,12 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal endRendering requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal endRendering requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -2538,19 +2482,13 @@ namespace rachis::metal
             return std::unexpected(
                 metalSelectionError(ErrorCode::invalidArgument, "Color clear values must be finite."));
         }
-        std::uint64_t deviceToken = 0;
-        id<MTLDevice> device = nil;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
-                                                           "Metal clearColorAttachment requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
-            device = native_->device;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal clearColorAttachment requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        id<MTLDevice> const device = native_->device;
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -2620,17 +2558,12 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument, "Stencil clear values must fit in the portable 8-bit stencil range."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidState, "Metal clearDepthStencilAttachment requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                       "Metal clearDepthStencilAttachment requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -2847,7 +2780,8 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        if (auto adjusted = metalApplyDynamicOffsets(versions, dynamicOffsets); !adjusted)
+        MetalDynamicOffsets capturedOffsets{};
+        if (auto adjusted = metalCaptureDynamicOffsets(versions, dynamicOffsets, capturedOffsets); !adjusted)
         {
             return adjusted;
         }
@@ -2885,6 +2819,7 @@ namespace rachis::metal
         {
             auto& version = versions[index];
             entry->boundGraphicsVersions[firstSet + index] = version;
+            entry->graphicsDynamicOffsets[firstSet + index] = capturedOffsets[index];
             metalRetainBindingSetResidency(*entry, *version);
             state.boundBindingSets[firstSet + index] = true;
         }
@@ -2912,17 +2847,12 @@ namespace rachis::metal
                                                        "Graphics push constants require graphics visibility and a "
                                                        "non-empty, 4-byte aligned range within 128 bytes."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidState, "Metal setGraphicsPushConstants requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                       "Metal setGraphicsPushConstants requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -2975,17 +2905,12 @@ namespace rachis::metal
                     "Viewports require a finite positive extent and an ordered [0, 1] depth range."));
             }
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal setViewports requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal setViewports requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3020,17 +2945,12 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "Scissor count must be between one and the device limit."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal setScissors requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal setScissors requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3074,17 +2994,12 @@ namespace rachis::metal
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument, "Blend constants must be finite."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal setBlendConstants requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal setBlendConstants requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3119,17 +3034,12 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument, "A stencil reference requires a valid face selector and an 8-bit value."));
         }
-        std::uint64_t deviceToken = 0;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
-                                                           "Metal setStencilReference requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal setStencilReference requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3330,19 +3240,13 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        std::uint64_t deviceToken = 0;
-        id<MTLDevice> device = nil;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal draw requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
-            device = native_->device;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal draw requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        id<MTLDevice> const device = native_->device;
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3393,19 +3297,13 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        std::uint64_t deviceToken = 0;
-        id<MTLDevice> device = nil;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal drawIndexed requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
-            device = native_->device;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal drawIndexed requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        id<MTLDevice> const device = native_->device;
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3740,19 +3638,13 @@ namespace rachis::metal
         {
             return std::unexpected(unsupportedOperation("dispatchMesh"));
         }
-        std::uint64_t deviceToken = 0;
-        id<MTLDevice> device = nil;
+        if (!deviceToken_)
         {
-            std::scoped_lock const lock(mutex_);
-            if (native_ == nullptr)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::invalidState, "Metal dispatchMesh requires an active device."));
-            }
-            deviceToken = native_->deviceToken;
-            device = native_->device;
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Metal dispatchMesh requires an active device."));
         }
-        auto* native = asMetalCommand(commandBuffer, deviceToken);
+        id<MTLDevice> const device = native_->device;
+        auto* native = asMetalCommand(commandBuffer, deviceToken_);
         if (native == nullptr)
         {
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
@@ -3885,7 +3777,7 @@ namespace rachis::metal
             }
             entry->drawIndex = pipeline->readsDrawIndex ? record : 0U;
             entry->vertexTableDirty = true;
-            if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline, true); !applied)
+            if (auto applied = metalApplyGraphicsDrawState(inputs->device, *entry, *pipeline); !applied)
             {
                 return applied;
             }
