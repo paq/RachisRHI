@@ -4,7 +4,6 @@
 #include "Internal/PortableValidation.h"
 #include "Internal/VulkanAcceleration.h"
 #include "Internal/VulkanDiagnostics.h"
-#include "Internal/VulkanImageBarriers.h"
 #include "Internal/VulkanStageSupport.h"
 #include "Internal/VulkanValidationHelpers.h"
 #include "Vulkan/VulkanTestHooks.h"
@@ -1377,6 +1376,7 @@ namespace rachis::vulkan
                                                 : std::move(view->keepAlive);
             slot.buffer = VK_NULL_HANDLE;
             slot.imageView = view->view;
+            slot.shaderLayout = view->shaderLayout;
             slot.sampler = VK_NULL_HANDLE;
             slot.accelerationStructure = VK_NULL_HANDLE;
             slot.accelerationStructureUse = {};
@@ -1732,7 +1732,7 @@ namespace rachis::vulkan
                     images_[storageIndex] = VkDescriptorImageInfo{
                         .sampler = {},
                         .imageView = slot.imageView,
-                        .imageLayout = shaderImageDescriptorLayout,
+                        .imageLayout = slot.shaderLayout,
                     };
                     write.pImageInfo = &images_[storageIndex];
                 }

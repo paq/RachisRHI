@@ -333,6 +333,7 @@ namespace rachis::vulkan
         struct ResolvedBindingTextureView final
         {
             VkImageView view = VK_NULL_HANDLE;
+            VkImageLayout shaderLayout = VK_IMAGE_LAYOUT_GENERAL;
             TextureViewUsage usage = TextureViewUsage::sampled;
             std::shared_ptr<void> keepAlive;
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
@@ -585,6 +586,7 @@ namespace rachis::vulkan
         struct TextureViewRecord final
         {
             VkImageView view = VK_NULL_HANDLE;
+            VkImageLayout shaderLayout = VK_IMAGE_LAYOUT_GENERAL;
             TextureHandle texture{};
             TextureViewDesc desc{};
             ResolvedTextureView resolved{};

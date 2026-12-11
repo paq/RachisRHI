@@ -13,6 +13,7 @@
 #include "Internal/VulkanCommands.h"
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanDispatch.h"
+#include "Internal/VulkanImageBarriers.h"
 #include "Internal/VulkanRuntime.h"
 
 #ifdef RACHIS_TESTING
@@ -5289,6 +5290,8 @@ namespace rachis::vulkan
 
         TextureViewRecord record{};
         record.texture = desc.texture;
+        record.shaderLayout =
+            shaderImageDescriptorLayout(texture->desc.usage, texture->shared || texture->swapchainBorrowed);
         record.desc = desc;
         record.resolved = *resolved;
         record.label = std::string(desc.label);
@@ -5585,6 +5588,7 @@ namespace rachis::vulkan
         const auto* texture = textures_.find(record->texture);
         return ResolvedBindingTextureView{
             .view = record->view,
+            .shaderLayout = record->shaderLayout,
             .usage = record->desc.usage,
             .keepAlive = record->keepAlive,
             .swapchainLease = texture != nullptr ? texture->swapchainLease : nullptr,

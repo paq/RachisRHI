@@ -245,6 +245,7 @@ namespace rachis::vulkan
             std::shared_ptr<void> keepAlive = {};
             VkBuffer buffer = VK_NULL_HANDLE;
             VkImageView imageView = VK_NULL_HANDLE;
+            VkImageLayout shaderLayout = VK_IMAGE_LAYOUT_GENERAL;
             VkSampler sampler = VK_NULL_HANDLE;
             VkAccelerationStructureKHR accelerationStructure = VK_NULL_HANDLE;
             VulkanAccelerationStructureUse accelerationStructureUse = {};

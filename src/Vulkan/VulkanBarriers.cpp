@@ -710,20 +710,20 @@ namespace rachis::vulkan
             return flags;
         }
 
-        [[nodiscard]] constexpr VkImageLayout nativeLayout(TextureLayout layout) noexcept
+        [[nodiscard]] constexpr VkImageLayout nativeLayout(TextureLayout layout, VkImageLayout shaderLayout) noexcept
         {
             switch (layout)
             {
             case TextureLayout::undefined:
                 return VK_IMAGE_LAYOUT_UNDEFINED;
             case TextureLayout::common:
-                return shaderImageDescriptorLayout;
+                return shaderLayout;
             case TextureLayout::present:
                 return VK_IMAGE_LAYOUT_PRESENT_SRC_KHR;
             case TextureLayout::shaderResource:
-                return shaderImageDescriptorLayout;
+                return shaderLayout;
             case TextureLayout::unorderedAccess:
-                return shaderImageDescriptorLayout;
+                return VK_IMAGE_LAYOUT_GENERAL;
             case TextureLayout::renderTarget:
                 return VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
             case TextureLayout::depthStencilWrite:
@@ -888,12 +888,17 @@ namespace rachis::vulkan
         }
 
         [[nodiscard]] constexpr validation_detail::CanonicalTransferLayout canonicalTransferLayout(
-            VkImageLayout layout) noexcept
+            VkImageLayout layout, validation_detail::SubresourceTransferUse use) noexcept
         {
             switch (layout)
             {
             case VK_IMAGE_LAYOUT_UNDEFINED:
                 return validation_detail::CanonicalTransferLayout::undefined;
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
+                if (use == validation_detail::SubresourceTransferUse::resolveSource ||
+                    use == validation_detail::SubresourceTransferUse::resolveDestination)
+                    return validation_detail::CanonicalTransferLayout::general;
+                return validation_detail::CanonicalTransferLayout::other;
             case VK_IMAGE_LAYOUT_GENERAL:
                 return validation_detail::CanonicalTransferLayout::general;
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -1196,6 +1201,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkImageMemoryBarrier2 nativeTextureBarrier(const TextureBarrier& barrier,
                                                                  VkImage image,
+                                                                 VkImageLayout shaderLayout,
                                                                  const NativeTextureRange& range,
                                                                  PipelineStage enabledStages,
                                                                  const NativeQueueFamilyTransfer& families) noexcept
@@ -1207,8 +1213,8 @@ namespace rachis::vulkan
                 .srcAccessMask = nativeAccessForStages(barrier.stagesBefore & enabledStages, barrier.accessBefore),
                 .dstStageMask = nativeStagesForAccess(barrier.stagesAfter & enabledStages, barrier.accessAfter),
                 .dstAccessMask = nativeAccessForStages(barrier.stagesAfter & enabledStages, barrier.accessAfter),
-                .oldLayout = nativeLayout(barrier.layoutBefore),
-                .newLayout = nativeLayout(barrier.layoutAfter),
+                .oldLayout = nativeLayout(barrier.layoutBefore, shaderLayout),
+                .newLayout = nativeLayout(barrier.layoutAfter, shaderLayout),
                 .srcQueueFamilyIndex = families.source,
                 .dstQueueFamilyIndex = families.destination,
                 .image = image,
@@ -1375,6 +1381,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkImageMemoryBarrier2 textureAliasActivationBarrier(const TextureAliasActivation& activation,
                                                                           VkImage image,
+                                                                          VkImageLayout shaderLayout,
                                                                           const NativeTextureRange& range,
                                                                           PipelineStage enabledStages) noexcept
         {
@@ -1386,7 +1393,7 @@ namespace rachis::vulkan
                 .dstStageMask = nativeStagesForAccess(activation.stagesAfter & enabledStages, activation.accessAfter),
                 .dstAccessMask = nativeAccessForStages(activation.stagesAfter & enabledStages, activation.accessAfter),
                 .oldLayout = VK_IMAGE_LAYOUT_UNDEFINED,
-                .newLayout = nativeLayout(activation.layoutAfter),
+                .newLayout = nativeLayout(activation.layoutAfter, shaderLayout),
                 .srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED,
                 .image = image,
@@ -1798,9 +1805,9 @@ namespace rachis::vulkan
         {
             return validation_detail::evaluateSubresourceLayoutRequirement(
                 static_cast<std::int32_t>(actualLayout),
-                canonicalTransferLayout(actualLayout),
+                canonicalTransferLayout(actualLayout, requirement.use),
                 static_cast<std::int32_t>(requirement.expectedLayout),
-                canonicalTransferLayout(requirement.expectedLayout),
+                canonicalTransferLayout(requirement.expectedLayout, requirement.use),
                 requirement.use,
                 requirement.hasSubsequentBarrier,
                 static_cast<std::int32_t>(requirement.firstBarrierOldLayout),
@@ -2138,6 +2145,7 @@ namespace rachis::vulkan
             resolved.native.push_back(nativeTextureBarrier(
                 barrier,
                 record->image,
+                shaderImageDescriptorLayout(record->desc.usage, record->shared || record->swapchainBorrowed),
                 *range,
                 support.stages,
                 nativeQueueFamilyTransfer(barrier.ownership, record->sharingFamilies, currentFamily)));
@@ -2615,7 +2623,12 @@ namespace rachis::vulkan
                                                    activation.accessBefore,
                                                    activation.stagesAfter & support.stages,
                                                    activation.accessAfter);
-        auto activate = textureAliasActivationBarrier(activation, after->image, *afterRange, support.stages);
+        auto activate = textureAliasActivationBarrier(
+            activation,
+            after->image,
+            shaderImageDescriptorLayout(after->desc.usage, after->shared || after->swapchainBorrowed),
+            *afterRange,
+            support.stages);
         if (allCommandsBarrierSources_)
         {
             waitOnAllCommandsBefore(std::span(&deactivate, 1));
