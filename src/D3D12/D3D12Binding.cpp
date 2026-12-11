@@ -38,6 +38,7 @@ namespace rachis::d3d12
             BindingLayoutEntry entry;
             D3D12_DESCRIPTOR_RANGE_TYPE rangeType = D3D12_DESCRIPTOR_RANGE_TYPE_CBV;
             std::uint32_t descriptorOffset = 0;
+            std::uint32_t shaderRegister = 0;
         };
 
         struct BindingLayoutRecord final
@@ -412,30 +413,6 @@ namespace rachis::d3d12
             return {};
         }
 
-        struct ClaimedRegisterRanges final
-        {
-            std::array<std::uint64_t, 4> rangeEnds{};
-            std::array<bool, 4> hasRange{};
-        };
-
-        [[nodiscard]] Status claimRegisterRange(const BindingLayoutRecordEntry& entry, ClaimedRegisterRanges& claimed)
-        {
-            const auto classIndex = rangeClassIndex(entry.rangeType);
-            if (claimed.hasRange[classIndex] && entry.entry.binding < claimed.rangeEnds[classIndex])
-            {
-                return std::unexpected(Error{
-                    ErrorCode::invalidArgument,
-                    0,
-                    "Binding arrays cannot overlap another HLSL register range in the same descriptor class.",
-                });
-            }
-            claimed.rangeEnds[classIndex] = entry.entry.count == unboundedBindingCount
-                                                ? std::numeric_limits<std::uint64_t>::max()
-                                                : static_cast<std::uint64_t>(entry.entry.binding) + entry.entry.count;
-            claimed.hasRange[classIndex] = true;
-            return {};
-        }
-
         [[nodiscard]] Status reserveSamplerDescriptors(BindingLayoutRecordEntry& entry, BindingLayoutRecord& record)
         {
             entry.descriptorOffset = record.samplerDescriptorCount;
@@ -516,7 +493,7 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status claimRegistersAndReserveDescriptors(BindingLayoutRecord& record)
         {
-            ClaimedRegisterRanges claimedRanges;
+            std::array<std::uint64_t, 4> nextRegister{};
             for (auto& entry : record.entries)
             {
                 auto unique = validateUniqueBinding(record.entries, entry.entry.binding);
@@ -524,11 +501,15 @@ namespace rachis::d3d12
                 {
                     return unique;
                 }
-                auto claimed = claimRegisterRange(entry, claimedRanges);
-                if (!claimed)
-                {
-                    return claimed;
-                }
+                auto& next = nextRegister[rangeClassIndex(entry.rangeType)];
+                const auto base = std::max<std::uint64_t>(entry.entry.binding, next);
+                if (base > std::numeric_limits<std::uint32_t>::max() ||
+                    (entry.entry.count != unboundedBindingCount &&
+                     base + entry.entry.count - 1 > std::numeric_limits<std::uint32_t>::max()))
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "The packed HLSL register range overflows."});
+                entry.shaderRegister = static_cast<std::uint32_t>(base);
+                next = base + entry.entry.count;
                 auto reserved = entry.entry.type == BindingType::sampler ? reserveSamplerDescriptors(entry, record)
                                                                          : reserveResourceDescriptors(entry, record);
                 if (!reserved)
@@ -3796,6 +3777,7 @@ namespace rachis::d3d12
             native.entries.push_back(NativeBindingLayoutEntry{
                 .entry = entry.entry,
                 .rangeType = entry.rangeType,
+                .shaderRegister = entry.shaderRegister,
                 .descriptorOffset = entry.descriptorOffset,
             });
         }

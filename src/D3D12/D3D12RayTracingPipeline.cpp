@@ -136,12 +136,16 @@ namespace rachis::d3d12
                 return false;
             }
             const auto coversShaderRegister = [&](const BindingLayoutEntry& entry) {
+                auto base = entry.binding;
+                for (const auto& remap : layout.remaps)
+                    if (remap.set == constants.registerSpace && remap.binding == entry.binding)
+                        base = remap.shaderRegister;
                 if (shaderResourceType(entry.type) != ShaderResourceType::uniformBuffer ||
-                    entry.binding > constants.shaderRegister)
+                    base > constants.shaderRegister)
                 {
                     return false;
                 }
-                return entry.count == unboundedBindingCount || constants.shaderRegister - entry.binding < entry.count;
+                return entry.count == unboundedBindingCount || constants.shaderRegister - base < entry.count;
             };
             return std::ranges::any_of(layout.slots[constants.registerSpace].entries, coversShaderRegister);
         }

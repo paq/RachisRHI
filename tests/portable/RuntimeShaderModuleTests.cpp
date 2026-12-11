@@ -442,6 +442,55 @@ namespace
 
 } // namespace
 
+TEST_CASE("Runtime SPIR-V keeps a buffer binding adjacent to an array distinct", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    for (const auto& spec : runtimeBackends())
+    {
+        CAPTURE(spec.name);
+        auto device = rachis::createDevice(spec.desc);
+        if (!device && spec.skipWhenUnavailable && test::skipWithoutCreatedDevice(device))
+            continue;
+        REQUIRE(device);
+        const std::array defaults{SpecializationConstant::makeUnsignedInt32(multiplierId, 5)};
+        auto desc = spirvModule(ShaderStage::compute, spirvBytes(spirv::compute), "Adjacent UAV registers");
+        desc.specializationConstants = defaults;
+        auto module = device->createShaderModule(desc);
+        REQUIRE(module);
+        const std::array entries{BindingLayoutEntry{13, BindingType::uniformBuffer, ShaderStage::compute},
+                                 BindingLayoutEntry{39, BindingType::storageBuffer, ShaderStage::compute, 2},
+                                 BindingLayoutEntry{40, BindingType::storageBuffer, ShaderStage::compute}};
+        auto bindings = device->createBindingLayout({.entries = entries});
+        REQUIRE(bindings);
+        RuntimeLayout layout;
+        layout.bindingLayouts = {*bindings};
+        layout.poolSizes = {{{BindingType::uniformBuffer, 1}, {BindingType::storageBuffer, 3}}};
+        auto pipelineLayout = device->createPipelineLayout({.bindingLayouts = layout.bindingLayouts});
+        REQUIRE(pipelineLayout);
+        layout.pipelineLayout = *pipelineLayout;
+        auto pipeline = device->createComputePipeline({.layout = layout.pipelineLayout, .computeShader = *module});
+        REQUIRE(pipeline);
+        const std::uint32_t addend = computeAddend;
+        const auto params = createUploadBuffer(*device, std::as_bytes(std::span{&addend, 1}), "Adjacent binding input");
+        const auto unused = createComputeOutput(*device);
+        const auto output = createComputeOutput(*device);
+        const std::array writes{
+            BindingWrite{.binding = 13, .resource = BufferBinding{.buffer = params}},
+            BindingWrite{.binding = 39, .arrayElement = 0, .resource = BufferBinding{.buffer = unused}},
+            BindingWrite{.binding = 39, .arrayElement = 1, .resource = BufferBinding{.buffer = unused}},
+            BindingWrite{.binding = 40, .resource = BufferBinding{.buffer = output}}};
+        const auto set = createSet(*device, layout, 0, writes);
+        checkMultiplier(dispatchAndRead(*device, *pipeline, set.set, output), 5);
+        destroySet(*device, set);
+        REQUIRE(device->destroyPipeline(*pipeline));
+        destroyLayout(*device, layout);
+        REQUIRE(device->destroyShaderModule(*module));
+        REQUIRE(device->destroyBuffer(output));
+        REQUIRE(device->destroyBuffer(unused));
+        REQUIRE(device->destroyBuffer(params));
+    }
+}
+
 TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specialization constants",
           RACHIS_RUNTIME_SHADER_TAGS)
 {
