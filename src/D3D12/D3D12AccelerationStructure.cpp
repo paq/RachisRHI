@@ -2315,12 +2315,8 @@ namespace rachis::d3d12
             return std::unexpected(std::move(source.error()));
         }
         std::unique_lock<std::mutex> mappingLock(impl_->sparseMappingsMutex, std::defer_lock);
-        if (impl_->activeSparseResourceCount.load(std::memory_order_acquire) != 0)
-        {
-            mappingLock.lock();
-        }
         auto destination = impl_->buffer(desc.destination);
-        if (!mappingLock.owns_lock() && destination && (*destination)->sparse)
+        if (destination && (*destination)->sparse)
         {
             mappingLock.lock();
             destination = impl_->buffer(desc.destination);

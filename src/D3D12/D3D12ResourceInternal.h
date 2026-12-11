@@ -772,7 +772,6 @@ namespace rachis::d3d12
         mutable std::mutex buffersMutex;
         detail::HandleTable<std::shared_ptr<BufferRecord>, BufferHandle> buffers;
         std::mutex sparseMappingsMutex;
-        std::atomic<std::size_t> activeSparseResourceCount{0};
         mutable std::mutex texturesMutex;
         detail::HandleTable<std::shared_ptr<TextureRecord>, TextureHandle> textures;
         mutable std::mutex samplerFeedbackMapsMutex;

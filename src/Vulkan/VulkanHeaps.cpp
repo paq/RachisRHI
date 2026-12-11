@@ -111,35 +111,6 @@ namespace rachis::vulkan
             return requiredSize == 0 || memory.memoryHeaps[type.heapIndex].size >= requiredSize;
         }
 
-        [[nodiscard]] bool isResizableBarMemoryType(const VkPhysicalDeviceMemoryProperties& memory,
-                                                    const VkMemoryType& type) noexcept
-        {
-            constexpr std::uint64_t rebarHeapThresholdBytes = 256ULL * 1024ULL * 1024ULL;
-            constexpr VkMemoryPropertyFlags rebarFlags = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT |
-                                                         VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT |
-                                                         VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-            return (type.propertyFlags & rebarFlags) == rebarFlags &&
-                   (memory.memoryHeapCount <= 1 || memory.memoryHeaps[type.heapIndex].size > rebarHeapThresholdBytes);
-        }
-
-        [[nodiscard]] std::optional<std::uint32_t> findResizableBarMemoryType(
-            const VkPhysicalDeviceMemoryProperties& memory, std::uint32_t typeBits, std::uint64_t requiredSize) noexcept
-        {
-            for (std::uint32_t index = 0; index < memory.memoryTypeCount; ++index)
-            {
-                if ((typeBits & (1U << index)) == 0)
-                {
-                    continue;
-                }
-                const auto& type = memory.memoryTypes[index];
-                if (memoryHeapFits(memory, type, requiredSize) && isResizableBarMemoryType(memory, type))
-                {
-                    return index;
-                }
-            }
-            return std::nullopt;
-        }
-
         [[nodiscard]] constexpr bool improvesFallbackMemoryType(VkMemoryPropertyFlags fallbackFlags,
                                                                 VkMemoryPropertyFlags candidateFlags,
                                                                 const MemoryPropertyCriteria& criteria) noexcept
@@ -160,14 +131,6 @@ namespace rachis::vulkan
                                                                   MemoryType memoryType,
                                                                   std::uint64_t requiredSize) const
     {
-        if (memoryType == MemoryType::upload)
-        {
-            if (const auto resizableBar = findResizableBarMemoryType(memory_, typeBits, requiredSize))
-            {
-                return *resizableBar;
-            }
-        }
-
         const auto criteria = memoryPropertyCriteria(memoryType);
         bool rejectedForSize = false;
         std::int32_t fallback = -1;

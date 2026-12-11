@@ -94,12 +94,7 @@ namespace rachis::d3d12
 
         const std::scoped_lock mappingLock(impl_->sparseMappingsMutex);
         const std::scoped_lock tableLock(impl_->buffersMutex);
-        const auto handle = impl_->buffers.emplace(std::move(record));
-        if (handle)
-        {
-            impl_->activeSparseResourceCount.fetch_add(1, std::memory_order_acq_rel);
-        }
-        return handle;
+        return impl_->buffers.emplace(std::move(record));
     }
 
     Result<SparseBufferProperties> ResourceManager::querySparseBufferProperties(BufferHandle buffer) const
@@ -1056,12 +1051,7 @@ namespace rachis::d3d12
         }
         const std::scoped_lock mappingLock(impl_->sparseMappingsMutex);
         const std::scoped_lock tableLock(impl_->texturesMutex);
-        const auto handle = impl_->textures.emplace(std::move(record));
-        if (handle)
-        {
-            impl_->activeSparseResourceCount.fetch_add(1, std::memory_order_acq_rel);
-        }
-        return handle;
+        return impl_->textures.emplace(std::move(record));
     }
 
     Result<SparseTextureProperties> ResourceManager::querySparseTextureProperties(TextureHandle texture) const
