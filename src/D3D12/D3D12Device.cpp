@@ -2760,7 +2760,8 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status setComputePushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                      std::uint32_t offset,
-                                                     std::span<const std::byte> data) override
+                                                     std::span<const std::byte> data,
+                                                     const rachis::detail::RecordingStateLock&) override
         {
             return pipelines_.setComputePushConstants(queues_, commandBuffer, offset, data);
         }
@@ -2877,25 +2878,29 @@ namespace rachis::d3d12
         [[nodiscard]] Status setGraphicsPushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                       ShaderStage visibility,
                                                       std::uint32_t offset,
-                                                      std::span<const std::byte> data) override
+                                                      std::span<const std::byte> data,
+                                                      const rachis::detail::RecordingStateLock&) override
         {
             return pipelines_.setGraphicsPushConstants(queues_, commandBuffer, visibility, offset, data);
         }
 
         [[nodiscard]] Status setViewports(detail::BackendCommandBuffer& commandBuffer,
-                                          std::span<const Viewport> viewports) override
+                                          std::span<const Viewport> viewports,
+                                          const rachis::detail::RecordingStateLock&) override
         {
             return pipelines_.setViewports(queues_, commandBuffer, viewports);
         }
 
         [[nodiscard]] Status setScissors(detail::BackendCommandBuffer& commandBuffer,
-                                         std::span<const ScissorRect> scissors) override
+                                         std::span<const ScissorRect> scissors,
+                                         const rachis::detail::RecordingStateLock&) override
         {
             return pipelines_.setScissors(queues_, commandBuffer, scissors);
         }
 
         [[nodiscard]] Status setBlendConstants(detail::BackendCommandBuffer& commandBuffer,
-                                               const BlendConstants& constants) override
+                                               const BlendConstants& constants,
+                                               const rachis::detail::RecordingStateLock&) override
         {
             return pipelines_.setBlendConstants(queues_, commandBuffer, constants);
         }

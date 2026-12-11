@@ -216,7 +216,8 @@ namespace rachis::metal
                                                     std::span<const std::uint32_t> dynamicOffsets) override;
         [[nodiscard]] Status setComputePushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                      std::uint32_t offset,
-                                                     std::span<const std::byte> data) override;
+                                                     std::span<const std::byte> data,
+                                                     const rachis::detail::RecordingStateLock&) override;
         [[nodiscard]] Status dispatch(detail::BackendCommandBuffer& commandBuffer,
                                       std::uint32_t groupCountX,
                                       std::uint32_t groupCountY,
@@ -248,13 +249,17 @@ namespace rachis::metal
         [[nodiscard]] Status setGraphicsPushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                       ShaderStage visibility,
                                                       std::uint32_t offset,
-                                                      std::span<const std::byte> data) override;
+                                                      std::span<const std::byte> data,
+                                                      const rachis::detail::RecordingStateLock&) override;
         [[nodiscard]] Status setViewports(detail::BackendCommandBuffer& commandBuffer,
-                                          std::span<const Viewport> viewports) override;
+                                          std::span<const Viewport> viewports,
+                                          const rachis::detail::RecordingStateLock&) override;
         [[nodiscard]] Status setScissors(detail::BackendCommandBuffer& commandBuffer,
-                                         std::span<const ScissorRect> scissors) override;
+                                         std::span<const ScissorRect> scissors,
+                                         const rachis::detail::RecordingStateLock&) override;
         [[nodiscard]] Status setBlendConstants(detail::BackendCommandBuffer& commandBuffer,
-                                               const BlendConstants& constants) override;
+                                               const BlendConstants& constants,
+                                               const rachis::detail::RecordingStateLock&) override;
         [[nodiscard]] Status setStencilReference(detail::BackendCommandBuffer& commandBuffer,
                                                  StencilFace face,
                                                  std::uint32_t reference) override;

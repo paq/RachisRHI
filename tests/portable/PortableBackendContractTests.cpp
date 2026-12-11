@@ -3119,11 +3119,13 @@ TEST_CASE("Portable samplers, binding layouts, pools, and sets enforce capacity 
     }
 
     const std::array duplicateBindings{
-        rachis::BindingLayoutEntry{1, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 1},
-        rachis::BindingLayoutEntry{1, rachis::BindingType::sampler, rachis::ShaderStage::compute, 1},
+        rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 1},
+        rachis::BindingLayoutEntry{0, rachis::BindingType::readOnlyStorageBuffer, rachis::ShaderStage::compute, 1},
     };
-    CHECK(device.createBindingLayout({.entries = duplicateBindings}).error().code ==
-          rachis::ErrorCode::invalidArgument);
+    const auto collision = device.createBindingLayout({.entries = duplicateBindings});
+    REQUIRE_FALSE(collision.has_value());
+    CHECK(collision.error().code == rachis::ErrorCode::invalidArgument);
+    CHECK(collision.error().message.contains("register classes"));
 
     const std::array overlappingArrayBindings{
         rachis::BindingLayoutEntry{1, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 4},

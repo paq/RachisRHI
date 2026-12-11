@@ -538,7 +538,10 @@ namespace
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "stub"});
         }
-        Status setComputePushConstants(BackendCommandBuffer&, std::uint32_t, std::span<const std::byte>) override
+        Status setComputePushConstants(BackendCommandBuffer&,
+                                       std::uint32_t,
+                                       std::span<const std::byte>,
+                                       const rachis::detail::RecordingStateLock&) override
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "stub"});
         }
@@ -591,19 +594,26 @@ namespace
         Status setGraphicsPushConstants(BackendCommandBuffer&,
                                         ShaderStage,
                                         std::uint32_t,
-                                        std::span<const std::byte>) override
+                                        std::span<const std::byte>,
+                                        const rachis::detail::RecordingStateLock&) override
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "stub"});
         }
-        Status setViewports(BackendCommandBuffer&, std::span<const Viewport>) override
+        Status setViewports(BackendCommandBuffer&,
+                            std::span<const Viewport>,
+                            const rachis::detail::RecordingStateLock&) override
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "stub"});
         }
-        Status setScissors(BackendCommandBuffer&, std::span<const ScissorRect>) override
+        Status setScissors(BackendCommandBuffer&,
+                           std::span<const ScissorRect>,
+                           const rachis::detail::RecordingStateLock&) override
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "stub"});
         }
-        Status setBlendConstants(BackendCommandBuffer&, const BlendConstants&) override
+        Status setBlendConstants(BackendCommandBuffer&,
+                                 const BlendConstants&,
+                                 const rachis::detail::RecordingStateLock&) override
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "stub"});
         }
