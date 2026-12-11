@@ -5086,9 +5086,16 @@ TEST_CASE("C ABI compute output reaches a texture through barriers and timestamp
           RACHIS_STATUS_INVALID_ARGUMENT);
 
     rachis_handle pool = 0;
-    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+    auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
     requireOk(rachis_command_reset_queries(device.get(), command, queries, 0, 2, &error), error);
     requireOk(rachis_command_write_timestamp(device.get(), command, queries, 0, &error), error);
+    if (RACHIS_SMOKE_BACKEND == RACHIS_BACKEND_METAL)
+    {
+        // Metal timestamp writes wait for earlier work but do not delay later encoders.
+        // Complete the first sample before dispatch so the two samples have a defined order.
+        submitAndWait(device.get(), command, error);
+        requireOk(rachis_command_acquire(device.get(), pool, &command, &error), error);
+    }
     const auto toWrite = bufferBarrier(
         storage, RACHIS_STAGE_ALL, RACHIS_ACCESS_COMMON, RACHIS_STAGE_COMPUTE_SHADER, RACHIS_ACCESS_UNORDERED_ACCESS);
     requireOk(recordBarriers(device.get(), command, &toWrite, 1, nullptr, 0, error), error);
