@@ -233,6 +233,7 @@ namespace rachis::d3d12
                     .owner = prepared.internalOwner,
                     .residencySet = prepared.owner->residencySpan(),
                     .internal = true,
+                    .sparseLeases = prepared.internalOwner->sparseMappingOwners.span(),
                 },
             };
             std::array<InPlacePublicationReference, maxBindingSets> inPlacePublications{};

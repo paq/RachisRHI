@@ -1,5 +1,7 @@
 #include "D3D12/D3D12Queue.h"
 
+#include "D3D12/D3D12ResourceInternal.h"
+
 #include "Common/HandleTable.h"
 #include "Common/VectorReserve.h"
 #include "D3D12/D3D12DebugMarker.h"
@@ -128,6 +130,7 @@ namespace rachis::d3d12
             std::vector<ResidencyLease> residencyLeases;
             std::vector<InPlacePublicationReference> inPlacePublications;
             std::vector<TimelinePoint> sparseMappingDependencies;
+            std::vector<std::shared_ptr<SparseMappingCommandLease>> sparseLeases;
             std::vector<AccelerationStructureExecutionLease> accelerationStructureLeases;
             std::vector<AccelerationStructurePublication> accelerationStructurePublications;
             std::weak_ptr<void> descriptorArena;
@@ -150,6 +153,7 @@ namespace rachis::d3d12
             entry.residencyLeases.clear();
             entry.inPlacePublications.clear();
             entry.sparseMappingDependencies.clear();
+            entry.sparseLeases.clear();
             entry.accelerationStructureLeases.clear();
             entry.accelerationStructurePublications.clear();
             entry.descriptorArena.reset();
@@ -174,6 +178,7 @@ namespace rachis::d3d12
             std::vector<ResidencyLease> residencyLeases;
             std::vector<InPlacePublicationReference> inPlacePublications;
             std::vector<TimelinePoint> sparseMappingDependencies;
+            std::vector<std::shared_ptr<SparseMappingCommandLease>> sparseLeases;
             std::vector<AccelerationStructureExecutionLease> accelerationStructureLeases;
         };
 
@@ -185,6 +190,7 @@ namespace rachis::d3d12
                 .residencyLeases = std::move(entry.residencyLeases),
                 .inPlacePublications = std::move(entry.inPlacePublications),
                 .sparseMappingDependencies = std::move(entry.sparseMappingDependencies),
+                .sparseLeases = std::move(entry.sparseLeases),
                 .accelerationStructureLeases = std::move(entry.accelerationStructureLeases),
             };
             entry.accelerationStructurePublications.clear();
@@ -1489,6 +1495,7 @@ namespace rachis::d3d12
                         pending.entry->residencyLeases.clear();
                         pending.entry->inPlacePublications.clear();
                         pending.entry->sparseMappingDependencies.clear();
+                        pending.entry->sparseLeases.clear();
                         pending.entry->accelerationStructureLeases.clear();
                         pending.entry->accelerationStructurePublications.clear();
                     }
@@ -1553,6 +1560,7 @@ namespace rachis::d3d12
                     entry->residencyLeases.clear();
                     entry->inPlacePublications.clear();
                     entry->sparseMappingDependencies.clear();
+                    entry->sparseLeases.clear();
                     entry->accelerationStructureLeases.clear();
                     entry->accelerationStructurePublications.clear();
                 }
@@ -2029,6 +2037,7 @@ namespace rachis::d3d12
                     batch.entries[index]->residencyLeases.clear();
                     batch.entries[index]->inPlacePublications.clear();
                     batch.entries[index]->sparseMappingDependencies.clear();
+                    batch.entries[index]->sparseLeases.clear();
                     batch.entries[index]->accelerationStructureLeases.clear();
                     batch.entries[index]->legacyTextureStates.clear();
                 }
@@ -2287,6 +2296,10 @@ namespace rachis::d3d12
         state.lastSubmittedValue.store(submittedValue, std::memory_order_release);
         for (auto* entry : batch.entries)
         {
+            for (const auto& lease : entry->sparseLeases)
+            {
+                lease->markSubmitted(submittedPoint);
+            }
             propagateResidencyDependencies(*entry, state.type, submittedValue);
         }
         assignBatchRetirementFenceValue(state, batch.entries.size(), submittedValue);
@@ -3008,18 +3021,24 @@ namespace rachis::d3d12
         const auto inPlaceResidencyCount = entry.inPlacePublications.size();
         const auto swapchainReferenceCount = entry.swapchainImageReferences.size();
         const auto sparseMappingDependencyCount = entry.sparseMappingDependencies.size();
+        const auto sparseLeaseCount = entry.sparseLeases.size();
         const auto rollback = [&]() noexcept {
             entry.retainedResources.resize(retainedResourceCount);
             entry.residencyLeases.resize(residencyLeaseCount);
             entry.inPlacePublications.resize(inPlaceResidencyCount);
             entry.swapchainImageReferences.resize(swapchainReferenceCount);
             entry.sparseMappingDependencies.resize(sparseMappingDependencyCount);
+            entry.sparseLeases.resize(sparseLeaseCount);
         };
 
         try
         {
             for (const auto& resource : resources)
             {
+                for (const auto& lease : resource.sparseLeases)
+                {
+                    entry.sparseLeases.push_back(lease);
+                }
                 const std::array singularResidency{resource.residency};
                 std::span<const std::shared_ptr<ResidencyRecord>> residencies = resource.residencySet;
                 if (residencies.empty())

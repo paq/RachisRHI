@@ -31,6 +31,7 @@ namespace rachis::d3d12
                 dependencies.push_back(QueueManager::ResourceRetention{
                     .owner = sparseSnapshot->owner,
                     .internal = true,
+                    .sparseLeases = {&sparseSnapshot->owner, 1},
                 });
                 if (sparseSnapshot->publication.isValid())
                 {

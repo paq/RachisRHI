@@ -568,6 +568,16 @@ namespace rachis::d3d12
             auto state = std::make_shared<SparseMappingState>();
             if (current != nullptr)
             {
+                {
+                    const std::scoped_lock lock(current->submissionMutex);
+                    for (const auto point : current->lastUses)
+                    {
+                        if (point.isValid() && std::ranges::find(dependencies, point) == dependencies.end())
+                        {
+                            dependencies.push_back(point);
+                        }
+                    }
+                }
                 state->regions = current->regions;
                 state->publication = current->publication;
                 if (state->publication.isValid() &&
@@ -2109,6 +2119,7 @@ namespace rachis::d3d12
                 .owner = std::move(retention),
                 .residencySet = residencies,
                 .internal = true,
+                .sparseLeases = sparse.leases.span(),
             }};
             return queues.retainCommandDependencies(commandBuffer, resources, {}, sparse.dependencies);
         }

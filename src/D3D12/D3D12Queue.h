@@ -19,6 +19,7 @@ namespace rachis::d3d12
 {
 
     class LegacyTextureStateRecording;
+    struct SparseMappingCommandLease;
 
     class QueueSignalReservation final
     {
@@ -50,6 +51,7 @@ namespace rachis::d3d12
             std::span<const std::shared_ptr<ResidencyRecord>> residencySet = {};
 
             bool internal = false;
+            std::span<const std::shared_ptr<SparseMappingCommandLease>> sparseLeases = {};
         };
 
         QueueManager();

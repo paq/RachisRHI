@@ -78,9 +78,11 @@ namespace rachis::d3d12
         return size > std::numeric_limits<std::uint64_t>::max() - mask ? size : (size + mask) & ~mask;
     }
 
+    struct SparseMappingCommandLease;
+
     struct SparseBindingSnapshot final
     {
-        std::shared_ptr<void> owner;
+        std::shared_ptr<SparseMappingCommandLease> owner;
         TimelinePoint publication;
     };
 

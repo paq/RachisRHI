@@ -364,7 +364,7 @@ namespace rachis::d3d12
         SmallVector<BindingPoolCommandRetention, 1> poolRetentions{};
         SmallVector<std::shared_ptr<GpuDescriptorLease>, 1> resourceDescriptors{};
         SmallVector<std::shared_ptr<GpuDescriptorLease>, 1> samplerDescriptors{};
-        SmallVector<std::shared_ptr<void>, 4> sparseMappingOwners{};
+        SmallVector<std::shared_ptr<SparseMappingCommandLease>, 4> sparseMappingOwners{};
         SmallVector<AccelerationStructureExecutionLease, 4> accelerationStructureLeases{};
         std::shared_ptr<DynamicDescriptorArena> dynamicDescriptorArena{};
     };
@@ -396,7 +396,7 @@ namespace rachis::d3d12
     struct PreparedBindingSetBatch final
     {
         std::shared_ptr<BindingSetBatchOwner> owner;
-        std::shared_ptr<void> internalOwner;
+        std::shared_ptr<BindingSetBatchInternalOwner> internalOwner;
 
         [[nodiscard]] const BindingSetBatchOwner* operator->() const noexcept
         {

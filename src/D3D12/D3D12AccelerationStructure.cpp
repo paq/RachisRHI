@@ -2373,7 +2373,8 @@ namespace rachis::d3d12
         });
         for (const auto& mapping : sparseMappings)
         {
-            dependencies.push_back(QueueManager::ResourceRetention{.owner = mapping, .internal = true});
+            dependencies.push_back(
+                QueueManager::ResourceRetention{.owner = mapping, .internal = true, .sparseLeases = {&mapping, 1}});
         }
         auto retained = queues.retainAccelerationStructureDependencies(
             commandBuffer, dependencies.span(), std::move(source->lease), {}, sparseDependencies.span());

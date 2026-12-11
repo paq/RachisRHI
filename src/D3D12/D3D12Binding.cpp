@@ -2162,7 +2162,7 @@ namespace rachis::d3d12
             std::uint64_t recordingId = 0;
             SmallVector<std::shared_ptr<ResidencyRecord>, 8> extraResidencies;
             SmallVector<std::shared_ptr<SwapchainImageLeaseState>, 4> swapchainImageLeases;
-            SmallVector<std::shared_ptr<void>, 4> sparseMappingOwners;
+            SmallVector<std::shared_ptr<SparseMappingCommandLease>, 4> sparseMappingOwners;
             SmallVector<TimelinePoint, 4> sparseMappingDependencies;
             SmallVector<std::shared_ptr<void>, 4> accelerationStructureOwners;
             SmallVector<AccelerationStructureExecutionLease, 4> accelerationStructureLeases;

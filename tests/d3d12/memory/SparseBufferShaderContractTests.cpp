@@ -280,12 +280,11 @@ TEST_CASE("shader-visible sparse bindings capture the current immutable mapping 
     const std::array replacementWaits{*replacement};
     const auto mappedSubmission = device.submit(std::move(*mappedCommand), replacementWaits);
     REQUIRE(mappedSubmission.has_value());
+    const auto unmappedGeneration = device.enqueueSparseBufferMappings(rachis::QueueType::graphics, unmapFirstTile);
+    REQUIRE(unmappedGeneration.has_value());
     REQUIRE(device.wait(*mappedSubmission).has_value());
     device.collectGarbage();
     CHECK(readResults(device, *readback) == std::array{expectedValue, 0U});
-
-    const auto unmappedGeneration = device.enqueueSparseBufferMappings(rachis::QueueType::graphics, unmapFirstTile);
-    REQUIRE(unmappedGeneration.has_value());
 
     auto unmappedCommand = device.acquireCommandBuffer(*commandPool);
     REQUIRE(unmappedCommand.has_value());
