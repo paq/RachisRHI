@@ -650,6 +650,66 @@ TEST_CASE("Metal SPIR-V DrawIndex reads direct and indirect record indices", RAC
     }
 }
 
+TEST_CASE("Metal runtime SPIR-V indexes a variable descriptor array", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    for (const auto& spec : runtimeBackends())
+    {
+        if (spec.desc.backend != rachis::Backend::metal)
+            continue;
+        auto created = rachis::createDevice(spec.desc);
+        REQUIRE(created);
+        auto device = std::move(*created);
+        if (!rachis::test::requireCapabilities(device).variableDescriptorCountBindingArrays)
+            SKIP("Variable descriptor arrays are unavailable.");
+        auto module = device.createShaderModule(
+            spirvModule(rachis::ShaderStage::compute, spirvBytes(spirv::runtimeArrayCompute), "Variable descriptors"));
+        if (!module)
+            FAIL(module.error().message);
+        const auto reflected = device.shaderModuleInterface(*module);
+        REQUIRE(reflected);
+        REQUIRE(reflected->bindings.size() == 2);
+        CHECK(reflected->bindings.back().count == rachis::unboundedBindingCount);
+        const auto derived = rachis::derivePipelineLayout(std::array{*reflected});
+        REQUIRE(derived);
+        const auto layout = device.createBindingLayout({.entries = derived->bindingSets.front()});
+        REQUIRE(layout);
+        const auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = std::array{*layout}});
+        REQUIRE(pipelineLayout);
+        const auto pipeline = device.createComputePipeline({.layout = *pipelineLayout, .computeShader = *module});
+        if (!pipeline)
+            FAIL(pipeline.error().message);
+        const std::array sizes{rachis::BindingPoolSize{rachis::BindingType::storageBuffer, 1},
+                               rachis::BindingPoolSize{rachis::BindingType::uniformBuffer, 3}};
+        auto pool = device.createBindingPool({.maxBindingSets = 1, .sizes = sizes});
+        REQUIRE(pool);
+        const auto output = createComputeOutput(device);
+        const std::array<std::uint32_t, 3> expected{11, 22, 37};
+        std::array<rachis::BufferHandle, 3> inputs{};
+        std::vector<rachis::BindingWrite> writes{{0, 0, rachis::BufferBinding{output, 0, 256, sizeof(std::uint32_t)}}};
+        for (std::uint32_t i = 0; i < inputs.size(); ++i)
+        {
+            inputs[i] = createUploadBuffer(device, std::as_bytes(std::span{&expected[i], 1}), "Array element");
+            writes.push_back({7, i, rachis::BufferBinding{inputs[i]}});
+        }
+        auto set =
+            device.createBindingSet({.layout = *layout, .writes = writes, .variableDescriptorCount = 3, .pool = *pool});
+        if (!set)
+            FAIL(set.error().message);
+        const auto values = dispatchAndRead(device, *pipeline, *set, output);
+        for (std::size_t i = 0; i < values.size(); ++i)
+            CHECK(values[i] == expected[i % expected.size()]);
+        REQUIRE(device.destroyBindingSet(*set));
+        REQUIRE(device.destroyBindingPool(*pool));
+        REQUIRE(device.destroyPipeline(*pipeline));
+        REQUIRE(device.destroyPipelineLayout(*pipelineLayout));
+        REQUIRE(device.destroyBindingLayout(*layout));
+        REQUIRE(device.destroyShaderModule(*module));
+        REQUIRE(device.destroyBuffer(output));
+        for (const auto input : inputs)
+            REQUIRE(device.destroyBuffer(input));
+    }
+}
+
 TEST_CASE("Metal SPIR-V compute pipelines specialize their threadgroup dimensions", RACHIS_RUNTIME_SHADER_TAGS)
 {
     using namespace rachis;

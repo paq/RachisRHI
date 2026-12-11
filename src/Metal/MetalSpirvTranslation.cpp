@@ -99,8 +99,7 @@ namespace rachis::metal
             }
             if (type.array.front() == 0)
             {
-                return std::unexpected(translationError(ErrorCode::unsupported,
-                                                        "Metal does not translate unbounded SPIR-V resource arrays."));
+                return unboundedBindingCount;
             }
             (void)compiler;
             return type.array.front();
@@ -292,6 +291,26 @@ namespace rachis::metal
                 binding.desc_set = reflected.binding.set;
                 binding.binding = reflected.binding.binding;
                 binding.count = reflected.binding.count;
+                if (reflected.binding.count == unboundedBindingCount)
+                {
+                    if (reflected.argumentClass == MetalArgumentClass::combinedImageSampler)
+                        return std::unexpected(translationError(
+                            ErrorCode::unsupported,
+                            "An unbounded combined image sampler requires two variable bindings in a set."));
+                    if (nextBuffer >= maxBufferIndices)
+                        return std::unexpected(
+                            translationError(ErrorCode::unsupported,
+                                             "The SPIR-V argument buffer exceeds Metal's buffer argument limit."));
+                    // SPIRV-Cross selects the index field by element type, but emits a buffer
+                    // argument for the descriptor array. A zero count preserves its runtime size.
+                    binding.count = 0;
+                    binding.msl_buffer = nextBuffer;
+                    binding.msl_texture = nextBuffer;
+                    binding.msl_sampler = nextBuffer;
+                    compiler.add_msl_resource_binding(binding);
+                    assigned.push_back({.binding = reflected.binding, .metalIndex = nextBuffer++});
+                    continue;
+                }
                 std::uint32_t* next = nullptr;
                 std::uint32_t limit = 0;
                 switch (reflected.argumentClass)
@@ -775,6 +794,7 @@ namespace rachis::metal
             options.set_msl_version(3, 2);
             options.enable_decoration_binding = false;
             options.argument_buffers = false;
+            options.argument_buffers_tier = sc::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
             compiler.set_msl_options(options);
 
             const auto active = compiler.get_active_interface_variables();
