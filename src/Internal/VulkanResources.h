@@ -44,6 +44,7 @@ namespace rachis::vulkan
 {
 
     struct PlacedResourceLease;
+    struct VulkanImageUtilityCache;
 
     struct VulkanExportedMemoryTotals final
     {
@@ -448,6 +449,8 @@ namespace rachis::vulkan
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
         };
 
+        [[nodiscard]] Result<std::shared_ptr<VulkanImageUtilityCache>> imageUtilityCache(TextureHandle texture);
+        void clearImageUtilityCaches() noexcept;
         [[nodiscard]] Result<NativeTexture> nativeTexture(TextureHandle texture,
                                                           VulkanTrackedCommand command = {},
                                                           TextureSubresource subresource = {}) const;
@@ -578,6 +581,7 @@ namespace rachis::vulkan
             std::shared_ptr<PlacedResourceLease> placement;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
+            std::shared_ptr<VulkanImageUtilityCache> imageUtilities;
             std::shared_ptr<VulkanNativeKeepAlive> shadingRateView;
         };
 
