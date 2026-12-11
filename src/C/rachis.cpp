@@ -3018,6 +3018,8 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported rendering descriptor layout");
             }
+            if (desc->fixed_shading_rate_image > 1)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "fixed_shading_rate_image must be zero or one");
             if (!validArray(desc->color_attachments, desc->color_attachment_count))
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "color attachments are null");
@@ -3116,10 +3118,12 @@ extern "C"
                             "attachmentless rendering fields must be zero when the pass has attachments");
             }
             return result(error,
-                          device->native.beginRendering(*commandBuffer,
-                                                        rachis::RenderingDesc{.colorAttachments = colors,
-                                                                              .depthStencilAttachment = depthStencil,
-                                                                              .attachmentless = attachmentless}));
+                          device->native.beginRendering(
+                              *commandBuffer,
+                              rachis::RenderingDesc{.colorAttachments = colors,
+                                                    .depthStencilAttachment = depthStencil,
+                                                    .attachmentless = attachmentless,
+                                                    .fixedShadingRateImage = desc->fixed_shading_rate_image != 0}));
         });
     }
 

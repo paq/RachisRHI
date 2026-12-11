@@ -23,6 +23,7 @@ namespace rachis::vulkan
 
     struct VulkanRenderingScope final
     {
+        bool shadingRateImageMayChange = false;
         bool hasTransient = false;
         bool hasColorInput = false;
         std::uint32_t width = 1;

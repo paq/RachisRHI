@@ -149,6 +149,9 @@ namespace rachis
 
         // Required when the pass has no attachment, and must be empty when it has one.
         std::optional<AttachmentlessRenderingDesc> attachmentless = {};
+
+        // Permits native discard on Vulkan devices that split rendering to change the shading-rate image.
+        bool fixedShadingRateImage = false;
     };
 
     struct Viewport final
