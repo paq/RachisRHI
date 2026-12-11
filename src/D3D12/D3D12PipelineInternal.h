@@ -396,7 +396,7 @@ namespace rachis::d3d12
     struct PreparedBindingSetBatch final
     {
         std::shared_ptr<BindingSetBatchOwner> owner;
-        std::shared_ptr<void> internalOwner;
+        std::shared_ptr<BindingSetBatchInternalOwner> internalOwner;
 
         [[nodiscard]] const BindingSetBatchOwner* operator->() const noexcept
         {
