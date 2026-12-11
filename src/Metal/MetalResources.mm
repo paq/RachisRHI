@@ -32,10 +32,13 @@ namespace rachis::metal
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidArgument, "A buffer label must be a portable UTF-8 string."));
             }
-            constexpr auto followUp = BufferUsage::accelerationStructureStorage |
-                                      BufferUsage::accelerationStructureBuildInput |
-                                      BufferUsage::accelerationStructureScratch | BufferUsage::shaderBindingTable |
-                                      BufferUsage::streamOutput | BufferUsage::predicate;
+            if (hasAny(desc.usage, BufferUsage::accelerationStructureStorage) &&
+                (desc.usage != BufferUsage::accelerationStructureStorage || desc.memoryType != MemoryType::deviceLocal))
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "Acceleration structure storage requires a device-local buffer with only the storage usage."));
+            constexpr auto followUp =
+                BufferUsage::shaderBindingTable | BufferUsage::streamOutput | BufferUsage::predicate;
             if (hasAny(desc.usage, followUp))
             {
                 return std::unexpected(metalSelectionError(
@@ -1116,9 +1119,13 @@ namespace rachis::metal
             const MTLSizeAndAlign sizeAlign =
                 [device heapBufferSizeAndAlignWithLength:static_cast<NSUInteger>(desc.size)
                                                  options:metalBufferOptions(desc.memoryType)];
-            const auto alignment =
+            const auto acceleration = desc.usage == BufferUsage::accelerationStructureStorage
+                                          ? [device heapAccelerationStructureSizeAndAlignWithSize:desc.size]
+                                          : MTLSizeAndAlign{};
+            const auto bufferAlignment =
                 sizeAlign.align == 0 ? std::uint64_t{16} : static_cast<std::uint64_t>(sizeAlign.align);
-            const auto size = metalAlignUp(std::max<std::uint64_t>(sizeAlign.size, 1), alignment);
+            const auto alignment = std::max<std::uint64_t>(bufferAlignment, acceleration.align);
+            const auto size = metalAlignUp(std::max<std::uint64_t>({sizeAlign.size, acceleration.size, 1}), alignment);
             return ResourceMemoryRequirements{
                 .size = size,
                 .alignment = alignment,
@@ -1494,8 +1501,24 @@ namespace rachis::metal
 
         @autoreleasepool
         {
-            id<MTLBuffer> const buffer = [native_->device newBufferWithLength:static_cast<NSUInteger>(desc.size)
-                                                                      options:metalBufferOptions(desc.memoryType)];
+            id<MTLBuffer> buffer = nil;
+            if (desc.usage == BufferUsage::accelerationStructureStorage)
+            {
+                if (!native_->device.supportsRaytracing)
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::unsupported, "Metal ray tracing is unavailable."));
+                // The buffer and its acceleration structures address the same bytes in a placement heap.
+                MTLHeapDescriptor* heapDesc = [MTLHeapDescriptor new];
+                heapDesc.type = MTLHeapTypePlacement;
+                heapDesc.resourceOptions = metalBufferOptions(desc.memoryType);
+                heapDesc.size = metalBufferHeapRequirements(native_->device, desc).size;
+                id<MTLHeap> heap = [native_->device newHeapWithDescriptor:heapDesc];
+                buffer = [heap newBufferWithLength:desc.size options:metalBufferOptions(desc.memoryType) offset:0];
+            }
+            else
+            {
+                buffer = [native_->device newBufferWithLength:desc.size options:metalBufferOptions(desc.memoryType)];
+            }
             if (buffer == nil)
             {
                 return std::unexpected(metalSelectionError(
@@ -1505,7 +1528,8 @@ namespace rachis::metal
             allocation->allocationId = native_->nextAllocationId;
             allocation->kind = ResourceMemoryKind::buffer;
             allocation->memoryType = desc.memoryType;
-            allocation->allocationBytes = buffer.length;
+            allocation->allocationBytes =
+                desc.usage == BufferUsage::accelerationStructureStorage ? buffer.heap.size : buffer.length;
             allocation->label = std::string(desc.label);
             MetalBufferRecord record{};
             record.owner = std::make_shared<MetalBufferOwner>();
