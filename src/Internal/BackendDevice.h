@@ -628,6 +628,13 @@ namespace rachis::detail
         {
             return std::unexpected(unsupportedOperation("endGpuProfileScope"));
         }
+        [[nodiscard]] virtual Status readQueryResults(QueryPoolHandle,
+                                                      std::uint32_t,
+                                                      std::uint32_t,
+                                                      std::span<std::uint64_t>)
+        {
+            return std::unexpected(unsupportedOperation("readQueryResults"));
+        }
         [[nodiscard]] virtual Status resolveTimestamps(BackendCommandBuffer&, const TimestampQueryResolveDesc&)
         {
             return std::unexpected(unsupportedOperation("resolveTimestamps"));

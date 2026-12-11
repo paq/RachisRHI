@@ -306,6 +306,7 @@ namespace rachis::metal
             record->kind = MetalQueryPoolKind::timestamp;
             record->queueType = desc.queueType;
             record->queryCount = desc.queryCount;
+            record->cpuReadable = desc.cpuReadable;
             record->entrySize = [native_->device sizeOfCounterHeapEntry:MTL4CounterHeapTypeTimestamp];
             record->label = std::string(desc.label);
             record->heap = heap;
@@ -323,6 +324,33 @@ namespace rachis::metal
             }
             return native_->queryPools.emplace(std::move(record));
         }
+    }
+
+    Status MetalDevice::readQueryResults(QueryPoolHandle queryPool,
+                                         std::uint32_t firstQuery,
+                                         std::uint32_t queryCount,
+                                         std::span<std::uint64_t> destination)
+    {
+        const MetalAutoreleasePool autoreleasePool;
+        if (auto ready = requireActive(); !ready)
+            return ready;
+        std::shared_ptr<MetalQueryPoolRecord> pool;
+        {
+            const std::scoped_lock lock(mutex_);
+            auto* found = native_ ? native_->queryPools.find(queryPool) : nullptr;
+            if (found)
+                pool = *found;
+        }
+        if (!pool || !pool->cpuReadable || firstQuery >= pool->queryCount || queryCount > pool->queryCount - firstQuery)
+            return std::unexpected(metalSelectionError(
+                ErrorCode::invalidArgument, "Query readback requires an in-bounds CPU-readable timestamp pool."));
+        const std::scoped_lock lock(pool->stateMutex);
+        NSData* data = [pool->heap resolveCounterRange:NSMakeRange(firstQuery, queryCount)];
+        if (data == nil || data.length != destination.size_bytes())
+            return std::unexpected(metalSelectionError(ErrorCode::nativeFailure,
+                                                       "Metal failed to resolve the timestamp range on the CPU."));
+        [data getBytes:destination.data() length:data.length];
+        return {};
     }
 
     Status MetalDevice::destroyQueryPool(QueryPoolHandle queryPool)

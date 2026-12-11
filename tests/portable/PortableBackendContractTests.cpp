@@ -1618,6 +1618,44 @@ namespace
 
 } // namespace
 
+TEST_CASE("Portable CPU timestamp readback returns fenced ticks for a subrange", RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    CAPTURE(spec.name);
+    auto device = createPortableDeviceOrSkip(spec);
+    if (!device)
+        return;
+    if (!device->queueProperties(rachis::QueueType::graphics).inlineTimestampWrites)
+        SKIP("This queue does not support inline timestamps.");
+    auto pool = device->createTimestampQueryPool({.queryCount = 3, .cpuReadable = true});
+    REQUIRE(pool);
+    auto command = rachis::test::acquireCommandBuffer(*device, rachis::QueueType::graphics);
+    REQUIRE(command);
+    REQUIRE(device->resetQueryPool(*command, *pool, 1, 2));
+    REQUIRE(device->writeTimestamp(*command, *pool, 1));
+    REQUIRE(device->writeTimestamp(*command, *pool, 2));
+    auto submission = device->submit(std::move(*command));
+    REQUIRE(submission);
+    REQUIRE(device->wait(*submission));
+    std::array<std::uint64_t, 3> values{0, 0, 42};
+    REQUIRE(device->readQueryResults(*pool, 1, 2, values));
+    CHECK(values[0] > 0);
+    CHECK(values[1] >= values[0]);
+    CHECK(values[2] == 42);
+    std::uint64_t last = 0;
+    REQUIRE(device->readQueryResults(*pool, 2, 1, std::span(&last, 1)));
+    CHECK(last == values[1]);
+    CHECK_FALSE(device->readQueryResults(*pool, 2, 2, values));
+    CHECK_FALSE(device->readQueryResults(*pool, 1, 2, std::span(&last, 1)));
+    REQUIRE(device->destroyQueryPool(*pool));
+    CHECK_FALSE(device->readQueryResults(*pool, 1, 2, values));
+    auto gpuOnly = device->createTimestampQueryPool({.queryCount = 1});
+    REQUIRE(gpuOnly);
+    CHECK_FALSE(device->readQueryResults(*gpuOnly, 0, 1, values));
+    REQUIRE(device->destroyQueryPool(*gpuOnly));
+    checkNoDiagnosticsErrors(*device);
+}
+
 TEST_CASE("Portable handle provenance rejects cross-device and post-destroy handles", RACHIS_PORTABLE_CONTRACT_TAGS)
 {
     const auto& spec = GENERATE_REF(from_range(enabledBackends()));

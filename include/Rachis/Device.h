@@ -803,6 +803,12 @@ namespace rachis
                                                        const ConditionalExecutionDesc& desc);
         [[nodiscard]] Status endConditionalExecution(CommandBuffer& commandBuffer);
         [[nodiscard]] Result<QueryPoolHandle> createTimestampQueryPool(const TimestampQueryPoolDesc& desc);
+        // Read raw ticks after waiting for every write in the range. Use a cpuReadable timestamp pool,
+        // and read before the slots are reset, resolved to a buffer or overwritten.
+        [[nodiscard]] Status readQueryResults(QueryPoolHandle queryPool,
+                                              std::uint32_t firstQuery,
+                                              std::uint32_t queryCount,
+                                              std::span<std::uint64_t> destination);
         [[nodiscard]] Status destroyQueryPool(QueryPoolHandle queryPool);
 
         [[nodiscard]] Status resetQueryPool(CommandBuffer& commandBuffer,

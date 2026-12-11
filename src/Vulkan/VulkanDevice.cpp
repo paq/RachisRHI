@@ -2658,6 +2658,16 @@ namespace rachis::vulkan
         return observe(queries_.createTimestampQueryPool(desc));
     }
 
+    Status VulkanDevice::readQueryResults(QueryPoolHandle queryPool,
+                                          std::uint32_t firstQuery,
+                                          std::uint32_t queryCount,
+                                          std::span<std::uint64_t> destination)
+    {
+        if (auto ready = requireActive(); !ready)
+            return ready;
+        return observe(queries_.readQueryResults(queryPool, firstQuery, queryCount, destination));
+    }
+
     Status VulkanDevice::destroyQueryPool(QueryPoolHandle queryPool)
     {
         return queries_.destroyQueryPool(queryPool);

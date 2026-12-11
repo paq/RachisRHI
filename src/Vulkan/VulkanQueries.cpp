@@ -474,7 +474,7 @@ namespace rachis::vulkan
                 "Timestamp queries are not available on the requested Vulkan queue.",
             });
         }
-        return createPool(QueryPoolKind::timestamp, desc.queueType, desc.queryCount, desc.label);
+        return createPool(QueryPoolKind::timestamp, desc.queueType, desc.queryCount, desc.label, desc.cpuReadable);
     }
 
     Result<QueryPoolHandle> VulkanQueryManager::createOcclusionQueryPool(const OcclusionQueryPoolDesc& desc)
@@ -534,6 +534,37 @@ namespace rachis::vulkan
             });
         }
         return createPool(QueryPoolKind::pipelineStatistics, QueueType::graphics, desc.queryCount, desc.label);
+    }
+
+    Status VulkanQueryManager::readQueryResults(QueryPoolHandle queryPool,
+                                                std::uint32_t firstQuery,
+                                                std::uint32_t queryCount,
+                                                std::span<std::uint64_t> destination)
+    {
+        auto found = this->queryPool(queryPool);
+        if (!found)
+            return std::unexpected(std::move(found.error()));
+        const auto& pool = **found;
+        if (!pool.cpuReadable || firstQuery >= pool.queryCount || queryCount > pool.queryCount - firstQuery)
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument, 0, "Query readback requires an in-bounds CPU-readable timestamp pool."});
+        if (!table_->vkGetQueryPoolResults)
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "vkGetQueryPoolResults is unavailable."});
+        const std::scoped_lock lock(pool.submittedState->mutex);
+        const auto status = table_->vkGetQueryPoolResults(device_,
+                                                          pool.pool,
+                                                          firstQuery,
+                                                          queryCount,
+                                                          destination.size_bytes(),
+                                                          destination.data(),
+                                                          sizeof(std::uint64_t),
+                                                          VK_QUERY_RESULT_64_BIT);
+        if (status != VK_SUCCESS)
+            return std::unexpected(
+                makeVulkanError(status == VK_NOT_READY ? ErrorCode::notReady : vulkanResultErrorCode(status),
+                                status,
+                                "vkGetQueryPoolResults"));
+        return {};
     }
 
     Status VulkanQueryManager::destroyQueryPool(QueryPoolHandle queryPool)
@@ -1365,10 +1396,8 @@ namespace rachis::vulkan
         return {};
     }
 
-    Result<QueryPoolHandle> VulkanQueryManager::createPool(QueryPoolKind kind,
-                                                           QueueType queueType,
-                                                           std::uint32_t queryCount,
-                                                           std::string_view label)
+    Result<QueryPoolHandle> VulkanQueryManager::createPool(
+        QueryPoolKind kind, QueueType queueType, std::uint32_t queryCount, std::string_view label, bool cpuReadable)
     {
         if (table_ == nullptr || table_->vkCreateQueryPool == nullptr || table_->vkResetQueryPool == nullptr ||
             device_ == VK_NULL_HANDLE)
@@ -1407,6 +1436,7 @@ namespace rachis::vulkan
         record->kind = kind;
         record->queueType = queueType;
         record->queryCount = queryCount;
+        record->cpuReadable = cpuReadable;
         record->label = std::string(label);
         record->submittedState = std::make_shared<VulkanSubmittedQueryPoolState>();
         record->submittedState->queryCount = queryCount;

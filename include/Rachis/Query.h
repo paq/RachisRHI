@@ -69,6 +69,7 @@ namespace rachis
         QueueType queueType = QueueType::graphics;
         std::uint32_t queryCount = 0;
         std::string_view label = {};
+        bool cpuReadable = false;
     };
 
     struct TimestampQueryResolveDesc final

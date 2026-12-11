@@ -66,6 +66,10 @@ namespace rachis::vulkan
         [[nodiscard]] Result<QueryPoolHandle> createOcclusionQueryPool(const OcclusionQueryPoolDesc& desc);
         [[nodiscard]] Result<QueryPoolHandle> createPipelineStatisticsQueryPool(
             const PipelineStatisticsQueryPoolDesc& desc);
+        [[nodiscard]] Status readQueryResults(QueryPoolHandle queryPool,
+                                              std::uint32_t firstQuery,
+                                              std::uint32_t queryCount,
+                                              std::span<std::uint64_t> destination);
         [[nodiscard]] Status destroyQueryPool(QueryPoolHandle queryPool);
         [[nodiscard]] Status resetQueryPool(VulkanCommandBuffer& commandBuffer,
                                             QueryPoolHandle queryPool,
@@ -105,6 +109,7 @@ namespace rachis::vulkan
             VkQueryPool pool = VK_NULL_HANDLE;
             VkQueryPool primitivesPool = VK_NULL_HANDLE;
             std::shared_ptr<VulkanSubmittedQueryPoolState> submittedState;
+            bool cpuReadable = false;
             QueryPoolKind kind = QueryPoolKind::timestamp;
             QueueType queueType = QueueType::graphics;
             std::uint32_t queryCount = 0;
@@ -128,6 +133,7 @@ namespace rachis::vulkan
                     primitivesPool = other.primitivesPool;
                     submittedState = std::move(other.submittedState);
                     kind = other.kind;
+                    cpuReadable = other.cpuReadable;
                     queueType = other.queueType;
                     queryCount = other.queryCount;
                     label = std::move(other.label);
@@ -164,7 +170,8 @@ namespace rachis::vulkan
         [[nodiscard]] Result<QueryPoolHandle> createPool(QueryPoolKind kind,
                                                          QueueType queueType,
                                                          std::uint32_t queryCount,
-                                                         std::string_view label);
+                                                         std::string_view label,
+                                                         bool cpuReadable = false);
         [[nodiscard]] Result<std::shared_ptr<QueryPoolRecord>> queryPool(QueryPoolHandle handle);
         [[nodiscard]] Status retainQueryUse(VulkanCommandBuffer& commandBuffer,
                                             const std::shared_ptr<QueryPoolRecord>& pool,

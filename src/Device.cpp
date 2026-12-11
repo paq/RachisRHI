@@ -3702,6 +3702,21 @@ namespace rachis
         });
     }
 
+    Status Device::readQueryResults(QueryPoolHandle queryPool,
+                                    std::uint32_t firstQuery,
+                                    std::uint32_t queryCount,
+                                    std::span<std::uint64_t> destination)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (!backend_)
+                return std::unexpected(Error{ErrorCode::invalidState, 0, "Query readback requires a live device."});
+            if (queryCount == 0 || queryCount > destination.size())
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument, 0, "Query readback requires space for every requested result."});
+            return backend_->readQueryResults(queryPool, firstQuery, queryCount, destination.first(queryCount));
+        });
+    }
+
     Status Device::destroyQueryPool(QueryPoolHandle queryPool)
     {
         return guardBadAlloc([&]() -> Status {
