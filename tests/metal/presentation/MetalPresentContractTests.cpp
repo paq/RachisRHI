@@ -1122,7 +1122,7 @@ TEST_CASE("Metal presents retire only after the commit feedback of earlier graph
     REQUIRE(acquired);
     auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
     REQUIRE(command);
-    REQUIRE(device.insertDebugMarker(*command, {.label = "Feedback-gated graphics work"}).has_value());
+    REQUIRE(recordDrawableUse(device, *command, *acquired, DrawableUse::renderTarget, DrawableUseResources{}));
     rachis::metal::holdNextCommitFeedback(feedbackGate);
     auto rendered = device.submit(std::move(*command));
     REQUIRE(rendered);
