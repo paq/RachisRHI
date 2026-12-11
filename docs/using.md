@@ -340,6 +340,10 @@ A graphics pipeline's vertex layout must provide every location in the vertex sh
 
 ---
 
+### Per-record state in indirect draws
+
+All records in an indirect draw use the pipeline, binding sets, vertex and index buffers, and push constants bound when recording the call. GPU-written records supply draw arguments only. Group records by pipeline and material state, bind that state once, and issue one indirect call per group. To vary material data within a group, use `rachisDrawIndex()` from `Rachis/DrawIndex.hlsli` to look up a per-record entry in a shader buffer. That entry can select resources from a bound descriptor array.
+
 ## Surfaces
 
 Create a surface by populating `SurfaceDesc` (`Rachis/Presentation.h`):
