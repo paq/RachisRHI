@@ -597,12 +597,69 @@ namespace rachis::d3d12
             return record;
         }
 
-        [[nodiscard]] Status validateDrawIndexBytecode(std::span<const std::byte> bytecode,
-                                                       std::string_view entryPoint,
-                                                       bool declared)
+        [[nodiscard]] bool dxilBindingTypeMatches(const dxil_resources::DxilResourceRange& range,
+                                                  ShaderResourceType type) noexcept
         {
-            return dxil::validateDrawIndexDeclaration(
-                bytecode, drawIndexRegister, drawIndexRegisterSpace, declared, entryPoint);
+            using namespace dxil_resources;
+            switch (type)
+            {
+            case ShaderResourceType::uniformBuffer:
+                return range.type == dxilConstantBufferType;
+            case ShaderResourceType::sampler:
+                return range.type == dxilSamplerType;
+            case ShaderResourceType::readOnlyStorageBuffer:
+                return range.type == 4 || range.type == 5;
+            case ShaderResourceType::storageBuffer:
+                return range.type >= 7 && range.type <= 9;
+            case ShaderResourceType::accelerationStructure:
+                return range.type == 3 && (range.kind == 0 || range.kind == 16);
+            case ShaderResourceType::sampledTexture:
+                return range.type == 3 && range.kind != 16;
+            case ShaderResourceType::storageTexture:
+                return range.type == 6 && range.kind != 17 && range.kind != 18;
+            case ShaderResourceType::minMipFeedback:
+            case ShaderResourceType::mipRegionUsedFeedback:
+                return range.type == 6 && (range.kind == 0 || range.kind == 17 || range.kind == 18);
+            }
+            return false;
+        }
+
+        [[nodiscard]] Status validateDxilInterface(std::span<const std::byte> bytecode,
+                                                   std::string_view entryPoint,
+                                                   const ShaderInterfaceRecord& declared)
+        {
+            auto drawIndex = dxil::validateDrawIndexDeclaration(
+                bytecode, drawIndexRegister, drawIndexRegisterSpace, declared.drawIndex, entryPoint);
+            if (!drawIndex || !dxil::isContainer(bytecode))
+                return drawIndex;
+            auto ranges = dxil::entryResourceRanges(bytecode, entryPoint);
+            if (!ranges)
+                return std::unexpected(std::move(ranges.error()));
+            for (const auto& range : *ranges)
+            {
+                if (range.type == dxil_resources::dxilConstantBufferType &&
+                    ((range.space == pushConstantRegisterSpace && range.lowerBound == pushConstantRegister) ||
+                     (range.space == drawIndexRegisterSpace && range.lowerBound == drawIndexRegister) ||
+                     (declared.shaderRecordConstants && range.space == declared.shaderRecordConstants->registerSpace &&
+                      range.lowerBound == declared.shaderRecordConstants->shaderRegister)))
+                    continue;
+                const auto match = std::ranges::find_if(declared.bindings, [&](const auto& binding) {
+                    return range.space == binding.set && range.lowerBound == binding.binding &&
+                           range.upperBound >= range.lowerBound &&
+                           (binding.count == unboundedBindingCount
+                                ? range.upperBound == UINT32_MAX
+                                : static_cast<std::uint64_t>(range.upperBound) - range.lowerBound + 1 ==
+                                      binding.count) &&
+                           dxilBindingTypeMatches(range, binding.type);
+                });
+                if (match == declared.bindings.end())
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument,
+                              0,
+                              "The shader interface omits or mismatches an active DXIL resource at register " +
+                                  std::to_string(range.lowerBound) + ", space " + std::to_string(range.space) + "."});
+            }
+            return {};
         }
 
         [[nodiscard]] Status validateVertexInputBytecode(ShaderStage stage,
@@ -2727,8 +2784,8 @@ namespace rachis::d3d12
                             "values.",
                         });
                     }
-                    if (auto drawIndex = validateDrawIndexBytecode(
-                            foundEntry->bytecode, stage.entryPoint, stage.shaderInterface.drawIndex);
+                    if (auto drawIndex =
+                            validateDxilInterface(foundEntry->bytecode, stage.entryPoint, stage.shaderInterface);
                         !drawIndex)
                     {
                         return std::unexpected(std::move(drawIndex.error()));
@@ -2889,8 +2946,7 @@ namespace rachis::d3d12
 
         if (!hasLibrary)
         {
-            if (auto drawIndex =
-                    validateDrawIndexBytecode(desc.bytecode, desc.entryPoint, record->shaderInterface.drawIndex);
+            if (auto drawIndex = validateDxilInterface(desc.bytecode, desc.entryPoint, record->shaderInterface);
                 !drawIndex)
             {
                 return std::unexpected(std::move(drawIndex.error()));
@@ -2928,8 +2984,7 @@ namespace rachis::d3d12
                 "The shader library does not contain the requested stage, entry point, and specialization values.",
             });
         }
-        if (auto drawIndex =
-                validateDrawIndexBytecode(foundEntry->bytecode, desc.entryPoint, record->shaderInterface.drawIndex);
+        if (auto drawIndex = validateDxilInterface(foundEntry->bytecode, desc.entryPoint, record->shaderInterface);
             !drawIndex)
         {
             return std::unexpected(std::move(drawIndex.error()));

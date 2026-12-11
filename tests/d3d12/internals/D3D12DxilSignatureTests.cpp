@@ -516,6 +516,13 @@ TEST_CASE("Direct3D 12 reads a ray-tracing library entry's draw-index binding fr
                                               {.name = "plain", .resources = {1}},
                                               {.name = "empty", .kind = 10},
                                           });
+    const auto plainRanges = rachis::d3d12::dxil::entryResourceRanges(library, "plain");
+    REQUIRE(plainRanges);
+    REQUIRE(plainRanges->size() == 1);
+    CHECK(plainRanges->front().space == 0);
+    const auto readsRanges = rachis::d3d12::dxil::entryResourceRanges(library, "reads");
+    REQUIRE(readsRanges);
+    CHECK(readsRanges->size() == 2);
     CHECK(validateDrawIndexDeclaration(library, 0, 5, false, "plain").has_value());
     CHECK(validateDrawIndexDeclaration(library, 0, 5, false, "empty").has_value());
     CHECK(libraryDrawIndexError(library, false, "reads") == rachis::ErrorCode::invalidArgument);
