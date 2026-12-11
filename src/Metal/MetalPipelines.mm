@@ -1943,11 +1943,11 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument,
                                         "The declared workgroup size does not match the SPIR-V workgroup size."));
             }
-            if (declared.drawIndex || declared.shaderRecordConstants.has_value())
+            if (declared.drawIndex != derived.drawIndex || declared.shaderRecordConstants.has_value())
             {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument,
-                    "A SPIR-V module on Metal reads neither the draw index nor shader-record constants."));
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "Declared draw-index or shader-record inputs do not match the SPIR-V module."));
             }
             return {};
         }
@@ -1972,6 +1972,10 @@ namespace rachis::metal
             code.stageBindings.resources.reserve(translation->bindings.size());
             for (const auto& binding : translation->bindings)
             {
+                const bool variable = binding.binding.count == unboundedBindingCount;
+                if (variable && !capabilities.variableDescriptorCountBindingArrays)
+                    return std::unexpected(metalSelectionError(ErrorCode::unsupported,
+                                                               "The Metal device lacks variable descriptor arrays."));
                 code.snapshot.bindings.push_back(binding.binding);
                 code.stageBindings.resources.push_back(MetalResolvedResourceBinding{
                     .set = binding.binding.set,
@@ -1979,7 +1983,15 @@ namespace rachis::metal
                     .type = binding.binding.type,
                     .count = binding.binding.count,
                     .metalIndex = binding.metalIndex,
+                    .argumentBuffer = variable,
+                    .argumentCapacity = variable ? unboundedBindingCount : 0U,
                 });
+            }
+            if (translation->drawIndexMetalIndex)
+            {
+                code.snapshot.drawIndex = true;
+                code.stageBindings.usesDrawIndex = true;
+                code.stageBindings.drawIndexMetalIndex = *translation->drawIndexMetalIndex;
             }
             if (translation->pushConstantBytes != 0)
             {

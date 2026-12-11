@@ -99,8 +99,7 @@ namespace rachis::metal
             }
             if (type.array.front() == 0)
             {
-                return std::unexpected(translationError(ErrorCode::unsupported,
-                                                        "Metal does not translate unbounded SPIR-V resource arrays."));
+                return unboundedBindingCount;
             }
             (void)compiler;
             return type.array.front();
@@ -150,14 +149,6 @@ namespace rachis::metal
                     ErrorCode::unsupported,
                     "The SPIR-V module uses a resource kind that Metal does not translate (atomic "
                     "counters, acceleration structures, shader records, plain uniforms, or tensors)."));
-            }
-            for (const auto& builtin : resources.builtin_inputs)
-            {
-                if (builtin.builtin == spv::BuiltInDrawIndex)
-                {
-                    return std::unexpected(translationError(
-                        ErrorCode::unsupported, "Metal does not translate SPIR-V shaders that read DrawIndex."));
-                }
             }
             return {};
         }
@@ -300,6 +291,26 @@ namespace rachis::metal
                 binding.desc_set = reflected.binding.set;
                 binding.binding = reflected.binding.binding;
                 binding.count = reflected.binding.count;
+                if (reflected.binding.count == unboundedBindingCount)
+                {
+                    if (reflected.argumentClass == MetalArgumentClass::combinedImageSampler)
+                        return std::unexpected(translationError(
+                            ErrorCode::unsupported,
+                            "An unbounded combined image sampler requires two variable bindings in a set."));
+                    if (nextBuffer >= maxBufferIndices)
+                        return std::unexpected(
+                            translationError(ErrorCode::unsupported,
+                                             "The SPIR-V argument buffer exceeds Metal's buffer argument limit."));
+                    // SPIRV-Cross selects the index field by element type, but emits a buffer
+                    // argument for the descriptor array. A zero count preserves its runtime size.
+                    binding.count = 0;
+                    binding.msl_buffer = nextBuffer;
+                    binding.msl_texture = nextBuffer;
+                    binding.msl_sampler = nextBuffer;
+                    compiler.add_msl_resource_binding(binding);
+                    assigned.push_back({.binding = reflected.binding, .metalIndex = nextBuffer++});
+                    continue;
+                }
                 std::uint32_t* next = nullptr;
                 std::uint32_t limit = 0;
                 switch (reflected.argumentClass)
@@ -714,6 +725,42 @@ namespace rachis::metal
             return {};
         }
 
+        class MetalRuntimeCompiler final : public sc::CompilerMSL
+        {
+        public:
+            using sc::CompilerMSL::CompilerMSL;
+
+            // The Metal encoder supplies DrawIndex through a constant buffer. Change the
+            // reflected scalar input into a constant reference before MSL code generation.
+            Status bindDrawIndex(const sc::BuiltInResource& builtin, spv::ExecutionModel model, std::uint32_t index)
+            {
+                const auto id = builtin.resource.id;
+                if (model != spv::ExecutionModelVertex || !has_decoration(id, spv::DecorationBuiltIn))
+                    return std::unexpected(translationError(
+                        ErrorCode::unsupported, "Metal runtime DrawIndex requires a scalar vertex builtin."));
+                const auto pointerId = ir.increase_bound_by(1);
+                auto& variable = get<sc::SPIRVariable>(id);
+                const auto oldType = variable.basetype;
+                auto& pointer = set<sc::SPIRType>(pointerId, spv::OpTypePointer);
+                pointer = get<sc::SPIRType>(oldType);
+                pointer.storage = spv::StorageClassUniform;
+                variable.basetype = pointerId;
+                variable.storage = spv::StorageClassUniform;
+                unset_decoration(id, spv::DecorationBuiltIn);
+                set_name(id, "rachisDrawIndex");
+                set_decoration(id, spv::DecorationDescriptorSet, drawIndexRegisterSpace);
+                set_decoration(id, spv::DecorationBinding, 0);
+                sc::MSLResourceBinding binding{};
+                binding.stage = model;
+                binding.desc_set = drawIndexRegisterSpace;
+                binding.binding = 0;
+                binding.count = 1;
+                binding.msl_buffer = index;
+                add_msl_resource_binding(binding);
+                return {};
+            }
+        };
+
         [[nodiscard]] Result<MetalSpirvTranslation> translate(std::vector<std::uint32_t>&& words,
                                                               std::string_view entryPoint,
                                                               ShaderStage stage,
@@ -726,7 +773,7 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(model.error()));
             }
-            sc::CompilerMSL compiler(std::move(words));
+            MetalRuntimeCompiler compiler(std::move(words));
             const std::string entryName(entryPoint);
             const auto entries = compiler.get_entry_points_and_stages();
             const bool found = std::ranges::any_of(entries, [&](const sc::EntryPoint& entry) {
@@ -749,6 +796,7 @@ namespace rachis::metal
             options.enable_decoration_binding = false;
             options.argument_buffers = false;
             options.use_framebuffer_fetch_subpasses = framebufferFetch;
+            options.argument_buffers_tier = sc::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
             compiler.set_msl_options(options);
 
             const auto active = compiler.get_active_interface_variables();
@@ -775,8 +823,17 @@ namespace rachis::metal
                 return std::unexpected(std::move(bindings.error()));
             }
             const bool hasPushConstants = !resources.push_constant_buffers.empty();
-            auto assigned =
-                assignMetalIndices(compiler, *model, *bindings, hasPushConstants ? firstResourceBufferIndex : 0U);
+            auto nextBuffer = hasPushConstants ? firstResourceBufferIndex : 0U;
+            for (const auto& builtin : resources.builtin_inputs)
+            {
+                if (builtin.builtin == spv::BuiltInDrawIndex)
+                {
+                    translation.drawIndexMetalIndex = nextBuffer++;
+                    if (auto bound = compiler.bindDrawIndex(builtin, *model, *translation.drawIndexMetalIndex); !bound)
+                        return std::unexpected(std::move(bound.error()));
+                }
+            }
+            auto assigned = assignMetalIndices(compiler, *model, *bindings, nextBuffer);
             if (!assigned)
             {
                 return std::unexpected(std::move(assigned.error()));
