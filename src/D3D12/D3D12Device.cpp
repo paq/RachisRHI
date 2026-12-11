@@ -30,6 +30,11 @@
 #undef DeviceCapabilities
 #endif
 
+#ifdef RACHIS_ENABLE_DLSS
+#include "Internal/DlssIdentity.h"
+#include <nvsdk_ngx.h>
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -1399,8 +1404,38 @@ namespace rachis::d3d12
         {
         }
 
+#ifdef RACHIS_ENABLE_DLSS
+        void initializeDlss(const DeviceDesc& desc)
+        {
+            if (adapter_.vendorId != 0x10de)
+                return;
+            const auto path = detail::ngxDataPath(desc);
+            if (path.empty())
+                return;
+            const std::scoped_lock lock(detail::ngxMutex);
+            const auto initialized =
+                NVSDK_NGX_D3D12_Init_with_ProjectID(desc.dlssProjectId.c_str(),
+                                                    static_cast<NVSDK_NGX_EngineType>(desc.dlssEngineType),
+                                                    desc.dlssEngineVersion.c_str(),
+                                                    path.c_str(),
+                                                    device_.Get());
+            if (NVSDK_NGX_FAILED(initialized))
+                return;
+            capabilities_.dlss = detail::ngxSupportsSuperSampling(NVSDK_NGX_D3D12_GetCapabilityParameters,
+                                                                  NVSDK_NGX_D3D12_DestroyParameters);
+            if (!capabilities_.dlss)
+                NVSDK_NGX_D3D12_Shutdown1(device_.Get());
+        }
+#endif
         ~D3D12Device() override
         {
+#ifdef RACHIS_ENABLE_DLSS
+            if (capabilities_.dlss)
+            {
+                const std::scoped_lock lock(detail::ngxMutex);
+                NVSDK_NGX_D3D12_Shutdown1(device_.Get());
+            }
+#endif
             if (infoQueue_ != nullptr && callbackCookie_ != 0)
             {
                 infoQueue_->UnregisterMessageCallback(callbackCookie_);
@@ -3567,6 +3602,9 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(resources.error()));
         }
+#ifdef RACHIS_ENABLE_DLSS
+        device->initializeDlss(desc);
+#endif
         auto diagnostics = device->registerDiagnostics(validation.enabled);
         if (!diagnostics && desc.requireValidation)
         {

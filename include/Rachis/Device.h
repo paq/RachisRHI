@@ -130,6 +130,14 @@ namespace rachis
         gpu,
     };
 
+    enum class DlssEngineType : std::uint8_t
+    {
+        custom,
+        unreal,
+        unity,
+        omniverse
+    };
+
     struct DeviceDesc final
     {
         Backend backend = defaultHostBackend();
@@ -144,6 +152,11 @@ namespace rachis
 
         std::string applicationName = {};
         std::string engineName = {};
+        bool enableDlss = false;
+        DlssEngineType dlssEngineType = DlssEngineType::custom;
+        std::string dlssProjectId = {};
+        std::string dlssDataPath = {};
+        std::string dlssEngineVersion = {};
     };
 
     struct ApiVersion final

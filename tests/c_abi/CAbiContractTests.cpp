@@ -2918,6 +2918,36 @@ TEST_CASE("C ABI maps one range per buffer and validates mapped ranges",
           RACHIS_STATUS_INVALID_ARGUMENT);
 }
 
+TEST_CASE("C ABI accepts a best-effort DLSS device request",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
+{
+    auto error = makeError();
+    rachis_device_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.backend = RACHIS_SMOKE_BACKEND;
+    desc.adapter_preference = RACHIS_SMOKE_ADAPTER;
+    desc.enable_dlss = 1;
+    desc.dlss_project_id = "7c5cd8cf-28d5-4a23-a9ce-b1635961e249";
+    desc.dlss_data_path = ".";
+    desc.dlss_engine_version = "1";
+    rachis_device* native = nullptr;
+    const auto status = rachis_device_create(&desc, &native, &error);
+    if (status == RACHIS_STATUS_BACKEND_UNAVAILABLE)
+    {
+        SKIP(error.message);
+    }
+    requireOk(status, error);
+    Device device{native, &rachis_device_destroy};
+    rachis_device_capabilities capabilities{};
+    capabilities.struct_size = sizeof(capabilities);
+    requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
+    if (desc.backend == RACHIS_BACKEND_METAL || desc.adapter_preference == RACHIS_ADAPTER_WARP)
+    {
+        CHECK(capabilities.dlss == 0);
+    }
+}
+
 TEST_CASE("C ABI reports mapping, vertex input, buffer binding, and swapchain view-format capabilities",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {
@@ -2931,6 +2961,7 @@ TEST_CASE("C ABI reports mapping, vertex input, buffer binding, and swapchain vi
     capabilities.reserved1 = 7;
     requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
 
+    CHECK(capabilities.dlss == 0);
     CHECK(capabilities.unified_memory <= 1);
     CHECK(capabilities.persistent_mapping == 1);
     CHECK(capabilities.mapped_memory_host_coherent <= 1);

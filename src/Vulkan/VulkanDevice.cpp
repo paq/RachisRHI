@@ -19,6 +19,11 @@
 #include <utility>
 #include <vector>
 
+#ifdef RACHIS_ENABLE_DLSS
+#include "Internal/DlssIdentity.h"
+#include <nvsdk_ngx_vk.h>
+#endif
+
 namespace rachis::vulkan
 {
     namespace
@@ -221,6 +226,31 @@ namespace rachis::vulkan
 #endif
     }
 
+#ifdef RACHIS_ENABLE_DLSS
+    void VulkanDevice::initializeDlss(const DeviceDesc& desc)
+    {
+        const auto path = detail::ngxDataPath(desc);
+        if (path.empty())
+            return;
+        const std::scoped_lock lock(detail::ngxMutex);
+        const auto initialized =
+            NVSDK_NGX_VULKAN_Init_with_ProjectID(desc.dlssProjectId.c_str(),
+                                                 static_cast<NVSDK_NGX_EngineType>(desc.dlssEngineType),
+                                                 desc.dlssEngineVersion.c_str(),
+                                                 path.c_str(),
+                                                 instance_.instance,
+                                                 record_.physical,
+                                                 device_,
+                                                 instance_.table.vkGetInstanceProcAddr,
+                                                 instance_.table.vkGetDeviceProcAddr);
+        if (NVSDK_NGX_FAILED(initialized))
+            return;
+        capabilities_.dlss = detail::ngxSupportsSuperSampling(NVSDK_NGX_VULKAN_GetCapabilityParameters,
+                                                              NVSDK_NGX_VULKAN_DestroyParameters);
+        if (!capabilities_.dlss)
+            NVSDK_NGX_VULKAN_Shutdown1(device_);
+    }
+#endif
     void VulkanDevice::adoptInstance(VulkanInstanceInfo instance) noexcept
     {
         instance_ = std::move(instance);
@@ -397,6 +427,13 @@ namespace rachis::vulkan
             swapchains_.flushDeferredAcquireWaits();
             static_cast<void>(submission_.waitIdle());
         }
+#ifdef RACHIS_ENABLE_DLSS
+        if (capabilities_.dlss)
+        {
+            const std::scoped_lock lock(detail::ngxMutex);
+            NVSDK_NGX_VULKAN_Shutdown1(device_);
+        }
+#endif
         submission_.collectGarbage();
         submission_.shutdown();
         {
