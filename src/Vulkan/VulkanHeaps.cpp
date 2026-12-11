@@ -677,7 +677,7 @@ namespace rachis::vulkan
             hasAny(usage,
                    BufferUsage::accelerationStructureStorage | BufferUsage::accelerationStructureScratch |
                        BufferUsage::accelerationStructureBuildInput | BufferUsage::shaderBindingTable |
-                       BufferUsage::indirect) &&
+                       BufferUsage::indirect | BufferUsage::deviceAddress) &&
             table_ != nullptr && table_->vkGetBufferDeviceAddress != nullptr;
         if (!addressable)
         {

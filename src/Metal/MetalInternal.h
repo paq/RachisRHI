@@ -1159,6 +1159,7 @@ namespace rachis::metal
     {
         __strong id<MTLDevice> device;
         __strong id<MTL4CommandQueue> commandQueue;
+        __strong id<MTLResidencySet> addressableBuffers;
         __strong id<MTL4Compiler> compiler;
         __strong id<MTLLogState> logState;
         std::shared_ptr<MetalDiagnosticSink> sink = std::make_shared<MetalDiagnosticSink>();

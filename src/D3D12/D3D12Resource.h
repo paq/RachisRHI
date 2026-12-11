@@ -163,6 +163,7 @@ namespace rachis::d3d12
         [[nodiscard]] Result<ResourceHeapHandle> createResourceHeap(const ResourceHeapDesc& desc);
         [[nodiscard]] Status destroyResourceHeap(ResourceHeapHandle heap);
         [[nodiscard]] Result<ResidencyState> queryResidency(const QueueManager& queues, ResourceHeapHandle heap) const;
+        [[nodiscard]] Result<std::uint64_t> queryBufferDeviceAddress(BufferHandle buffer) const;
         [[nodiscard]] Result<ResourceMemoryRequirements> queryBufferMemoryRequirements(const BufferDesc& desc) const;
         [[nodiscard]] Result<BufferHandle> createBuffer(const BufferDesc& desc);
         [[nodiscard]] Result<BufferHandle> createPlacedBuffer(const ResourcePlacement& placement,

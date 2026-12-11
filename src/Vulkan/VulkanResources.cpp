@@ -464,7 +464,8 @@ namespace rachis::vulkan
                 static_cast<std::uint32_t>(BufferUsage::accelerationStructureBuildInput) |
                 static_cast<std::uint32_t>(BufferUsage::accelerationStructureScratch) |
                 static_cast<std::uint32_t>(BufferUsage::shaderBindingTable) |
-                static_cast<std::uint32_t>(BufferUsage::streamOutput);
+                static_cast<std::uint32_t>(BufferUsage::streamOutput) |
+                static_cast<std::uint32_t>(BufferUsage::deviceAddress);
             const auto raw = static_cast<std::uint32_t>(usage);
             return raw != 0 && (raw & ~allowed) == 0;
         }
@@ -517,6 +518,10 @@ namespace rachis::vulkan
             if (hasAny(usage, BufferUsage::shaderBindingTable))
             {
                 flags |= VK_BUFFER_USAGE_SHADER_BINDING_TABLE_BIT_KHR | VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
+            }
+            if (hasAny(usage, BufferUsage::deviceAddress))
+            {
+                flags |= VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT;
             }
             return flags;
         }
@@ -1344,7 +1349,7 @@ namespace rachis::vulkan
             return hasAny(usage,
                           BufferUsage::accelerationStructureStorage | BufferUsage::accelerationStructureScratch |
                               BufferUsage::accelerationStructureBuildInput | BufferUsage::shaderBindingTable |
-                              BufferUsage::indirect);
+                              BufferUsage::indirect | BufferUsage::deviceAddress);
         }
 
         [[nodiscard]] VkDeviceAddress queryBufferDeviceAddress(const VolkDeviceTable& table,
@@ -2654,6 +2659,11 @@ namespace rachis::vulkan
             return sized;
         }
         const auto raw = static_cast<std::uint32_t>(desc.usage);
+        if (hasAny(desc.usage, BufferUsage::deviceAddress) && !bufferDeviceAddress_)
+        {
+            return std::unexpected(
+                Error{ErrorCode::unsupported, 0, "Buffer device addresses are unavailable on this Vulkan device."});
+        }
         const bool accelerationStructureStorage = hasAny(desc.usage, BufferUsage::accelerationStructureStorage);
         const bool accelerationStructureScratch = hasAny(desc.usage, BufferUsage::accelerationStructureScratch);
         const bool accelerationStructureBuildInput = hasAny(desc.usage, BufferUsage::accelerationStructureBuildInput);
@@ -2714,7 +2724,8 @@ namespace rachis::vulkan
                    BufferUsage::copySource | BufferUsage::copyDestination | BufferUsage::constant |
                        BufferUsage::storage | BufferUsage::indirect | BufferUsage::predicate |
                        BufferUsage::accelerationStructureStorage | BufferUsage::accelerationStructureBuildInput |
-                       BufferUsage::accelerationStructureScratch | BufferUsage::shaderBindingTable))
+                       BufferUsage::accelerationStructureScratch | BufferUsage::shaderBindingTable |
+                       BufferUsage::deviceAddress))
         {
             sharing.add(families_.compute);
         }

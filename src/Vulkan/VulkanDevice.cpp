@@ -791,6 +791,26 @@ namespace rachis::vulkan
         submission_.collectGarbage();
     }
 
+    Result<std::uint64_t> VulkanDevice::queryBufferDeviceAddress(BufferHandle buffer) const
+    {
+        auto resolved = resources_.resolveBindingBuffer(buffer);
+        if (!resolved)
+        {
+            return std::unexpected(std::move(resolved.error()));
+        }
+        if (!hasAny(resolved->desc.usage, BufferUsage::deviceAddress))
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "The buffer was created without deviceAddress usage."});
+        }
+        if (resolved->deviceAddress == 0)
+        {
+            return std::unexpected(
+                Error{ErrorCode::nativeFailure, 0, "Vulkan did not provide a GPU address for the buffer."});
+        }
+        return resolved->deviceAddress;
+    }
+
     Result<ResourceMemoryRequirements> VulkanDevice::queryBufferMemoryRequirements(const BufferDesc& desc) const
     {
         return resources_.queryBufferMemoryRequirements(desc);

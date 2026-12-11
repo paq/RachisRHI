@@ -429,6 +429,12 @@ A square 2D texture with `6n` array layers can be sampled through a `TextureView
 
 ---
 
+## GPU buffer addresses
+
+Check `DeviceCapabilities::bufferDeviceAddress`, include `BufferUsage::deviceAddress` alongside the buffer's access usages, and call `Device::queryBufferDeviceAddress(buffer)` for its 64-bit GPU base address. The address belongs to the device that owns the buffer. Keep the buffer alive and its memory resident until every command using that address completes. Use buffer barriers for its shader reads or writes, including when the shader obtains the address through another buffer.
+
+---
+
 ## Readback buffers
 
 Buffers created with `MemoryType::readback` are host-visible once GPU work completes (`Device::wait`):

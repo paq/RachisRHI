@@ -1258,6 +1258,43 @@ namespace rachis::metal
                before->offset < after->offset + after->size && after->offset < before->offset + before->size;
     }
 
+    Result<std::uint64_t> MetalDevice::queryBufferDeviceAddress(BufferHandle buffer) const
+    {
+        const MetalAutoreleasePool autoreleasePool;
+        const std::scoped_lock lock(mutex_);
+        if (native_ == nullptr)
+        {
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidState, "Querying a buffer address requires an active device."));
+        }
+        const auto* record = native_->buffers.find(buffer);
+        if (record == nullptr || !hasAny(record->desc.usage, BufferUsage::deviceAddress))
+        {
+            return std::unexpected(metalSelectionError(
+                ErrorCode::invalidArgument, "The query requires a live Metal buffer with deviceAddress usage."));
+        }
+        // Indirect pointer loads are invisible to encoder binding tracking.
+        if (native_->addressableBuffers == nil)
+        {
+            MTLResidencySetDescriptor* descriptor = [MTLResidencySetDescriptor new];
+            descriptor.label = @"RHI.AddressableBuffers";
+            NSError* error = nil;
+            native_->addressableBuffers = [native_->device newResidencySetWithDescriptor:descriptor error:&error];
+            if (native_->addressableBuffers == nil)
+            {
+                return std::unexpected(
+                    metalNsError(ErrorCode::outOfMemory, error, "newResidencySetWithDescriptor(addressable buffers)"));
+            }
+            [native_->commandQueue addResidencySet:native_->addressableBuffers];
+        }
+        if (![native_->addressableBuffers containsAllocation:record->buffer])
+        {
+            [native_->addressableBuffers addAllocation:record->buffer];
+            [native_->addressableBuffers commit];
+        }
+        return record->buffer.gpuAddress;
+    }
+
     Result<ResourceMemoryRequirements> MetalDevice::queryBufferMemoryRequirements(const BufferDesc& desc) const
     {
         auto valid = validateMetalBufferDesc(desc);
@@ -1594,6 +1631,11 @@ namespace rachis::metal
         if (record->owner != nullptr && record->owner->placement == nullptr && record->owner->telemetry != nullptr)
         {
             record->owner->telemetry->logicalAlive = false;
+        }
+        if ([native_->addressableBuffers containsAllocation:record->buffer])
+        {
+            [native_->addressableBuffers removeAllocation:record->buffer];
+            [native_->addressableBuffers commit];
         }
         if (!native_->buffers.erase(buffer))
         {

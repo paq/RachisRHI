@@ -76,6 +76,7 @@ namespace rachis::vulkan
         [[nodiscard]] Status waitIdle() override;
         [[nodiscard]] std::uint64_t completedValue(QueueType queueType) const noexcept override;
         void collectGarbage() noexcept override;
+        [[nodiscard]] Result<std::uint64_t> queryBufferDeviceAddress(BufferHandle buffer) const override;
         [[nodiscard]] Result<ResourceMemoryRequirements> queryBufferMemoryRequirements(
             const BufferDesc& desc) const override;
         [[nodiscard]] Result<ResourceHeapHandle> createResourceHeap(const ResourceHeapDesc& desc) override;

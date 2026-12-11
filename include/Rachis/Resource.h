@@ -176,6 +176,7 @@ namespace rachis
         shaderBindingTable = 1U << 11U,
 
         streamOutput = 1U << 12U,
+        deviceAddress = 1U << 13U,
     };
 
     enum class IndexFormat : std::uint8_t
