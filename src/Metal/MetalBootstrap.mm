@@ -300,6 +300,7 @@ namespace rachis::metal
             capabilities.multiDrawIndirect = true;
             capabilities.drawIndirectCount = true;
             capabilities.multiDispatchIndirect = true;
+            capabilities.bufferDeviceAddress = true;
             capabilities.dispatchIndirectCount = true;
             capabilities.updateAfterBindBindingArrays = true;
             capabilities.shaderDrawIndex = true;

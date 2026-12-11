@@ -885,7 +885,8 @@ namespace rachis::d3d12
                 static_cast<std::uint32_t>(BufferUsage::accelerationStructureBuildInput) |
                 static_cast<std::uint32_t>(BufferUsage::accelerationStructureScratch) |
                 static_cast<std::uint32_t>(BufferUsage::shaderBindingTable) |
-                static_cast<std::uint32_t>(BufferUsage::streamOutput);
+                static_cast<std::uint32_t>(BufferUsage::streamOutput) |
+                static_cast<std::uint32_t>(BufferUsage::deviceAddress);
             const auto raw = static_cast<std::uint32_t>(usage);
             return raw != 0 && (raw & ~allowed) == 0;
         }
@@ -3311,6 +3312,21 @@ namespace rachis::d3d12
             return std::unexpected(std::move(found.error()));
         }
         return queues.residencyState((*found)->residency);
+    }
+
+    Result<std::uint64_t> ResourceManager::queryBufferDeviceAddress(BufferHandle buffer) const
+    {
+        auto record = impl_->buffer(buffer);
+        if (!record)
+        {
+            return std::unexpected(std::move(record.error()));
+        }
+        if (!hasAny((*record)->desc.usage, BufferUsage::deviceAddress))
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "The buffer was created without deviceAddress usage."});
+        }
+        return (*record)->resource->GetGPUVirtualAddress();
     }
 
     Result<ResidencyState> ResourceManager::queryResidency(const QueueManager& queues, BufferHandle buffer) const

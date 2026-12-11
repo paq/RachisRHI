@@ -783,6 +783,18 @@ namespace rachis
         });
     }
 
+    Result<std::uint64_t> Device::queryBufferDeviceAddress(BufferHandle buffer) const
+    {
+        return guardBadAlloc([&]() -> Result<std::uint64_t> {
+            if (backend_ == nullptr)
+            {
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Cannot query a buffer address on an invalid device."});
+            }
+            return backend_->queryBufferDeviceAddress(buffer);
+        });
+    }
+
     Result<ResourceMemoryRequirements> Device::queryBufferMemoryRequirements(const BufferDesc& desc) const
     {
         return guardBadAlloc([&]() -> Result<ResourceMemoryRequirements> {

@@ -3304,6 +3304,7 @@ namespace rachis::vulkan
         capabilities.mipmapGeneration = true;
         capabilities.indirectDispatch = true;
         capabilities.multiDispatchIndirect = true;
+        capabilities.bufferDeviceAddress = record.bufferDeviceAddress;
         capabilities.dispatchIndirectCount = record.bufferDeviceAddress && record.shaderInt64;
         capabilities.indirectDraws = true;
         capabilities.multiDrawIndirect = record.multiDrawIndirect;

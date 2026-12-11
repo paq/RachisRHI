@@ -100,6 +100,10 @@ namespace rachis::detail
         {
             return std::unexpected(unsupportedOperation("queryResidency"));
         }
+        [[nodiscard]] virtual Result<std::uint64_t> queryBufferDeviceAddress(BufferHandle) const
+        {
+            return std::unexpected(unsupportedOperation("queryBufferDeviceAddress"));
+        }
         [[nodiscard]] virtual Result<ResourceMemoryRequirements> queryBufferMemoryRequirements(
             const BufferDesc& desc) const = 0;
         [[nodiscard]] virtual Result<BufferHandle> createBuffer(const BufferDesc& desc) = 0;

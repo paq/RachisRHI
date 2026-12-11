@@ -2630,6 +2630,59 @@ TEST_CASE("Portable formats that advertise 3D support create 3D textures", RACHI
     checkNoDiagnosticsErrors(device);
 }
 
+TEST_CASE("Portable buffer device addresses are stable and require explicit usage", RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    CAPTURE(spec.name);
+    auto maybeDevice = createPortableDeviceOrSkip(spec);
+    if (!maybeDevice)
+    {
+        return;
+    }
+    auto& device = *maybeDevice;
+    const auto capabilities = device.capabilities();
+    REQUIRE(capabilities);
+    const rachis::BufferDesc desc{.size = 4096,
+                                  .usage = rachis::BufferUsage::deviceAddress | rachis::BufferUsage::storage};
+    auto buffer = device.createBuffer(desc);
+    if (!capabilities->bufferDeviceAddress)
+    {
+        REQUIRE_FALSE(buffer);
+        CHECK(buffer.error().code == rachis::ErrorCode::unsupported);
+        return;
+    }
+    REQUIRE(buffer);
+    const auto address = device.queryBufferDeviceAddress(*buffer);
+    REQUIRE(address);
+    CHECK(*address != 0);
+    CHECK(device.queryBufferDeviceAddress(*buffer).value_or(0) == *address);
+
+    const auto requirements = device.queryBufferMemoryRequirements(desc);
+    REQUIRE(requirements);
+    auto heap = device.createResourceHeap({.size = requirements->size, .alignment = requirements->alignment});
+    REQUIRE(heap);
+    auto placed = device.createPlacedBuffer({.heap = *heap}, desc);
+    REQUIRE(placed);
+    const auto placedAddress = device.queryBufferDeviceAddress(*placed);
+    REQUIRE(placedAddress);
+    CHECK(*placedAddress != 0);
+    CHECK(*placedAddress != *address);
+    REQUIRE(device.destroyBuffer(*placed));
+    REQUIRE(device.destroyResourceHeap(*heap));
+
+    auto ordinary = device.createBuffer({.size = 64, .usage = rachis::BufferUsage::storage});
+    REQUIRE(ordinary);
+    const auto missingUsage = device.queryBufferDeviceAddress(*ordinary);
+    REQUIRE_FALSE(missingUsage);
+    CHECK(missingUsage.error().code == rachis::ErrorCode::invalidArgument);
+    REQUIRE(device.destroyBuffer(*ordinary));
+    REQUIRE(device.destroyBuffer(*buffer));
+    const auto stale = device.queryBufferDeviceAddress(*buffer);
+    REQUIRE_FALSE(stale);
+    CHECK(stale.error().code == rachis::ErrorCode::invalidArgument);
+    checkNoDiagnosticsErrors(device);
+}
+
 TEST_CASE("Portable formats that advertise multisampled color attachments create multisampled render targets",
           RACHIS_PORTABLE_CONTRACT_TAGS)
 {

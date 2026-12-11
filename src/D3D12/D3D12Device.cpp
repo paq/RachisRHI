@@ -619,6 +619,7 @@ namespace rachis::d3d12
             };
             capabilities.indirectDispatch = true;
             capabilities.multiDispatchIndirect = true;
+            capabilities.bufferDeviceAddress = true;
             capabilities.dispatchIndirectCount = true;
             capabilities.indirectDraws = true;
             capabilities.indirectDrawBaseInstance = true;
@@ -1865,6 +1866,11 @@ namespace rachis::d3d12
         [[nodiscard]] Result<ResidencyState> queryResidency(ResourceHeapHandle heap) const override
         {
             return resources_.queryResidency(queues_, heap);
+        }
+
+        [[nodiscard]] Result<std::uint64_t> queryBufferDeviceAddress(BufferHandle buffer) const override
+        {
+            return resources_.queryBufferDeviceAddress(buffer);
         }
 
         [[nodiscard]] Result<ResourceMemoryRequirements> queryBufferMemoryRequirements(
