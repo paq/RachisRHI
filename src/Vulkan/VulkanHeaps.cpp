@@ -946,6 +946,6 @@ namespace rachis::vulkan
             static_cast<std::size_t>(record.desc.mipLevels) * submittedLayers * 2U, record.layout);
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
-        return emplaceRecordLocked(textures_, std::move(record));
+        return publishTextureLocked(std::move(record));
     }
 } // namespace rachis::vulkan

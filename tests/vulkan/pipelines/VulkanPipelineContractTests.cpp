@@ -605,29 +605,40 @@ TEST_CASE("Vulkan pipelines with dynamic buffers get private shader modules on p
         captured = capture.take();
         REQUIRE(staticCompute);
         REQUIRE(dynamicCompute);
-        REQUIRE(cachedDynamicCompute);
         REQUIRE(staticGraphics);
         REQUIRE(dynamicGraphics);
-        pipelines = {*staticCompute, *dynamicCompute, *cachedDynamicCompute, *staticGraphics, *dynamicGraphics};
+        pipelines = {*staticCompute, *dynamicCompute, *staticGraphics, *dynamicGraphics};
+        if (isolated)
+        {
+            REQUIRE_FALSE(cachedDynamicCompute);
+            CHECK(cachedDynamicCompute.error().code == rachis::ErrorCode::pipelineCacheMiss);
+        }
+        else
+        {
+            REQUIRE(cachedDynamicCompute);
+            pipelines.push_back(*cachedDynamicCompute);
+        }
     }
 
-    REQUIRE(captured.size() == 5);
+    REQUIRE(captured.size() == (isolated ? 4 : 5));
+    const auto& staticGraphicsCall = captured[captured.size() - 2];
+    const auto& dynamicGraphicsCall = captured.back();
     REQUIRE(captured[0].shaderModules.size() == 1);
     REQUIRE(captured[1].shaderModules.size() == 1);
-    REQUIRE(captured[2].shaderModules.size() == 1);
-    REQUIRE(captured[3].shaderModules.size() == 2);
-    REQUIRE(captured[4].shaderModules.size() == 2);
+    REQUIRE(staticGraphicsCall.shaderModules.size() == 2);
+    REQUIRE(dynamicGraphicsCall.shaderModules.size() == 2);
     CHECK(captured[0].cache != VK_NULL_HANDLE);
-    CHECK(captured[3].cache == captured[0].cache);
-    for (const auto index : {std::size_t{1}, std::size_t{2}})
+    CHECK(staticGraphicsCall.cache == captured[0].cache);
+    for (std::size_t index = 1; index < captured.size() - 2; ++index)
     {
         CAPTURE(index);
+        REQUIRE(captured[index].shaderModules.size() == 1);
         CHECK((captured[index].shaderModules[0] != captured[0].shaderModules[0]) == isolated);
         CHECK(captured[index].cache == (isolated ? VK_NULL_HANDLE : captured[0].cache));
     }
-    CHECK((captured[4].shaderModules[0] != captured[3].shaderModules[0]) == isolated);
-    CHECK((captured[4].shaderModules[1] != captured[3].shaderModules[1]) == isolated);
-    CHECK(captured[4].cache == (isolated ? VK_NULL_HANDLE : captured[0].cache));
+    CHECK((dynamicGraphicsCall.shaderModules[0] != staticGraphicsCall.shaderModules[0]) == isolated);
+    CHECK((dynamicGraphicsCall.shaderModules[1] != staticGraphicsCall.shaderModules[1]) == isolated);
+    CHECK(dynamicGraphicsCall.cache == (isolated ? VK_NULL_HANDLE : captured[0].cache));
 
     for (const auto pipeline : pipelines)
     {

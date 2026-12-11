@@ -2772,80 +2772,6 @@ namespace rachis::vulkan
                 queryState.activeOcclusion.has_value(), activePipelineStats, pipelineStatsBegunInPass);
         }
 
-        struct ShadingRateViewKeepAlive final
-        {
-            ShadingRateViewKeepAlive() = default;
-            ShadingRateViewKeepAlive(const ShadingRateViewKeepAlive&) = delete;
-            ShadingRateViewKeepAlive& operator=(const ShadingRateViewKeepAlive&) = delete;
-            ShadingRateViewKeepAlive(ShadingRateViewKeepAlive&&) = delete;
-            ShadingRateViewKeepAlive& operator=(ShadingRateViewKeepAlive&&) = delete;
-            VkDevice device = VK_NULL_HANDLE;
-            const VolkDeviceTable* table = nullptr;
-            VkImageView view = VK_NULL_HANDLE;
-            std::shared_ptr<void> texture;
-
-            ~ShadingRateViewKeepAlive()
-            {
-                if (table != nullptr && table->vkDestroyImageView != nullptr && device != VK_NULL_HANDLE &&
-                    view != VK_NULL_HANDLE)
-                {
-                    table->vkDestroyImageView(device, view, nullptr);
-                }
-#ifdef RACHIS_TESTING
-                if (view != VK_NULL_HANDLE)
-                {
-                    test::liveShadingRateViews().fetch_sub(1, std::memory_order_relaxed);
-                }
-#endif
-            }
-        };
-
-        struct ShadingRateAttachmentView final
-        {
-            VkImageView view = VK_NULL_HANDLE;
-            std::shared_ptr<void> keepAlive = {};
-        };
-
-        [[nodiscard]] Result<ShadingRateAttachmentView> createShadingRateAttachmentView(
-            VkDevice device, const VolkDeviceTable* table, VkImage image, std::shared_ptr<void> textureKeepAlive)
-        {
-            const VkImageViewCreateInfo viewInfo{
-                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
-                .pNext = {},
-                .flags = {},
-                .image = image,
-                .viewType = VK_IMAGE_VIEW_TYPE_2D,
-                .format = VK_FORMAT_R8_UINT,
-                .components = {},
-                .subresourceRange =
-                    {
-                        .aspectMask = VK_IMAGE_ASPECT_COLOR_BIT,
-                        .baseMipLevel = {},
-                        .levelCount = 1,
-                        .baseArrayLayer = {},
-                        .layerCount = 1,
-                    },
-            };
-            VkImageView view = VK_NULL_HANDLE;
-            const auto created = table->vkCreateImageView(device, &viewInfo, nullptr, &view);
-            if (created != VK_SUCCESS)
-            {
-                return std::unexpected(makeVulkanError(ErrorCode::outOfMemory, created, "vkCreateImageView"));
-            }
-            auto keepAlive = std::make_shared<ShadingRateViewKeepAlive>();
-            keepAlive->device = device;
-            keepAlive->table = table;
-            keepAlive->view = view;
-#ifdef RACHIS_TESTING
-            test::liveShadingRateViews().fetch_add(1, std::memory_order_relaxed);
-#endif
-            keepAlive->texture = std::move(textureKeepAlive);
-            return ShadingRateAttachmentView{
-                .view = view,
-                .keepAlive = std::move(keepAlive),
-            };
-        }
-
         [[nodiscard]] std::optional<VkMemoryBarrier2> makeRenderingSplitBarrier(const VulkanRenderingScope& scope,
                                                                                 bool readsShadingRateImage) noexcept
         {
@@ -2962,38 +2888,27 @@ namespace rachis::vulkan
             return valid;
         }
 
-        ShadingRateAttachmentView next;
-        if (source.has_value())
+        const auto view = source ? source->shadingRateView->view : VK_NULL_HANDLE;
+        if (scope.shadingRateView == view)
         {
-            auto& retained = commandBuffer.retained();
+            return {};
+        }
+        if (auto* retained = retainSink(commandBuffer); retained && source)
+        {
             try
             {
-                detail::reserveAdditional(retained, 1U);
+                retained->push_back(source->shadingRateView);
             }
             catch (const std::bad_alloc&)
             {
-                return std::unexpected(Error{
-                    ErrorCode::outOfMemory,
-                    0,
-                    "The shading-rate attachment view could not be retained.",
-                });
+                return std::unexpected(
+                    Error{ErrorCode::outOfMemory, 0, "The shading-rate image could not be retained."});
             }
-            auto textureKeepAlive =
-                retainSink(commandBuffer) != nullptr ? std::move(source->keepAlive) : std::shared_ptr<void>{};
-            auto created = createShadingRateAttachmentView(device_, table_, source->image, std::move(textureKeepAlive));
-            if (!created)
-            {
-                return std::unexpected(std::move(created.error()));
-            }
-            next = std::move(*created);
-            retained.push_back(next.keepAlive);
         }
-
         table_->vkCmdEndRendering(commandBuffer.native());
-        recordRenderingSplitBarrier(*table_, commandBuffer.native(), scope, next.view != VK_NULL_HANDLE);
+        recordRenderingSplitBarrier(*table_, commandBuffer.native(), scope, view != VK_NULL_HANDLE);
         preserveAttachmentContentsOnResume(scope);
-        scope.shadingRateView = next.view;
-        scope.shadingRateKeepAlive = std::move(next.keepAlive);
+        scope.shadingRateView = view;
         beginNativeRendering(commandBuffer, scope);
         return {};
     }

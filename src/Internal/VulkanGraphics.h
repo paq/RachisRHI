@@ -35,7 +35,6 @@ namespace rachis::vulkan
         std::optional<VkRenderingAttachmentInfo> depthAttachment;
         std::optional<VkRenderingAttachmentInfo> stencilAttachment;
         VkImageView shadingRateView = VK_NULL_HANDLE;
-        std::shared_ptr<void> shadingRateKeepAlive;
         bool scissorsEmpty = false;
     };
 

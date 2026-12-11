@@ -673,6 +673,8 @@ TEST_CASE("Vulkan command buffers keep backend shading-rate views alive until re
     });
     REQUIRE(upload.has_value());
     REQUIRE(device.writeBuffer(*upload, 0, imageData).has_value());
+    auto& liveViews = rachis::vulkan::test::liveShadingRateViews();
+    const auto baseline = liveViews.load();
     auto rateImage = device.createTexture({
         .width = imageWidth,
         .height = imageHeight,
@@ -684,8 +686,6 @@ TEST_CASE("Vulkan command buffers keep backend shading-rate views alive until re
     const auto flags = GENERATE(rachis::CommandPoolFlag::none, rachis::CommandPoolFlag::unretainedResources);
     const bool unretained = flags == rachis::CommandPoolFlag::unretainedResources;
     CAPTURE(unretained);
-    auto& liveViews = rachis::vulkan::test::liveShadingRateViews();
-    const auto baseline = liveViews.load();
     auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics, flags);
     REQUIRE(command.has_value());
     REQUIRE(device
@@ -758,21 +758,22 @@ TEST_CASE("Vulkan command buffers keep backend shading-rate views alive until re
     CHECK(liveViews.load() == baseline + 1);
     drawOnce();
     REQUIRE(device.setShadingRateImage(*command, *rateImage).has_value());
-    CHECK(liveViews.load() == baseline + 2);
+    CHECK(liveViews.load() == baseline + 1);
     drawOnce();
     REQUIRE(device.endRendering(*command).has_value());
-    CHECK(liveViews.load() == baseline + 2);
+    CHECK(liveViews.load() == baseline + 1);
 
     auto submitted = device.submit(std::move(*command));
     REQUIRE(submitted.has_value());
-    CHECK(liveViews.load() == baseline + 2);
+    CHECK(liveViews.load() == baseline + 1);
     REQUIRE(device.wait(*submitted).has_value());
-    CHECK(liveViews.load() == baseline);
+    CHECK(liveViews.load() == baseline + 1);
     const auto diagnostics = device.diagnosticCounts();
     CHECK(diagnostics.errors == 0);
     CHECK(diagnostics.corruptions == 0);
 
     REQUIRE(device.destroyTexture(*rateImage).has_value());
+    CHECK(liveViews.load() == baseline);
     REQUIRE(device.destroyBuffer(*upload).has_value());
     REQUIRE(device.destroyTextureView(*targetView).has_value());
     REQUIRE(device.destroyTexture(*target).has_value());
