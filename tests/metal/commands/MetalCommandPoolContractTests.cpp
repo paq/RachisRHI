@@ -226,7 +226,7 @@ TEST_CASE("Metal command-pool reset waits while a live recording's state lock is
     {
         std::jthread resetter;
         const auto held = native->lockRecordingState();
-        REQUIRE(held.ownsLock());
+        REQUIRE(held.owns_lock());
         resetter = std::jthread([&] {
             reset = device.resetCommandPool(*pool);
             resetReturned.store(true, std::memory_order_release);

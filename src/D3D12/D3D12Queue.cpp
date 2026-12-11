@@ -381,7 +381,7 @@ namespace rachis::d3d12
 
             [[nodiscard]] detail::RecordingStateLock lockRecordingState() const override
             {
-                return detail::RecordingStateLock::lockPool(owner_);
+                return owner_ ? detail::RecordingStateLock(owner_->mutex) : detail::RecordingStateLock{};
             }
 
             [[nodiscard]] CommandPoolState* owner() const noexcept

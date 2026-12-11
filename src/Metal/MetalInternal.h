@@ -954,7 +954,7 @@ namespace rachis::metal
 
         [[nodiscard]] detail::RecordingStateLock lockRecordingState() const override
         {
-            return detail::RecordingStateLock::lockPool(owner_);
+            return owner_ ? detail::RecordingStateLock(owner_->mutex) : detail::RecordingStateLock{};
         }
 
         [[nodiscard]] MetalCommandPoolState* owner() const noexcept
