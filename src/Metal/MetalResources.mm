@@ -1,3 +1,4 @@
+#include "Internal/TextureFormatRules.h"
 #include "Metal/MetalInternal.h"
 
 namespace rachis::metal
@@ -190,12 +191,6 @@ namespace rachis::metal
             return formats[index];
         }
 
-        [[nodiscard]] bool metalCubeCompatible(const rachis::TextureDesc& desc) noexcept
-        {
-            return desc.dimension == rachis::TextureDimension::texture2D && desc.width == desc.height &&
-                   desc.sampleCount == 1 && desc.depthOrArrayLayers >= 6 && desc.depthOrArrayLayers % 6 == 0;
-        }
-
         [[nodiscard]] MTLTextureType metalTextureType(const rachis::TextureDesc& desc) noexcept
         {
             switch (desc.dimension)
@@ -209,7 +204,7 @@ namespace rachis::metal
                 {
                     return desc.depthOrArrayLayers > 1 ? MTLTextureType2DMultisampleArray : MTLTextureType2DMultisample;
                 }
-                if (metalCubeCompatible(desc))
+                if (detail::cubeBackingEnabled(desc))
                 {
                     return desc.depthOrArrayLayers == 6 ? MTLTextureTypeCube : MTLTextureTypeCubeArray;
                 }
@@ -471,6 +466,12 @@ namespace rachis::metal
                                                               std::span<const rachis::FormatProperties> formats)
         {
             using namespace rachis;
+            if (desc.cubeCompatible.value_or(false) && !detail::cubeTextureShape(desc))
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "Cube-compatible textures require square single-sample 2D faces in groups of six."));
+            }
             if (auto valid = validateMetalTextureDescFields(desc); !valid)
             {
                 return valid;
@@ -676,7 +677,7 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument, "Cube views require a sampled square 2D texture."));
             }
             if ((desc.dimension == TextureViewDimension::cube || desc.dimension == TextureViewDimension::cubeArray) &&
-                !metalCubeCompatible(textureDesc))
+                !detail::cubeBackingEnabled(textureDesc))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "Cube views require a cube-compatible Metal texture backing."));

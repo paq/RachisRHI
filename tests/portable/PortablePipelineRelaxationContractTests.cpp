@@ -607,6 +607,24 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
         auto& device = *maybeDevice;
         const auto api = backend.desc.backend;
 
+        rachis::TextureDesc arrayDesc{.width = faceSize,
+                                      .height = faceSize,
+                                      .depthOrArrayLayers = 6,
+                                      .format = rachis::Format::rgba8Unorm,
+                                      .usage = rachis::TextureUsage::sampled,
+                                      .cubeCompatible = false};
+        auto array = device.createTexture(arrayDesc);
+        REQUIRE(array);
+        auto forbiddenCube =
+            device.createTextureView({.texture = *array, .dimension = rachis::TextureViewDimension::cube});
+        REQUIRE_FALSE(forbiddenCube);
+        CHECK(forbiddenCube.error().code == rachis::ErrorCode::invalidArgument);
+        REQUIRE(device.destroyTexture(*array));
+        arrayDesc.cubeCompatible = true;
+        arrayDesc.height = 2;
+        auto invalidCube = device.createTexture(arrayDesc);
+        REQUIRE_FALSE(invalidCube);
+        CHECK(invalidCube.error().code == rachis::ErrorCode::invalidArgument);
         auto texture = device.createTexture({
             .width = faceSize,
             .height = faceSize,
@@ -614,6 +632,7 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
             .format = rachis::Format::rgba8Unorm,
             .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::copyDestination,
             .label = "Cube faces",
+            .cubeCompatible = true,
         });
         INFO("createTexture: " << (texture ? std::string{} : texture.error().message));
         REQUIRE(texture.has_value());

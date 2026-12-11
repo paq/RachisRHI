@@ -846,14 +846,11 @@ TEST_CASE("swapchain images render, present, resize, and preserve ownership", "[
     auto submitted = device.submit(std::move(*command));
     REQUIRE(submitted.has_value());
     CHECK_FALSE(device.cancelSwapchainImage(*swapchain).has_value());
-    auto wrongPresentCommand = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
-    REQUIRE(wrongPresentCommand.has_value());
-    auto wrongPresentPoint = device.submit(std::move(*wrongPresentCommand));
-    REQUIRE(wrongPresentPoint.has_value());
-    auto wrongPresent = device.present(*swapchain, *wrongPresentPoint);
-    REQUIRE_FALSE(wrongPresent.has_value());
-    CHECK(wrongPresent.error().code == rachis::ErrorCode::invalidArgument);
-    auto presented = device.present(*swapchain, *submitted);
+    auto laterCommand = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+    REQUIRE(laterCommand.has_value());
+    auto laterPoint = device.submit(std::move(*laterCommand));
+    REQUIRE(laterPoint.has_value());
+    auto presented = device.present(*swapchain, *laterPoint);
     REQUIRE(presented.has_value());
 
     REQUIRE(device.resizeSwapchain(*swapchain, resizedWidth, resizedHeight).has_value());

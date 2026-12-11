@@ -408,6 +408,7 @@ namespace rachis::vulkan
             return left.dimension == right.dimension && left.width == right.width && left.height == right.height &&
                    left.depthOrArrayLayers == right.depthOrArrayLayers && left.mipLevels == right.mipLevels &&
                    left.sampleCount == right.sampleCount && left.format == right.format && left.usage == right.usage &&
+                   detail::cubeBackingEnabled(left) == detail::cubeBackingEnabled(right) &&
                    std::ranges::is_permutation(left.viewFormats, right.viewFormats);
         }
 
@@ -3967,6 +3968,13 @@ namespace rachis::vulkan
 
     Status VulkanResourceAllocator::validateTextureDesc(const TextureDesc& desc) const
     {
+        if (desc.cubeCompatible.value_or(false) && !detail::cubeTextureShape(desc))
+        {
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument,
+                      0,
+                      "Cube-compatible textures require square single-sample 2D faces in groups of six."});
+        }
         if (auto fieldRanges = validateTextureDescFieldRanges(desc); !fieldRanges)
         {
             return fieldRanges;
@@ -4041,8 +4049,7 @@ namespace rachis::vulkan
         {
             flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
         }
-        if (desc.dimension == TextureDimension::texture2D && desc.width == desc.height &&
-            desc.depthOrArrayLayers >= 6 && desc.depthOrArrayLayers % 6 == 0 && desc.sampleCount == 1)
+        if (detail::cubeBackingEnabled(desc))
         {
             flags |= VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT;
         }
@@ -5033,7 +5040,7 @@ namespace rachis::vulkan
                 });
             }
             if ((desc.dimension == TextureViewDimension::cube || desc.dimension == TextureViewDimension::cubeArray) &&
-                (desc.usage != TextureViewUsage::sampled || texture.width != texture.height))
+                (desc.usage != TextureViewUsage::sampled || !detail::cubeBackingEnabled(texture)))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,

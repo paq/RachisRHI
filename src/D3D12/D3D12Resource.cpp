@@ -686,6 +686,13 @@ namespace rachis::d3d12
                                                  const format::Info& info,
                                                  bool variableRateShadingTier2)
         {
+            if (desc.cubeCompatible.value_or(false) && !detail::cubeTextureShape(desc))
+            {
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument,
+                          0,
+                          "Cube-compatible textures require square single-sample 2D faces in groups of six."});
+            }
             auto valid = validateTextureShapeAndUsageFlags(desc);
             if (!valid)
             {

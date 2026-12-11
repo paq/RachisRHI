@@ -147,6 +147,10 @@ Shared buffers and textures move between two devices using the release/acquire b
 | **Direct3D 12** | No ownership transfer is needed; barriers record as ordinary `common` -> `common` transitions with the specified stages and accesses. |
 | **Metal** | Shared resources are not supported; every ownership transfer fails with `ErrorCode::invalidArgument`. |
 
+## Cube textures
+
+Set `TextureDesc::cubeCompatible` to `false` for an ordinary 2D array or `true` for square single-sample cube faces in groups of six. Omitting the field preserves automatic selection for existing callers.
+
 ## 1D textures on Metal
 
 Metal restricts 1D textures and 1D texture arrays in two ways:

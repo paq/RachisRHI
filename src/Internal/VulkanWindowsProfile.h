@@ -73,6 +73,7 @@ namespace rachis
         std::uint16_t apiMajor = 0;
         std::uint16_t apiMinor = 0;
         bool khrSurface = false;
+        bool extSwapchainColorspace = false;
         bool khrWin32Surface = false;
         bool khrWaylandSurface = false;
         bool khrXcbSurface = false;

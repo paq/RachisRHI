@@ -874,6 +874,30 @@ namespace rachis::metal
     namespace
     {
 
+        [[nodiscard]] std::optional<std::uint32_t> drawableSlot(const MetalSwapchainRecord& record,
+                                                                std::uint64_t resourceId)
+        {
+            std::optional<std::uint32_t> oldest;
+            for (std::uint32_t index = 0; index < metalDrawableCount(record.desc); ++index)
+            {
+                if (std::ranges::any_of(record.inFlight,
+                                        [&](const auto& present) { return present.imageIndex == index; }))
+                {
+                    continue;
+                }
+                const auto& slot = record.drawableSlots[index];
+                if (slot.lastAcquireId != 0 && slot.resourceId == resourceId)
+                {
+                    return index;
+                }
+                if (!oldest || slot.lastAcquireId < record.drawableSlots[*oldest].lastAcquireId)
+                {
+                    oldest = index;
+                }
+            }
+            return oldest;
+        }
+
         [[nodiscard]] Result<AcquiredSwapchainImage> publishAcquiredDrawable(MetalDeviceNative& native,
                                                                              MetalSwapchainRecord& record,
                                                                              SwapchainHandle swapchain,
@@ -887,6 +911,13 @@ namespace rachis::metal
             }
             const auto width = static_cast<std::uint32_t>(texture.width);
             const auto height = static_cast<std::uint32_t>(texture.height);
+            const auto resourceId = texture.gpuResourceID._impl;
+            const auto imageIndex = drawableSlot(record, resourceId);
+            if (!imageIndex)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::notReady, "All swapchain image slots are still in flight."));
+            }
             const auto acquireId = record.lastAcquireId + 1;
             MetalTextureRecord textureRecord{};
             textureRecord.owner = std::make_shared<MetalTextureOwner>();
@@ -968,6 +999,8 @@ namespace rachis::metal
             record.view = *viewHandle;
             record.formatView = formatViewHandle;
             record.acquired = true;
+            record.drawableSlots[*imageIndex] = {.resourceId = resourceId, .lastAcquireId = acquireId};
+            record.acquiredImageIndex = *imageIndex;
             record.lastAcquireId = acquireId;
             record.currentAcquireId.store(acquireId, std::memory_order_release);
             record.waitedDrawableToken.store(nullptr, std::memory_order_release);
@@ -979,7 +1012,7 @@ namespace rachis::metal
                 .initialLayout = TextureLayout::present,
                 .requiredFinalLayout = TextureLayout::present,
                 .contentsDefined = false,
-                .imageIndex = 0,
+                .imageIndex = *imageIndex,
                 .width = width,
                 .height = height,
                 .format = record.desc.format,
@@ -1196,6 +1229,7 @@ namespace rachis::metal
         discardMetalDrawableFetch(record.drawableFetch);
         record.leaseDroppedByHostClose = false;
         ++record.generation;
+        record.drawableSlots = {};
         record.submittedPresentationSequence = 0;
         record.presentationFeedback = std::move(feedback);
         if (auto* surface = native_->surfaces.find(record.surface);
@@ -1930,7 +1964,8 @@ namespace rachis::metal
             {
                 id<CAMetalDrawable> const drawable = record.drawable;
                 const auto submittedValue = timeline.nextValue;
-                record.inFlight.push_back(MetalInFlightPresent{.timelineValue = submittedValue, .drawable = drawable});
+                record.inFlight.push_back(MetalInFlightPresent{
+                    .imageIndex = record.acquiredImageIndex, .timelineValue = submittedValue, .drawable = drawable});
                 if (renderComplete.isValid())
                 {
                     auto& waited = native.timelines[metalQueueIndex(renderComplete.queueType())];

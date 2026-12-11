@@ -336,7 +336,8 @@ namespace rachis::d3d12
         {
             const bool cubeView =
                 desc.dimension == TextureViewDimension::cube || desc.dimension == TextureViewDimension::cubeArray;
-            if (cubeView && (desc.usage != TextureViewUsage::sampled || source.desc.width != source.desc.height))
+            if (cubeView && (desc.usage != TextureViewUsage::sampled || source.desc.width != source.desc.height ||
+                             !source.desc.cubeCompatible.value_or(true)))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,

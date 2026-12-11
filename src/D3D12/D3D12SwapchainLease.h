@@ -70,12 +70,12 @@ namespace rachis::d3d12
                     "Presentation requires the acquired image's completed command publication.",
                 });
             }
-            if (submittedPoint_ != renderComplete)
+            if (!coversSubmission(renderComplete))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
-                    "Presentation requires the exact timeline point that submitted the acquired image.",
+                    "Presentation requires a graphics timeline point at or after submission of the acquired image.",
                 });
             }
             return {};
@@ -85,12 +85,12 @@ namespace rachis::d3d12
         {
             const std::scoped_lock lock(mutex_);
             if (!acquired_ || recordedReferenceCount_ != 0 || pendingPublicationCount_ != 0 || !submitted_ ||
-                submittedPoint_ != renderComplete)
+                !coversSubmission(renderComplete))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidState,
                     0,
-                    "Presentation began without the acquired image's exact submitted timeline point.",
+                    "Presentation began without a timeline point covering the acquired image.",
                 });
             }
             acquired_ = false;
@@ -103,12 +103,12 @@ namespace rachis::d3d12
         {
             const std::scoped_lock lock(mutex_);
             if (!acquired_ || recordedReferenceCount_ != 0 || pendingPublicationCount_ != 0 || !submitted_ ||
-                submittedPoint_ != renderComplete)
+                !coversSubmission(renderComplete))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidState,
                     0,
-                    "Failed presentation cleanup requires the acquired image's exact submitted timeline point.",
+                    "Failed presentation cleanup requires a timeline point covering the acquired image.",
                 });
             }
             acquired_ = false;
@@ -122,6 +122,14 @@ namespace rachis::d3d12
 
     private:
         friend class SwapchainImageCommandReference;
+
+        [[nodiscard]] bool coversSubmission(TimelinePoint point) const noexcept
+        {
+            return point.isValid() && submittedPoint_.isValid() && point.queueType() == submittedPoint_.queueType() &&
+                   detail::TimelinePointAccess::deviceToken(point) ==
+                       detail::TimelinePointAccess::deviceToken(submittedPoint_) &&
+                   point.value() >= submittedPoint_.value();
+        }
 
         void releaseRecordedReference() noexcept
         {

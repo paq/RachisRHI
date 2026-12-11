@@ -22,7 +22,7 @@ namespace
 
 } // namespace
 
-TEST_CASE("D3D12 swapchain lease supports concurrent multi-submit and requires the latest timeline point",
+TEST_CASE("D3D12 swapchain lease supports concurrent multi-submit and accepts points covering the latest submission",
           "[size:small][rhi][d3d12][swapchain][lease]")
 {
     auto lease = std::make_shared<rachis::d3d12::SwapchainImageLeaseState>();
@@ -67,7 +67,11 @@ TEST_CASE("D3D12 swapchain lease supports concurrent multi-submit and requires t
     CHECK_FALSE(lease->beginPresentation(point1).has_value());
 
     REQUIRE(lease->validatePresentationPoint(point2).has_value());
-    REQUIRE(lease->beginPresentation(point2).has_value());
+    CHECK_FALSE(lease->validatePresentationPoint(makePoint(rachis::QueueType::graphics, 12, 2)));
+    CHECK_FALSE(lease->validatePresentationPoint(makePoint(rachis::QueueType::compute, 12)));
+    const auto later = makePoint(rachis::QueueType::graphics, 12);
+    REQUIRE(lease->validatePresentationPoint(later));
+    REQUIRE(lease->beginPresentation(later));
 
     REQUIRE(lease->acquire().has_value());
     REQUIRE(lease->cancel().has_value());
