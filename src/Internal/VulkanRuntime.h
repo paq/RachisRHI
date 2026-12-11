@@ -187,6 +187,7 @@ namespace rachis::vulkan
         bool sharedTextureHandles = false;
         bool sharedTimelineHandles = false;
         bool imageViewFormatSwizzle = true;
+        bool imageViewFormatReinterpretation = true;
         bool separateStencilMaskRef = true;
         std::uint32_t minVertexInputBindingStrideAlignment = 1;
         bool memoryBudget = false;

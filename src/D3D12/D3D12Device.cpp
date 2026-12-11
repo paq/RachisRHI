@@ -322,7 +322,21 @@ namespace rachis::d3d12
 
         [[nodiscard]] constexpr Format alternateViewFormat(Format value) noexcept
         {
-            return format::alternateView(value);
+            const auto srgb = format::alternateView(value);
+            if (srgb != Format::unknown)
+            {
+                return srgb;
+            }
+            const auto family = format::mutableResource(value);
+            for (std::size_t index = 1; family != DXGI_FORMAT_UNKNOWN && index < detail::formatCount; ++index)
+            {
+                const auto candidate = static_cast<Format>(index);
+                if (candidate != value && format::mutableResource(candidate) == family)
+                {
+                    return candidate;
+                }
+            }
+            return Format::unknown;
         }
 
         [[nodiscard]] constexpr DXGI_FORMAT mutableResourceFormat(Format value) noexcept

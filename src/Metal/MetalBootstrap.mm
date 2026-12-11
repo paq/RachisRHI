@@ -139,6 +139,7 @@ namespace rachis::metal
                                   rachis::FormatFeature::sampled | storageFeaturesForDevice(device, format) |
                                   rachis::FormatFeature::colorAttachment | rachis::FormatFeature::copySource |
                                   rachis::FormatFeature::copyDestination;
+            properties.features |= rachis::FormatFeature::viewFormatReinterpretation;
             properties.sampleCounts =
                 (!int32 || device.supports32BitMSAA) ? nonEmptySamples : rachis::SampleCountMask::x1;
             return properties;

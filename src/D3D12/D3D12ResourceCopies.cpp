@@ -1251,7 +1251,7 @@ namespace rachis::d3d12
             }
             const auto sourceInfo = format::info(source->desc.format);
             if (!sourceInfo.has_value() ||
-                !isTextureViewFormatCompatible(source->desc.format, destination->desc.format) ||
+                !rachis::detail::isSameOrSrgbFormat(source->desc.format, destination->desc.format) ||
                 source->desc.sampleCount != destination->desc.sampleCount)
             {
                 return std::unexpected(Error{

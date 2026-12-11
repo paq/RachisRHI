@@ -578,7 +578,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool copyCompatibleFormats(Format left, Format right) noexcept
         {
-            return left == right || isTextureViewFormatCompatible(left, right);
+            return left == right || rachis::detail::isSameOrSrgbFormat(left, right);
         }
 
         [[nodiscard]] bool anyAdjacentIntervalsOverlap(std::span<const BufferInterval> sortedByBeginning) noexcept

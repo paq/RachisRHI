@@ -4778,7 +4778,7 @@ TEST_CASE("C ABI texture view formats validate the list and render through a dec
     const std::array<std::uint32_t, 1> unorm{RACHIS_FORMAT_BGRA8_UNORM};
     const std::array<std::uint32_t, 1> unknownFormat{RACHIS_FORMAT_UNKNOWN};
     const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_S8_UINT + 1};
-    const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_RGBA8_UNORM};
+    const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_R16_FLOAT};
     {
         INFO("a count without a pointer");
         rejects(nullptr, 1, 0);
