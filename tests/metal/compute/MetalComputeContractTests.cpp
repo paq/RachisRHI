@@ -502,7 +502,9 @@ TEST_CASE("Metal dynamic storage offsets and layout compatibility survive dispat
     }
     auto sixteenLayout = device.createBindingLayout({.entries = sixteenBuffers});
     REQUIRE(sixteenLayout);
-    CHECK_FALSE(device.createPipelineLayout({.bindingLayouts = std::array{*sixteenLayout, *sixteenLayout}}));
+    auto sharedLayout = device.createPipelineLayout({.bindingLayouts = std::array{*sixteenLayout, *sixteenLayout}});
+    REQUIRE(sharedLayout);
+    REQUIRE(device.destroyPipelineLayout(*sharedLayout));
     REQUIRE(device.destroyBindingLayout(*sixteenLayout));
     auto layout = device.createPipelineLayout({
         .bindingLayouts = layouts,

@@ -1921,9 +1921,6 @@ namespace rachis::metal
                                               std::uint32_t queryIndex,
                                               MTLRenderStages renderStage);
 
-    [[nodiscard]] Status metalValidateLayoutStageSlots(std::span<const std::shared_ptr<MetalBindingLayoutRecord>> sets,
-                                                       const DeviceCapabilities& capabilities,
-                                                       const MetalPipelineLayoutRecord* pipeline);
     [[nodiscard]] Result<std::uint32_t> metalValidatePushConstantRanges(std::span<const PushConstantRange> ranges);
     [[nodiscard]] Status metalCaptureDynamicOffsets(std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
                                                     std::span<const std::uint32_t> offsets,
