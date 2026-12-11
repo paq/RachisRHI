@@ -182,8 +182,23 @@ namespace rachis::vulkan
         }
 
         VulkanQueueHandles queues{};
-        auto device =
-            createVulkanLogicalDevice(instance->table, *selected, instance->report, queues, desc.enableDeviceFault);
+        std::optional<std::vector<std::string>> required;
+#ifdef RACHIS_ENABLE_DLSS
+        required = ngxDeviceExtensions(desc, *instance, *selected);
+#endif
+        auto device = createVulkanLogicalDevice(instance->table,
+                                                *selected,
+                                                instance->report,
+                                                queues,
+                                                desc.enableDeviceFault,
+                                                required ? std::span<const std::string>(*required)
+                                                         : std::span<const std::string>{});
+        if (!device && required && !required->empty())
+        {
+            required.reset();
+            device =
+                createVulkanLogicalDevice(instance->table, *selected, instance->report, queues, desc.enableDeviceFault);
+        }
         if (!device)
         {
             return std::unexpected(std::move(device.error()));
@@ -225,6 +240,10 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(initialized.error()));
         }
+#ifdef RACHIS_ENABLE_DLSS
+        if (required)
+            backend->initializeDlss(desc);
+#endif
         return std::unique_ptr<detail::BackendDevice>(std::move(backend));
     }
 

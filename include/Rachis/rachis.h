@@ -582,6 +582,14 @@ extern "C"
                                                const char* message,
                                                void* user_data);
 
+    enum
+    {
+        RACHIS_DLSS_ENGINE_CUSTOM,
+        RACHIS_DLSS_ENGINE_UNREAL,
+        RACHIS_DLSS_ENGINE_UNITY,
+        RACHIS_DLSS_ENGINE_OMNIVERSE
+    };
+
     typedef struct rachis_device_desc
     {
         uint32_t struct_size;
@@ -597,6 +605,11 @@ extern "C"
         const char* engine_name;
         rachis_diagnostic_callback diagnostic_callback;
         void* diagnostic_user_data;
+        uint32_t enable_dlss;
+        uint32_t dlss_engine_type;
+        const char* dlss_project_id;
+        const char* dlss_data_path;
+        const char* dlss_engine_version;
     } rachis_device_desc;
 
     typedef struct rachis_device_capabilities
@@ -653,9 +666,9 @@ extern "C"
         uint32_t max_mesh_total_workgroups;
         uint32_t max_draw_indirect_count;
         uint32_t independent_front_and_back_stencil_reference;
+        uint32_t dlss;
         uint32_t unclipped_depth;
         uint32_t attachmentless_sample_counts;
-        uint32_t reserved2;
     } rachis_device_capabilities;
 
     typedef struct rachis_format_properties

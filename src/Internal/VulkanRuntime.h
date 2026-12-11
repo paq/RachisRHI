@@ -29,6 +29,7 @@ namespace rachis::vulkan
         bool validationRequested = false;
         bool validationMissing = false;
         bool debugUtils = false;
+        bool ngxExtensions = false;
 
         VulkanInstanceInfo() = default;
         VulkanInstanceInfo(VulkanInstanceInfo&& other) noexcept;
@@ -256,7 +257,13 @@ namespace rachis::vulkan
                                                              const VulkanPhysicalDeviceRecord& record,
                                                              const VulkanInstanceReport& instanceReport,
                                                              VulkanQueueHandles& queues,
-                                                             bool enableDeviceFault);
+                                                             bool enableDeviceFault,
+                                                             std::span<const std::string> additionalExtensions = {});
+#ifdef RACHIS_ENABLE_DLSS
+    std::optional<std::vector<std::string>> ngxDeviceExtensions(const DeviceDesc&,
+                                                                const VulkanInstanceInfo&,
+                                                                const VulkanPhysicalDeviceRecord&);
+#endif
 
     inline constexpr std::uint32_t maxVariableArrayDescriptorReserve = 1024;
 

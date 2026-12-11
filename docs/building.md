@@ -236,4 +236,6 @@ If your parent project defines any of these targets **before** adding RachisRHI,
 
 On Windows and Linux, configure with `-DRACHIS_ENABLE_DLSS=ON` to download the pinned NVIDIA SDK and link NGX. The default is off. Windows builds use the DLL version of the MSVC runtime. The SDK supports x86-64 and ARM64.
 
+Set `DeviceDesc::enableDlss` and supply the application’s NGX project ID, engine type, engine version and writable UTF-8 data directory in `dlssProjectId`, `dlssEngineType`, `dlssEngineVersion` and `dlssDataPath`. The C descriptor exposes the corresponding snake-case fields in ABI version 9. After device creation, check `DeviceCapabilities::dlss` or `rachis_device_capabilities.dlss` to see whether NGX reports Super Resolution available on the selected device.
+
 When packaging a DLSS application, copy the release runtime from the installed Rachis `bin` directory beside the executable: `nvngx_dlss.dll` on Windows or `libnvidia-ngx-dlss.so.310.9.16` on Linux. SDK integration alone leaves the device's `dlss` capability false until NGX initializes on a supported device.

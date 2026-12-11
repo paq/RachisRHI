@@ -6,6 +6,11 @@
 #include "Internal/VulkanDiagnostics.h"
 #include "Internal/VulkanLinuxProfile.h"
 
+#ifdef RACHIS_ENABLE_DLSS
+#include "Internal/DlssIdentity.h"
+#include <nvsdk_ngx_vk.h>
+#endif
+
 #include <algorithm>
 #include <bit>
 #include <cstdlib>
@@ -719,6 +724,7 @@ namespace rachis::vulkan
         validationRequested = other.validationRequested;
         validationMissing = other.validationMissing;
         debugUtils = other.debugUtils;
+        ngxExtensions = other.ngxExtensions;
         return *this;
     }
 
@@ -1091,6 +1097,57 @@ namespace rachis::vulkan
         return std::unexpected(selectionError(VulkanSelectionFailure::loaderUnavailable, message.str()));
     }
 
+#ifdef RACHIS_ENABLE_DLSS
+    namespace
+    {
+        std::optional<std::vector<std::string>> ngxExtensions(const DeviceDesc& desc,
+                                                              const std::vector<VkExtensionProperties>& available,
+                                                              VkInstance instance,
+                                                              VkPhysicalDevice physical)
+        {
+            const auto path = detail::ngxDataPath(desc);
+            if (path.empty())
+                return std::nullopt;
+            NVSDK_NGX_FeatureDiscoveryInfo info{};
+            info.SDKVersion = NVSDK_NGX_Version_API;
+            info.FeatureID = NVSDK_NGX_Feature_SuperSampling;
+            info.Identifier.IdentifierType = NVSDK_NGX_Application_Identifier_Type_Project_Id;
+            info.Identifier.v.ProjectDesc = {desc.dlssProjectId.c_str(),
+                                             static_cast<NVSDK_NGX_EngineType>(desc.dlssEngineType),
+                                             desc.dlssEngineVersion.c_str()};
+            info.ApplicationDataPath = path.c_str();
+            std::uint32_t count = 0;
+            VkExtensionProperties* required = nullptr;
+            const std::scoped_lock lock(detail::ngxMutex);
+            const auto result = physical == VK_NULL_HANDLE
+                                    ? NVSDK_NGX_VULKAN_GetFeatureInstanceExtensionRequirements(&info, &count, &required)
+                                    : NVSDK_NGX_VULKAN_GetFeatureDeviceExtensionRequirements(
+                                          instance, physical, &info, &count, &required);
+            if (NVSDK_NGX_FAILED(result) || (count && !required))
+                return std::nullopt;
+            std::vector<std::string> names;
+            for (std::uint32_t index = 0; index < count; ++index)
+            {
+                if (!hasExtension(available, required[index].extensionName))
+                    return std::nullopt;
+                names.emplace_back(required[index].extensionName);
+            }
+            return names;
+        }
+    } // namespace
+
+    std::optional<std::vector<std::string>> ngxDeviceExtensions(const DeviceDesc& desc,
+                                                                const VulkanInstanceInfo& instance,
+                                                                const VulkanPhysicalDeviceRecord& record)
+    {
+        if (!instance.ngxExtensions || record.properties.vendorID != 0x10de)
+            return std::nullopt;
+        const auto available = deviceExtensions(instance.table, record.physical);
+        if (!available)
+            return std::nullopt;
+        return ngxExtensions(desc, *available, instance.instance, record.physical);
+    }
+#endif
     Result<VulkanInstanceInfo> createVulkanInstance(const DeviceDesc& desc)
     {
         auto loader = acquireVulkanLoader();
@@ -1132,6 +1189,16 @@ namespace rachis::vulkan
         selection.enumeratePortability = portabilityPolicy.enumeratePortabilityBit;
         selection.extensions = selectInstanceExtensions(
             info, portabilityPolicy.enablePortabilityEnumeration, haveValidationFeatures && info.validationRequested);
+#ifdef RACHIS_ENABLE_DLSS
+        const auto required = ngxExtensions(desc, *extensions, VK_NULL_HANDLE, VK_NULL_HANDLE);
+        if (required)
+        {
+            info.ngxExtensions = true;
+            for (const auto& name : *required)
+                if (std::ranges::find(selection.extensions, std::string_view(name)) == selection.extensions.end())
+                    selection.extensions.push_back(name.c_str());
+        }
+#endif
         auto validationPlan = resolveValidationLayerPlan(info.validationRequested, desc, *layers);
         if (!validationPlan)
         {
@@ -2929,7 +2996,8 @@ namespace rachis::vulkan
                                                const VulkanPhysicalDeviceRecord& record,
                                                const VulkanInstanceReport& instanceReport,
                                                VulkanQueueHandles& queues,
-                                               bool enableDeviceFault)
+                                               bool enableDeviceFault,
+                                               std::span<const std::string> additionalExtensions)
     {
         if (auto valid = validateLogicalDevicePrerequisites(instanceTable, record, instanceReport); !valid)
         {
@@ -2942,7 +3010,10 @@ namespace rachis::vulkan
         queues.presentWaitEnabled = selection.presentWait;
         queues.retireOnSubmissionFence = record.moltenVk;
         const auto queueInfos = uniqueQueueCreateInfos(record.queues);
-        const auto enabledExtensions = selectDeviceExtensions(record, selection);
+        auto enabledExtensions = selectDeviceExtensions(record, selection);
+        for (const auto& name : additionalExtensions)
+            if (std::ranges::find(enabledExtensions, std::string_view(name)) == enabledExtensions.end())
+                enabledExtensions.push_back(name.c_str());
 
         LogicalDeviceFeatureChain chain{};
         chainPresentationAndFaultFeatures(chain, selection);
