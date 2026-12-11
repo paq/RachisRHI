@@ -176,11 +176,11 @@ namespace rachis::vulkan
         [[nodiscard]] Status retainQueryUse(VulkanCommandBuffer& commandBuffer,
                                             const std::shared_ptr<QueryPoolRecord>& pool,
                                             const std::shared_ptr<void>& destination = {});
-        void writeTimestampSlot(VkCommandBuffer command,
+        void writeTimestampSlot(VulkanTrackedCommand command,
                                 VkQueryPool pool,
                                 std::uint32_t queryIndex,
                                 VkPipelineStageFlags2 stage) const noexcept;
-        void resetSlots(VkCommandBuffer command,
+        void resetSlots(VulkanTrackedCommand command,
                         VkQueryPool pool,
                         std::uint32_t firstQuery,
                         std::uint32_t queryCount) const noexcept;

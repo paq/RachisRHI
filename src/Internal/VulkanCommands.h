@@ -246,6 +246,11 @@ namespace rachis::vulkan
         }
         [[nodiscard]] VulkanCommandEntry* release() noexcept;
         [[nodiscard]] VulkanTrackedCommand native() const noexcept;
+        void setPendingRenderCommands(VulkanRenderCommands* pending) noexcept
+        {
+            pendingRender_ = pending;
+            nativeDebugDepth_ = debugState().groupDepth;
+        }
         [[nodiscard]] Status validateReset(bool requireIndividualOptIn) const;
         [[nodiscard]] Status resetRecording();
         void clearRecordingState() noexcept;
@@ -293,6 +298,8 @@ namespace rachis::vulkan
     private:
         void abandon() noexcept;
 
+        VulkanRenderCommands* pendingRender_ = nullptr;
+        std::uint32_t nativeDebugDepth_ = 0;
         std::shared_ptr<VulkanCommandPoolState> owner_;
         VulkanCommandEntry* entry_ = nullptr;
         std::vector<std::shared_ptr<void>> retained_;

@@ -2458,7 +2458,7 @@ namespace rachis::vulkan
 #endif
         recordBarrierLayoutTransitionsLocked(command, *textures);
         const auto dependency = barrierDependencyInfo(*globals, buffers->native, textures->native);
-        table_->vkCmdPipelineBarrier2(command, &dependency);
+        command.pipelineBarrier(table_->vkCmdPipelineBarrier2, dependency);
         return {};
     }
 
@@ -2537,7 +2537,7 @@ namespace rachis::vulkan
         captureAliasBarriers(deactivate, activate.srcStageMask, activate.dstStageMask, activate.dstAccessMask);
 #endif
         const auto dependency = barrierDependencyInfo(std::span(&deactivate, 1), std::span(&activate, 1), {});
-        table_->vkCmdPipelineBarrier2(command, &dependency);
+        command.pipelineBarrier(table_->vkCmdPipelineBarrier2, dependency);
         if (retained != nullptr)
         {
             retainAliasKeepAlives(before->keepAlive, after->keepAlive, *retained);
@@ -2650,7 +2650,7 @@ namespace rachis::vulkan
         }
         noteBarrierOldLayoutLocked(command, *after, activate.subresourceRange, activate.oldLayout);
         stageLayout(command, *after, activate.subresourceRange, activate.newLayout, activation.layoutAfter);
-        table_->vkCmdPipelineBarrier2(command, &dependency);
+        command.pipelineBarrier(table_->vkCmdPipelineBarrier2, dependency);
         return {};
     }
 

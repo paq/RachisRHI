@@ -560,6 +560,7 @@ namespace
         VkShaderStageFlags stageFlags = 0;
         std::uint32_t offset = 0;
         std::uint32_t size = 0;
+        std::byte firstByte{};
     };
 
     struct RecordedQueryResetCall final
@@ -613,6 +614,10 @@ namespace
         VkCommandBuffer command = VK_NULL_HANDLE;
         std::uint32_t colorCount = 0;
         VkAttachmentLoadOp firstColorLoadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        VkAttachmentStoreOp depthStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        VkAttachmentStoreOp stencilStore = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+        VkAttachmentLoadOp depthLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
+        VkAttachmentLoadOp stencilLoad = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         VkAttachmentStoreOp firstColorStoreOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
         bool hasDepth = false;
         bool hasStencil = false;
@@ -1025,6 +1030,16 @@ namespace
             call.firstColorLoadOp = pRenderingInfo->pColorAttachments[0].loadOp;
             call.firstColorStoreOp = pRenderingInfo->pColorAttachments[0].storeOp;
         }
+        if (pRenderingInfo->pDepthAttachment)
+        {
+            call.depthStore = pRenderingInfo->pDepthAttachment->storeOp;
+            call.depthLoad = pRenderingInfo->pDepthAttachment->loadOp;
+        }
+        if (pRenderingInfo->pStencilAttachment)
+        {
+            call.stencilStore = pRenderingInfo->pStencilAttachment->storeOp;
+            call.stencilLoad = pRenderingInfo->pStencilAttachment->loadOp;
+        }
         gMock->beginRenderings.push_back(call);
         gMock->timelineEvents.push_back({.kind = CommandOpKind::beginRendering, .command = commandBuffer});
     }
@@ -1039,13 +1054,14 @@ namespace
                                                     VkShaderStageFlags stageFlags,
                                                     std::uint32_t offset,
                                                     std::uint32_t size,
-                                                    const void*)
+                                                    const void* bytes)
     {
         gMock->pushConstants.push_back({
             .command = commandBuffer,
             .stageFlags = stageFlags,
             .offset = offset,
             .size = size,
+            .firstByte = *static_cast<const std::byte*>(bytes),
         });
         gMock->timelineEvents.push_back({.kind = CommandOpKind::pushConstants, .command = commandBuffer});
     }
@@ -2453,7 +2469,9 @@ TEST_CASE("Vulkan graphics encoder and pipeline manager guard depthBiasClamp, pu
             .storeOperation = rachis::StoreOperation::discard,
         },
     };
-    REQUIRE(graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = colorAttachments}).has_value());
+    auto storedColor = colorAttachments;
+    storedColor.front().storeOperation = rachis::StoreOperation::store;
+    REQUIRE(graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = storedColor}).has_value());
     REQUIRE(mock.beginRenderings.size() == 1);
 
     CHECK(mock.beginRenderings[0].firstColorStoreOp == VK_ATTACHMENT_STORE_OP_STORE);
@@ -2582,6 +2600,77 @@ TEST_CASE("Vulkan graphics encoder and pipeline manager guard depthBiasClamp, pu
     REQUIRE(graphicsNoClamp.endRendering(vkCb).has_value());
     CHECK(vkCb.graphicsState().renderingOwner == nullptr);
     vkCb.queryState().activePipelineStatistics.reset();
+
+    mock.beginRenderings.clear();
+    REQUIRE(graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = colorAttachments}));
+    REQUIRE(graphicsNoClamp.setShadingRateImage(vkCb, {}));
+    REQUIRE(graphicsNoClamp.endRendering(vkCb));
+    REQUIRE(mock.beginRenderings.size() == 1);
+    CHECK(mock.beginRenderings[0].firstColorStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE);
+
+    mock.beginRenderings.clear();
+    mock.pushConstants.clear();
+    REQUIRE(graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = colorAttachments}));
+    vkCb.graphicsState().pipelineOwner = gfxPipe;
+    pushData.fill(std::byte{0x5a});
+    REQUIRE(graphicsNoClamp.setGraphicsPushConstants(vkCb, rachis::ShaderStage::vertex, 16, pushData));
+    pushData.fill(std::byte{0});
+    REQUIRE(graphicsNoClamp.setShadingRateImage(vkCb, *vrsTex));
+    REQUIRE(mock.beginRenderings.size() == 1);
+    CHECK(mock.beginRenderings[0].firstColorStoreOp == VK_ATTACHMENT_STORE_OP_STORE);
+    REQUIRE(mock.pushConstants.size() == 1);
+    CHECK(mock.pushConstants[0].firstByte == std::byte{0x5a});
+    REQUIRE(graphicsNoClamp.setShadingRateImage(vkCb, {}));
+    REQUIRE(graphicsNoClamp.endRendering(vkCb));
+    REQUIRE(mock.beginRenderings.size() == 3);
+    CHECK(mock.beginRenderings[1].hasShadingRateAttachment);
+    CHECK(mock.beginRenderings[1].firstColorLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+    CHECK(mock.beginRenderings[1].firstColorStoreOp == VK_ATTACHMENT_STORE_OP_STORE);
+    CHECK_FALSE(mock.beginRenderings[2].hasShadingRateAttachment);
+    CHECK(mock.beginRenderings[2].firstColorLoadOp == VK_ATTACHMENT_LOAD_OP_LOAD);
+    CHECK(mock.beginRenderings[2].firstColorStoreOp == VK_ATTACHMENT_STORE_OP_DONT_CARE);
+
+    const auto dsImage = resources.adoptSwapchainImage(fakeHandle<VkImage>(0x4005),
+                                                       {.width = 64,
+                                                        .height = 64,
+                                                        .format = rachis::Format::d24UnormS8Uint,
+                                                        .usage = rachis::TextureUsage::depthStencil});
+    REQUIRE(dsImage);
+    const auto dsView = resources.createTextureView({.texture = *dsImage,
+                                                     .usage = rachis::TextureViewUsage::depthStencil,
+                                                     .format = rachis::Format::d24UnormS8Uint,
+                                                     .aspect = rachis::TextureAspect::depth});
+    REQUIRE(dsView);
+    for (const bool split : {false, true})
+    {
+        for (const bool discardStencil : {false, true})
+        {
+            const auto stencilOp = discardStencil ? rachis::StoreOperation::discard : rachis::StoreOperation::store;
+            const rachis::DepthStencilAttachment ds{.view = *dsView,
+                                                    .depthLoadOperation = rachis::LoadOperation::clear,
+                                                    .depthStoreOperation = rachis::StoreOperation::discard,
+                                                    .stencilLoadOperation = rachis::LoadOperation::clear,
+                                                    .stencilStoreOperation = stencilOp};
+            mock.beginRenderings.clear();
+            REQUIRE(
+                graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = storedColor, .depthStencilAttachment = ds}));
+            if (split)
+                REQUIRE(graphicsNoClamp.setShadingRateImage(vkCb, *vrsTex));
+            REQUIRE(graphicsNoClamp.endRendering(vkCb));
+            REQUIRE(mock.beginRenderings.size() == (split ? 2 : 1));
+            if (split)
+            {
+                CHECK(mock.beginRenderings.front().depthStore == VK_ATTACHMENT_STORE_OP_STORE);
+                CHECK(mock.beginRenderings.front().stencilStore == VK_ATTACHMENT_STORE_OP_STORE);
+                CHECK(mock.beginRenderings.back().depthLoad == VK_ATTACHMENT_LOAD_OP_LOAD);
+                CHECK(mock.beginRenderings.back().stencilLoad == VK_ATTACHMENT_LOAD_OP_LOAD);
+            }
+            CHECK(mock.beginRenderings.back().depthStore == VK_ATTACHMENT_STORE_OP_DONT_CARE);
+            CHECK(mock.beginRenderings.back().stencilStore ==
+                  (discardStencil ? VK_ATTACHMENT_STORE_OP_DONT_CARE : VK_ATTACHMENT_STORE_OP_STORE));
+            CHECK(mock.beginRenderings.back().firstColorStoreOp == VK_ATTACHMENT_STORE_OP_STORE);
+        }
+    }
 
     REQUIRE(
         graphicsNoClamp.beginRendering(vkCb, {.colorAttachments = colorAttachments, .fixedShadingRateImage = true}));
@@ -3357,7 +3446,7 @@ TEST_CASE("Vulkan push constants name the enabled stages of composite layout ran
         rachis::vulkan::validation_detail::mergePushConstantRangesPerStage(pipeline->pushConstantRanges);
     vkCb.computeState().pipelineOwner = pipeline;
     vkCb.graphicsState().pipelineOwner = pipeline;
-    vkCb.graphicsState().renderingOwner = std::make_shared<int>(1);
+    vkCb.graphicsState().renderingOwner = std::make_shared<rachis::vulkan::VulkanRenderingScope>();
 
     std::array<std::byte, 16> pushData{};
     REQUIRE(baselineGraphics.setComputePushConstants(vkCb, 0, pushData).has_value());

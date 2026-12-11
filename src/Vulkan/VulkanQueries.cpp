@@ -295,7 +295,7 @@ namespace rachis::vulkan
         }
 
         void emitProfileLabel(const VulkanInstanceTable* instanceTable,
-                              VkCommandBuffer command,
+                              VulkanTrackedCommand command,
                               const DebugMarkerDesc& desc) noexcept
         {
             if (command == VK_NULL_HANDLE || instanceTable == nullptr ||
@@ -317,7 +317,7 @@ namespace rachis::vulkan
                 label.color[2] = desc.color->blue;
                 label.color[3] = desc.color->alpha;
             }
-            instanceTable->vkCmdBeginDebugUtilsLabelEXT(command, &label);
+            command.debugLabel(instanceTable->vkCmdBeginDebugUtilsLabelEXT, label);
         }
 
     } // namespace
@@ -827,7 +827,7 @@ namespace rachis::vulkan
             commandBuffer.native(), pool->pool, active.endQueryIndex, VK_PIPELINE_STAGE_2_BOTTOM_OF_PIPE_BIT);
         if (instanceTable_ != nullptr && instanceTable_->vkCmdEndDebugUtilsLabelEXT != nullptr)
         {
-            instanceTable_->vkCmdEndDebugUtilsLabelEXT(commandBuffer.native());
+            commandBuffer.native().emit(instanceTable_->vkCmdEndDebugUtilsLabelEXT);
         }
         --debug.groupDepth;
         active = {};
@@ -1097,7 +1097,7 @@ namespace rachis::vulkan
                                ? static_cast<VkQueryControlFlags>(VK_QUERY_CONTROL_PRECISE_BIT)
                                : static_cast<VkQueryControlFlags>(0);
         commandBuffer.recordQuerySlotWriteWithoutLocalReset((*pool)->submittedState, queryIndex);
-        table_->vkCmdBeginQuery(commandBuffer.native(), (*pool)->pool, queryIndex, flags);
+        commandBuffer.native().emit(table_->vkCmdBeginQuery, (*pool)->pool, queryIndex, flags);
         state.activeOcclusion = detail::ActiveQuery{
             .queryPool = queryPool,
             .queryIndex = queryIndex,
@@ -1125,7 +1125,7 @@ namespace rachis::vulkan
         {
             return tracked;
         }
-        table_->vkCmdEndQuery(commandBuffer.native(), pool->pool, active.queryIndex);
+        commandBuffer.native().emit(table_->vkCmdEndQuery, pool->pool, active.queryIndex);
         state.activeOcclusion.reset();
         return {};
     }
@@ -1257,10 +1257,10 @@ namespace rachis::vulkan
         {
             commandBuffer.recordQuerySlotWriteWithoutLocalReset((*pool)->submittedState, queryIndex);
         }
-        table_->vkCmdBeginQuery(commandBuffer.native(), (*pool)->pool, queryIndex, 0);
+        commandBuffer.native().emit(table_->vkCmdBeginQuery, (*pool)->pool, queryIndex, 0);
         if ((*pool)->primitivesPool != VK_NULL_HANDLE)
         {
-            table_->vkCmdBeginQuery(commandBuffer.native(), (*pool)->primitivesPool, queryIndex, 0);
+            commandBuffer.native().emit(table_->vkCmdBeginQuery, (*pool)->primitivesPool, queryIndex, 0);
         }
         state.activePipelineStatistics = detail::ActiveQuery{
             .queryPool = queryPool,
@@ -1299,9 +1299,9 @@ namespace rachis::vulkan
         }
         if (pool->primitivesPool != VK_NULL_HANDLE)
         {
-            table_->vkCmdEndQuery(commandBuffer.native(), pool->primitivesPool, active.queryIndex);
+            commandBuffer.native().emit(table_->vkCmdEndQuery, pool->primitivesPool, active.queryIndex);
         }
-        table_->vkCmdEndQuery(commandBuffer.native(), pool->pool, active.queryIndex);
+        commandBuffer.native().emit(table_->vkCmdEndQuery, pool->pool, active.queryIndex);
         state.activePipelineStatistics.reset();
         return {};
     }
@@ -1535,7 +1535,7 @@ namespace rachis::vulkan
         return {};
     }
 
-    void VulkanQueryManager::writeTimestampSlot(VkCommandBuffer command,
+    void VulkanQueryManager::writeTimestampSlot(VulkanTrackedCommand command,
                                                 VkQueryPool pool,
                                                 std::uint32_t queryIndex,
                                                 VkPipelineStageFlags2 stage) const noexcept
@@ -1545,10 +1545,10 @@ namespace rachis::vulkan
         {
             return;
         }
-        table_->vkCmdWriteTimestamp2(command, stage, pool, queryIndex);
+        command.emit(table_->vkCmdWriteTimestamp2, stage, pool, queryIndex);
     }
 
-    void VulkanQueryManager::resetSlots(VkCommandBuffer command,
+    void VulkanQueryManager::resetSlots(VulkanTrackedCommand command,
                                         VkQueryPool pool,
                                         std::uint32_t firstQuery,
                                         std::uint32_t queryCount) const noexcept
@@ -1558,7 +1558,7 @@ namespace rachis::vulkan
         {
             return;
         }
-        table_->vkCmdResetQueryPool(command, pool, firstQuery, queryCount);
+        command.emit(table_->vkCmdResetQueryPool, pool, firstQuery, queryCount);
     }
 
     Result<VulkanResourceAllocator::ResolvedBindingBuffer> VulkanQueryManager::copyResults(

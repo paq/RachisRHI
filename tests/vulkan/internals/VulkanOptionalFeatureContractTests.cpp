@@ -4528,7 +4528,7 @@ TEST_CASE("Vulkan multi-draw indirect, counted indirect, and native buffer align
         auto gfxPipe = std::make_shared<rachis::vulkan::VulkanNativePipeline>();
         gfxPipe->pipeline = fakeVk<VkPipeline>(0xE001);
         gfxPipe->layout = fakeVk<VkPipelineLayout>(0xE002);
-        vkCb.graphicsState().renderingOwner = std::make_shared<int>(1);
+        vkCb.graphicsState().renderingOwner = std::make_shared<rachis::vulkan::VulkanRenderingScope>();
         vkCb.graphicsState().pipelineOwner = gfxPipe;
         vkCb.graphicsState().viewportCount = 1;
         vkCb.graphicsState().scissorCount = 1;
@@ -4632,7 +4632,7 @@ TEST_CASE("Vulkan multi-draw indirect, counted indirect, and native buffer align
         meshPipe->pipeline = fakeVk<VkPipeline>(0xE021);
         meshPipe->layout = fakeVk<VkPipelineLayout>(0xE022);
         meshPipe->mesh = true;
-        vkCb.graphicsState().renderingOwner = std::make_shared<int>(1);
+        vkCb.graphicsState().renderingOwner = std::make_shared<rachis::vulkan::VulkanRenderingScope>();
         vkCb.graphicsState().pipelineOwner = meshPipe;
         vkCb.graphicsState().viewportCount = 1;
         vkCb.graphicsState().scissorCount = 1;
@@ -4808,7 +4808,7 @@ TEST_CASE("Vulkan multi-draw indirect, counted indirect, and native buffer align
         pipe->setLayouts = {nativeLayout->setLayout};
         pipe->setDynamicCounts = {nativeLayout->dynamicBufferCount};
         pipe->setRequired = {1};
-        vkCb.graphicsState().renderingOwner = std::make_shared<int>(1);
+        vkCb.graphicsState().renderingOwner = std::make_shared<rachis::vulkan::VulkanRenderingScope>();
         vkCb.graphicsState().pipelineOwner = pipe;
         vkCb.graphicsState().boundBindingSets = {false};
         vkCb.computeState().pipelineOwner = pipe;

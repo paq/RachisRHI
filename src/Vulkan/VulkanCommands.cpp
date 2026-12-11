@@ -159,7 +159,7 @@ namespace rachis::vulkan
         }
 
         void emitLabel(const VulkanCommandPoolState& pool,
-                       VkCommandBuffer command,
+                       VulkanTrackedCommand command,
                        const DebugMarkerDesc& desc,
                        bool beginGroup) noexcept
         {
@@ -183,11 +183,11 @@ namespace rachis::vulkan
             }
             if (beginGroup && pool.cmdBeginDebugUtilsLabel != nullptr)
             {
-                pool.cmdBeginDebugUtilsLabel(command, &label);
+                command.debugLabel(pool.cmdBeginDebugUtilsLabel, label);
             }
             else if (!beginGroup && pool.cmdInsertDebugUtilsLabel != nullptr)
             {
-                pool.cmdInsertDebugUtilsLabel(command, &label);
+                command.debugLabel(pool.cmdInsertDebugUtilsLabel, label);
             }
         }
 
@@ -286,7 +286,9 @@ namespace rachis::vulkan
 
     VulkanTrackedCommand VulkanCommandBuffer::native() const noexcept
     {
-        return entry_ != nullptr ? entry_->tracked() : VulkanTrackedCommand{};
+        auto command = entry_ != nullptr ? entry_->tracked() : VulkanTrackedCommand{};
+        command.pending = pendingRender_;
+        return command;
     }
 
     Status VulkanCommandBuffer::validateReset(bool requireIndividualOptIn) const
@@ -382,6 +384,7 @@ namespace rachis::vulkan
 
     void VulkanCommandBuffer::clearRecordingState() noexcept
     {
+        pendingRender_ = nullptr;
         if (owner_ != nullptr && owner_->resources != nullptr)
         {
             owner_->resources->discardCommandLayouts(native());
@@ -569,6 +572,8 @@ namespace rachis::vulkan
             return;
         }
 
+        if (pendingRender_)
+            debugState().groupDepth = nativeDebugDepth_;
         rollBackVulkanAccelerationStructurePublications(accelerationStructurePublications_);
         commandUses_.reset();
         std::vector<std::shared_ptr<void>> retiredRetained;
@@ -1071,7 +1076,7 @@ namespace rachis::vulkan
         if (owner->pool != VK_NULL_HANDLE && native->native() != VK_NULL_HANDLE &&
             owner->cmdEndDebugUtilsLabel != nullptr)
         {
-            owner->cmdEndDebugUtilsLabel(native->native());
+            native->native().emit(owner->cmdEndDebugUtilsLabel);
         }
         --state.groupDepth;
         return {};

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Internal/VulkanRenderCommands.h"
 #include "Internal/VulkanValidationHelpers.h"
 
 #include <functional>
@@ -70,6 +71,56 @@ namespace rachis::vulkan
     {
         VkCommandBuffer handle = VK_NULL_HANDLE;
         CommandLayoutState* state = nullptr;
+        VulkanRenderCommands* pending = nullptr;
+
+        template<class F, class... Args>
+        void emit(F function, Args... args) const noexcept
+        {
+            VulkanRenderCommands::emit(pending, handle, function, args...);
+        }
+
+        void pipelineBarrier(PFN_vkCmdPipelineBarrier2 fn, const VkDependencyInfo& info) const noexcept
+        {
+            if (!pending)
+            {
+                fn(handle, &info);
+                return;
+            }
+            emit(
+                [fn,
+                 flags = info.dependencyFlags,
+                 m = info.memoryBarrierCount,
+                 b = info.bufferMemoryBarrierCount,
+                 i = info.imageMemoryBarrierCount](VkCommandBuffer cb,
+                                                   const VkMemoryBarrier2* memory,
+                                                   const VkBufferMemoryBarrier2* buffers,
+                                                   const VkImageMemoryBarrier2* images) {
+                    const VkDependencyInfo saved{.sType = VK_STRUCTURE_TYPE_DEPENDENCY_INFO,
+                                                 .pNext = nullptr,
+                                                 .dependencyFlags = flags,
+                                                 .memoryBarrierCount = m,
+                                                 .pMemoryBarriers = memory,
+                                                 .bufferMemoryBarrierCount = b,
+                                                 .pBufferMemoryBarriers = buffers,
+                                                 .imageMemoryBarrierCount = i,
+                                                 .pImageMemoryBarriers = images};
+                    fn(cb, &saved);
+                },
+                std::span(info.pMemoryBarriers, info.memoryBarrierCount),
+                std::span(info.pBufferMemoryBarriers, info.bufferMemoryBarrierCount),
+                std::span(info.pImageMemoryBarriers, info.imageMemoryBarrierCount));
+        }
+
+        void debugLabel(PFN_vkCmdBeginDebugUtilsLabelEXT fn, VkDebugUtilsLabelEXT label) const noexcept
+        {
+            emit(
+                [fn, label](VkCommandBuffer cb, const char* name) {
+                    auto saved = label;
+                    saved.pLabelName = name;
+                    fn(cb, &saved);
+                },
+                std::span(label.pLabelName, std::strlen(label.pLabelName) + 1));
+        }
 
         operator VkCommandBuffer() const noexcept
         {

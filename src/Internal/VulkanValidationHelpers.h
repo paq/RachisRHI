@@ -320,16 +320,6 @@ namespace rachis::vulkan::validation_detail
         return {};
     }
 
-    [[nodiscard]] constexpr StoreOperation effectiveRenderingStoreOperation(StoreOperation requested,
-                                                                            bool shadingRateImageMayChange) noexcept
-    {
-        if (shadingRateImageMayChange && requested == StoreOperation::discard)
-        {
-            return StoreOperation::store;
-        }
-        return requested;
-    }
-
     enum class ColorClearNumericType : std::uint8_t
     {
         floatingPoint,
