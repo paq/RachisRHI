@@ -249,6 +249,8 @@ namespace rachis::vulkan
                 resource = {};
             std::shared_ptr<void> keepAlive = {};
             VkBuffer buffer = VK_NULL_HANDLE;
+            bool immutableSampler = false;
+            std::shared_ptr<void> samplerKeepAlive;
             VkBufferView texelView = VK_NULL_HANDLE;
             VkImageView imageView = VK_NULL_HANDLE;
             VkImageLayout shaderLayout = VK_IMAGE_LAYOUT_GENERAL;

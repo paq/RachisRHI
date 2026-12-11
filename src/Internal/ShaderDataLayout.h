@@ -1068,9 +1068,8 @@ namespace rachis::shader_tool
                         type = "uniformTexelBuffer";
                         break;
                     }
-                    return std::unexpected("The resource '" + name +
-                                           "' combines a texture and a sampler, which RachisRHI cannot bind. Declare "
-                                           "a texture and a sampler and combine them in the shader.");
+                    type = "combinedTextureSampler";
+                    break;
                 case opTypeImage: {
                     const auto dim = element->operands.at(1);
                     if (dim == imageDimBuffer)

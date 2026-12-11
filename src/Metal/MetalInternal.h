@@ -9,6 +9,7 @@
 #import <dispatch/dispatch.h>
 
 #include "Common/AcquireDeadline.h"
+#include "Common/CombinedBindings.h"
 #include "Common/HandleTable.h"
 #include "Common/MonotonicIdentitySource.h"
 #include "Common/TimedMutex.h"
@@ -424,6 +425,7 @@ namespace rachis::metal
 
     struct MetalBindingLayoutRecord final
     {
+        detail::CombinedBindings combined;
         std::vector<std::vector<SamplerHandle>> immutableHandles;
         std::map<std::uint32_t, std::vector<std::shared_ptr<MetalSamplerOwner>>> immutableSamplers;
         std::vector<BindingLayoutEntry> entries;

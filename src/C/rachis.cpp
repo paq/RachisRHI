@@ -598,7 +598,7 @@ namespace
     [[nodiscard]] constexpr bool validBindingType(std::uint32_t type) noexcept
     {
         return type <= RACHIS_BINDING_SAMPLER || type == RACHIS_BINDING_UNIFORM_TEXEL_BUFFER ||
-               type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER;
+               type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER || type == RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER;
     }
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
@@ -1334,9 +1334,21 @@ namespace
             {
                 return invalidHandle(error);
             }
-            writes.push_back({.binding = value.binding,
-                              .arrayElement = value.array_element,
-                              .resource = rachis::TextureViewHandle{view->native}});
+            if (value.sampler != 0)
+            {
+                const auto* sampler = findToken(device.tokens, value.sampler, TokenKind::sampler);
+                if (!sampler)
+                    return invalidHandle(error);
+                writes.push_back(
+                    {.binding = value.binding,
+                     .arrayElement = value.array_element,
+                     .resource = rachis::CombinedTextureSampler{.view = rachis::TextureViewHandle{view->native},
+                                                                .sampler = rachis::SamplerHandle{sampler->native}}});
+            }
+            else
+                writes.push_back({.binding = value.binding,
+                                  .arrayElement = value.array_element,
+                                  .resource = rachis::TextureViewHandle{view->native}});
         }
         for (const auto& value : samplers)
         {
@@ -3305,7 +3317,8 @@ extern "C"
                 }
                 if (!validArray(value.immutable_samplers, value.immutable_sampler_count) ||
                     (value.immutable_sampler_count &&
-                     (value.type != RACHIS_BINDING_SAMPLER || value.immutable_sampler_count != value.count)))
+                     ((value.type != RACHIS_BINDING_SAMPLER && value.type != RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER) ||
+                      value.immutable_sampler_count != value.count)))
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid immutable sampler array");
                 std::span<const rachis::SamplerHandle> handles;
                 if (value.immutable_sampler_count)

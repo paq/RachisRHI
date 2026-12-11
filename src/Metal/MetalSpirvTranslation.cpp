@@ -1,4 +1,5 @@
 #include "Internal/MetalSpirvTranslation.h"
+#include "Common/CombinedBindings.h"
 
 #include <spirv_msl.hpp>
 
@@ -322,7 +323,7 @@ namespace rachis::metal
                 case MetalArgumentClass::combinedImageSampler: {
                     auto sampler = reflected.binding;
                     sampler.type = ShaderResourceType::sampler;
-                    sampler.binding ^= 0x80000000U;
+                    sampler.binding = detail::companionSamplerBinding(sampler.binding);
                     if (std::ranges::any_of(bindings, [&](const auto& candidate) {
                             return candidate.binding.set == sampler.set && candidate.binding.binding == sampler.binding;
                         }))

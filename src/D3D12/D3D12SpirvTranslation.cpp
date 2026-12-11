@@ -1,4 +1,5 @@
 #include "D3D12/D3D12SpirvTranslation.h"
+#include "Common/CombinedBindings.h"
 
 #include <spirv_hlsl.hpp>
 
@@ -201,9 +202,7 @@ namespace rachis::d3d12
                                    [](const sc::Resource&, const sc::SPIRType& base) -> Result<ShaderResourceType> {
                                        if (base.image.dim == spv::DimBuffer)
                                            return ShaderResourceType::uniformTexelBuffer;
-                                       return std::unexpected(translationError(
-                                           ErrorCode::invalidArgument,
-                                           "Combined image samplers require a separate texture and sampler."));
+                                       return ShaderResourceType::sampledTexture;
                                    });
                 !status)
                 return std::unexpected(std::move(status.error()));
@@ -246,6 +245,20 @@ namespace rachis::d3d12
                 !status)
             {
                 return std::unexpected(std::move(status.error()));
+            }
+            for (const auto& resource : resources.sampled_images)
+            {
+                if (compiler.get_type(resource.base_type_id).image.dim == spv::DimBuffer)
+                    continue;
+                const auto set = compiler.get_decoration(resource.id, spv::DecorationDescriptorSet);
+                const auto binding = compiler.get_decoration(resource.id, spv::DecorationBinding);
+                auto count = arrayCount(compiler.get_type(resource.type_id));
+                if (!count)
+                    return std::unexpected(std::move(count.error()));
+                bindings.push_back({.set = set,
+                                    .binding = detail::companionSamplerBinding(binding),
+                                    .type = ShaderResourceType::sampler,
+                                    .count = *count});
             }
             std::ranges::sort(bindings,
                               [](const ShaderBindingRequirement& left, const ShaderBindingRequirement& right) {
@@ -767,6 +780,25 @@ namespace rachis::d3d12
                 mapping.desc_set = remap.set;
                 mapping.binding = remap.binding;
                 mapping.cbv = mapping.srv = mapping.uav = mapping.sampler = {remap.set, remap.shaderRegister};
+                compiler.add_hlsl_resource_binding(mapping);
+            }
+            for (const auto& resource : compiler.get_shader_resources(active).sampled_images)
+            {
+                if (compiler.get_type(resource.base_type_id).image.dim == spv::DimBuffer)
+                    continue;
+                const auto set = compiler.get_decoration(resource.id, spv::DecorationDescriptorSet);
+                const auto binding = compiler.get_decoration(resource.id, spv::DecorationBinding);
+                const auto reg = [&](std::uint32_t slot) {
+                    const auto remap = std::ranges::find_if(
+                        remaps, [&](const auto& item) { return item.set == set && item.binding == slot; });
+                    return remap == remaps.end() ? slot : remap->shaderRegister;
+                };
+                sc::HLSLResourceBinding mapping{};
+                mapping.stage = *model;
+                mapping.desc_set = set;
+                mapping.binding = binding;
+                mapping.srv = {set, reg(binding)};
+                mapping.sampler = {set, reg(detail::companionSamplerBinding(binding))};
                 compiler.add_hlsl_resource_binding(mapping);
             }
             sc::HLSLResourceBinding pushBinding{};

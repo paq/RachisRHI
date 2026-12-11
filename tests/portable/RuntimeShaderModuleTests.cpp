@@ -711,6 +711,101 @@ TEST_CASE("Metal runtime SPIR-V indexes a variable descriptor array", RACHIS_RUN
     }
 }
 
+TEST_CASE("Combined texture sampler bindings sample with immutable and writable samplers", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    for (const auto& spec : runtimeBackends())
+    {
+        CAPTURE(spec.name);
+        auto created = createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable)
+            continue;
+        REQUIRE(created);
+        auto& device = *created;
+        auto shader = device.createShaderModule(
+            spirvModule(ShaderStage::compute, spirvBytes(spirv::combinedCompute), "Combined sampling"));
+        if (!shader)
+            FAIL(shader.error().message);
+        auto image = device.createTexture({.width = 1,
+                                           .height = 1,
+                                           .format = Format::rgba8Unorm,
+                                           .usage = TextureUsage::sampled | TextureUsage::renderTarget});
+        REQUIRE(image);
+        auto target = device.createTextureView({.texture = *image, .usage = TextureViewUsage::renderTarget});
+        auto view = device.createTextureView({.texture = *image});
+        REQUIRE(target);
+        REQUIRE(view);
+        auto command = rachis::test::acquireCommandBuffer(device, QueueType::graphics);
+        REQUIRE(command);
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *image,
+                                       .stagesAfter = PipelineStage::renderTarget,
+                                       .accessAfter = Access::renderTarget,
+                                       .layoutAfter = TextureLayout::renderTarget}));
+        const std::array clear{
+            ColorAttachment{.view = *target, .loadOperation = LoadOperation::clear, .clearValue = {0, 1, 0, 1}}};
+        REQUIRE(device.beginRendering(*command, {.colorAttachments = clear}));
+        REQUIRE(device.endRendering(*command));
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *image,
+                                       .stagesBefore = PipelineStage::renderTarget,
+                                       .stagesAfter = PipelineStage::computeShader,
+                                       .accessBefore = Access::renderTarget,
+                                       .accessAfter = Access::shaderResource,
+                                       .layoutBefore = TextureLayout::renderTarget,
+                                       .layoutAfter = TextureLayout::shaderResource}));
+        auto point = device.submit(std::move(*command));
+        REQUIRE(point);
+        REQUIRE(device.wait(*point));
+        for (bool immutable : {false, true})
+        {
+            CAPTURE(immutable);
+            auto sampler = device.createSampler({});
+            REQUIRE(sampler);
+            const std::array samplers{*sampler};
+            const std::array entries{
+                BindingLayoutEntry{.binding = 4,
+                                   .type = BindingType::combinedTextureSampler,
+                                   .visibility = ShaderStage::compute,
+                                   .immutableSamplers = immutable ? std::span<const SamplerHandle>{samplers}
+                                                                  : std::span<const SamplerHandle>{}},
+                BindingLayoutEntry{
+                    .binding = 7, .type = BindingType::storageBuffer, .visibility = ShaderStage::compute}};
+            auto layout = device.createBindingLayout({.entries = entries});
+            if (!layout)
+                FAIL(layout.error().message);
+            const std::array layouts{*layout};
+            auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
+            REQUIRE(pipelineLayout);
+            auto pipeline = device.createComputePipeline({.layout = *pipelineLayout, .computeShader = *shader});
+            if (!pipeline)
+                FAIL(pipeline.error().message);
+            const std::array sizes{BindingPoolSize{BindingType::combinedTextureSampler, 1},
+                                   BindingPoolSize{BindingType::storageBuffer, 1}};
+            auto pool = device.createBindingPool({.maxBindingSets = 1, .sizes = sizes});
+            REQUIRE(pool);
+            auto output = createComputeOutput(device);
+            if (immutable)
+                REQUIRE(device.destroySampler(*sampler));
+            const std::array writes{
+                BindingWrite{.binding = 4,
+                             .resource = immutable ? BindingResource{*view}
+                                                   : BindingResource{CombinedTextureSampler{*view, *sampler}}},
+                BindingWrite{.binding = 7, .resource = BufferBinding{.buffer = output}}};
+            auto set = device.createBindingSet({.layout = *layout, .writes = writes, .pool = *pool});
+            if (!set)
+                FAIL(set.error().message);
+            REQUIRE(device.updateBindingSet(*set, std::span(writes).first(1)));
+            if (!immutable)
+                REQUIRE(device.destroySampler(*sampler));
+            const auto values = dispatchAndRead(device, *pipeline, *set, output);
+            for (std::uint32_t i = 0; i < values.size(); ++i)
+                CHECK(values[i] == 255 + i);
+            CHECK(device.diagnosticCounts().errors == 0);
+        }
+    }
+}
+
 TEST_CASE("Runtime SPIR-V reads and writes typed buffer views", RACHIS_RUNTIME_SHADER_TAGS)
 {
     using namespace rachis;

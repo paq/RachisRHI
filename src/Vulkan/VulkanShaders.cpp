@@ -44,7 +44,8 @@ namespace rachis::vulkan
                    type == ShaderResourceType::storageTexture || type == ShaderResourceType::sampler ||
                    type == ShaderResourceType::accelerationStructure || type == ShaderResourceType::minMipFeedback ||
                    type == ShaderResourceType::mipRegionUsedFeedback ||
-                   type == ShaderResourceType::uniformTexelBuffer || type == ShaderResourceType::storageTexelBuffer;
+                   type == ShaderResourceType::uniformTexelBuffer || type == ShaderResourceType::storageTexelBuffer ||
+                   type == ShaderResourceType::combinedTextureSampler;
         }
 
         [[nodiscard]] constexpr bool pushConstantRequirementsOverlap(
@@ -3221,7 +3222,7 @@ namespace rachis::vulkan
                 const auto image = module.types.find(shape.element->element);
                 if (image != module.types.end() && image->second.imageDimension == 5) // SPIR-V DimBuffer
                     return ShaderResourceType::uniformTexelBuffer;
-                return ShaderResourceType::sampledTexture;
+                return ShaderResourceType::combinedTextureSampler;
             }
             case TypeInfo::Kind::image:
                 if (shape.element->imageDimension == 5)
