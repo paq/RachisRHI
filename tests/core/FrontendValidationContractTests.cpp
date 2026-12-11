@@ -1812,8 +1812,7 @@ TEST_CASE("Device frontend validates binding layouts and pools while preserving 
     checkInvalidLayout(std::array{BindingLayoutEntry{.visibility = static_cast<ShaderStage>(1U << 15U)}});
     checkInvalidLayout(std::array{BindingLayoutEntry{.flags = static_cast<BindingFlag>(1U << 7U)}});
     checkInvalidLayout(std::array{BindingLayoutEntry{.type = static_cast<BindingType>(99)}});
-    checkInvalidLayout(
-        std::array{BindingLayoutEntry{.binding = std::numeric_limits<std::uint32_t>::max(), .count = 2}});
+
     checkInvalidLayout(std::array{BindingLayoutEntry{.count = rachis::unboundedBindingCount}});
     checkInvalidLayout(std::array{BindingLayoutEntry{.count = 4, .flags = BindingFlag::variableDescriptorCount}});
     checkInvalidLayout(std::array{BindingLayoutEntry{
@@ -1906,6 +1905,9 @@ TEST_CASE("Device frontend validates binding layouts and pools while preserving 
         REQUIRE(metalDevice->destroyBindingLayout(*emptyLayout).has_value());
     }
 #endif
+    const std::array lastLogicalBinding{
+        BindingLayoutEntry{.binding = std::numeric_limits<std::uint32_t>::max(), .count = 2}};
+    CHECK(device.createBindingLayout({.entries = lastLogicalBinding}).has_value());
 }
 
 TEST_CASE("Device frontend admits update-after-bind entries only for array types without dynamic buffers",

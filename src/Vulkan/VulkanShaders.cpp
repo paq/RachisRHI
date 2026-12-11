@@ -46,42 +46,6 @@ namespace rachis::vulkan
                    type == ShaderResourceType::mipRegionUsedFeedback;
         }
 
-        [[nodiscard]] constexpr std::size_t shaderResourceClass(ShaderResourceType type) noexcept
-        {
-            switch (type)
-            {
-            case ShaderResourceType::uniformBuffer:
-                return 0;
-            case ShaderResourceType::readOnlyStorageBuffer:
-            case ShaderResourceType::sampledTexture:
-            case ShaderResourceType::accelerationStructure:
-                return 1;
-            case ShaderResourceType::storageBuffer:
-            case ShaderResourceType::storageTexture:
-            case ShaderResourceType::minMipFeedback:
-            case ShaderResourceType::mipRegionUsedFeedback:
-                return 2;
-            default:
-                return 3;
-            }
-        }
-
-        [[nodiscard]] constexpr bool bindingRequirementsOverlap(const ShaderBindingRequirement& left,
-                                                                const ShaderBindingRequirement& right) noexcept
-        {
-            if (left.set != right.set || shaderResourceClass(left.type) != shaderResourceClass(right.type))
-            {
-                return false;
-            }
-            const auto leftEnd = left.count == unboundedBindingCount
-                                     ? std::numeric_limits<std::uint64_t>::max()
-                                     : static_cast<std::uint64_t>(left.binding) + left.count;
-            const auto rightEnd = right.count == unboundedBindingCount
-                                      ? std::numeric_limits<std::uint64_t>::max()
-                                      : static_cast<std::uint64_t>(right.binding) + right.count;
-            return left.binding < rightEnd && right.binding < leftEnd;
-        }
-
         [[nodiscard]] constexpr bool pushConstantRequirementsOverlap(
             const ShaderPushConstantRequirement& left, const ShaderPushConstantRequirement& right) noexcept
         {
@@ -155,9 +119,7 @@ namespace rachis::vulkan
 
         [[nodiscard]] constexpr bool isValidInterfaceBinding(const ShaderBindingRequirement& binding) noexcept
         {
-            return binding.set < maxBindingSets && isValidShaderResourceType(binding.type) && binding.count != 0 &&
-                   (binding.count == unboundedBindingCount ||
-                    binding.binding <= std::numeric_limits<std::uint32_t>::max() - (binding.count - 1));
+            return binding.set < maxBindingSets && isValidShaderResourceType(binding.type) && binding.count != 0;
         }
 
         [[nodiscard]] Status validateInterfaceBindings(std::span<const ShaderBindingRequirement> bindings)
@@ -174,15 +136,14 @@ namespace rachis::vulkan
                     });
                 }
                 const auto conflictsWithBinding = [&](const ShaderBindingRequirement& existing) {
-                    return (existing.set == binding.set && existing.binding == binding.binding) ||
-                           bindingRequirementsOverlap(existing, binding);
+                    return existing.set == binding.set && existing.binding == binding.binding;
                 };
                 if (std::ranges::any_of(bindings.first(index), conflictsWithBinding))
                 {
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,
                         0,
-                        "Shader-interface bindings must be unique and non-overlapping within each register class.",
+                        "Shader-interface bindings must be unique within each set.",
                     });
                 }
             }

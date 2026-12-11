@@ -349,22 +349,6 @@ namespace rachis::d3d12
             }
         }
 
-        [[nodiscard]] constexpr bool bindingRequirementsOverlap(const ShaderBindingRequirement& left,
-                                                                const ShaderBindingRequirement& right) noexcept
-        {
-            if (left.set != right.set || shaderResourceClass(left.type) != shaderResourceClass(right.type))
-            {
-                return false;
-            }
-            const auto leftEnd = left.count == unboundedBindingCount
-                                     ? std::numeric_limits<std::uint64_t>::max()
-                                     : static_cast<std::uint64_t>(left.binding) + left.count;
-            const auto rightEnd = right.count == unboundedBindingCount
-                                      ? std::numeric_limits<std::uint64_t>::max()
-                                      : static_cast<std::uint64_t>(right.binding) + right.count;
-            return left.binding < rightEnd && right.binding < leftEnd;
-        }
-
         [[nodiscard]] constexpr bool pushConstantRequirementsOverlap(
             const ShaderPushConstantRequirement& left, const ShaderPushConstantRequirement& right) noexcept
         {
@@ -407,15 +391,14 @@ namespace rachis::d3d12
                 }
                 const bool conflictsWithEarlierBinding =
                     std::ranges::any_of(bindings.first(index), [&binding](const ShaderBindingRequirement& existing) {
-                        return (existing.set == binding.set && existing.binding == binding.binding) ||
-                               bindingRequirementsOverlap(existing, binding);
+                        return existing.set == binding.set && existing.binding == binding.binding;
                     });
                 if (conflictsWithEarlierBinding)
                 {
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,
                         0,
-                        "Shader-interface bindings must be unique and non-overlapping within each register class.",
+                        "Shader-interface bindings must be unique within each set.",
                     });
                 }
             }
@@ -1335,8 +1318,10 @@ namespace rachis::d3d12
                 planEntries[setIndex].reserve(layouts[setIndex].entries.size());
                 for (const auto& entry : layouts[setIndex].entries)
                 {
+                    auto nativeEntry = entry.entry;
+                    nativeEntry.binding = entry.shaderRegister;
                     planEntries[setIndex].push_back(RootSignatureSlotEntryInput{
-                        .entry = entry.entry,
+                        .entry = nativeEntry,
                         .descriptorOffset = entry.descriptorOffset,
                     });
                 }
@@ -1359,7 +1344,7 @@ namespace rachis::d3d12
                 ranges.push_back(D3D12_DESCRIPTOR_RANGE1{
                     .RangeType = entry.rangeType,
                     .NumDescriptors = entry.entry.count,
-                    .BaseShaderRegister = entry.entry.binding,
+                    .BaseShaderRegister = entry.shaderRegister,
                     .RegisterSpace = static_cast<UINT>(setIndex),
                     .Flags = flags,
                     .OffsetInDescriptorsFromTableStart = offset,
@@ -1616,6 +1601,11 @@ namespace rachis::d3d12
             record->pushConstantRootParameter = rootParameters.pushConstantRootParameter;
             record->drawIndexRootParameter = rootParameters.drawIndexRootParameter;
             record->slots = std::move(rootParameters.slots);
+            for (std::size_t set = 0; set < layouts.size(); ++set)
+                for (const auto& entry : layouts[set].entries)
+                    if (entry.entry.binding != entry.shaderRegister)
+                        record->remaps.push_back(
+                            {static_cast<std::uint32_t>(set), entry.entry.binding, entry.shaderRegister});
 
             auto serialized = serializeRootSignature(rootParameters.parameters);
             if (!serialized)
@@ -2637,34 +2627,42 @@ namespace rachis::d3d12
         }
 
         [[nodiscard]] Result<std::shared_ptr<const ShaderBytecode>> getOrCompileSpirvVariant(
-            const ShaderModuleRecord& module, const SpecializationSet& merged)
+            const ShaderModuleRecord& module,
+            const SpecializationSet& merged,
+            const std::vector<D3D12RegisterRemap>& remaps)
         {
             auto& spirv = *module.spirv;
+            const auto key = std::pair{merged, remaps};
             {
                 const std::scoped_lock cacheLock(spirv.cacheMutex);
-                if (const auto found = spirv.specializedBytecodes.find(merged);
-                    found != spirv.specializedBytecodes.end())
+                if (const auto found = spirv.specializedBytecodes.find(key); found != spirv.specializedBytecodes.end())
                 {
                     return found->second;
                 }
             }
-            auto compiled = compileSpirvToDxil(
-                spirv.words, spirv.entryPoint, module.stage, merged, pushConstantRegister, pushConstantRegisterSpace);
+            auto compiled = compileSpirvToDxil(spirv.words,
+                                               spirv.entryPoint,
+                                               module.stage,
+                                               merged,
+                                               pushConstantRegister,
+                                               pushConstantRegisterSpace,
+                                               remaps);
             if (!compiled)
             {
                 return std::unexpected(std::move(compiled.error()));
             }
             auto owned = std::make_shared<const ShaderBytecode>(std::move(*compiled));
             const std::scoped_lock cacheLock(spirv.cacheMutex);
-            const auto [it, inserted] = spirv.specializedBytecodes.emplace(merged, std::move(owned));
+            const auto [it, inserted] = spirv.specializedBytecodes.emplace(key, std::move(owned));
             static_cast<void>(inserted);
             return it->second;
         }
 
         [[nodiscard]] Status applyPipelineSpecialization(std::span<std::shared_ptr<ShaderModuleRecord>* const> stages,
-                                                         std::span<const SpecializationConstant> pipelineValues)
+                                                         std::span<const SpecializationConstant> pipelineValues,
+                                                         const PipelineLayoutRecord& layout)
         {
-            if (pipelineValues.empty())
+            if (pipelineValues.empty() && layout.remaps.empty())
             {
                 return {};
             }
@@ -2740,11 +2738,15 @@ namespace rachis::d3d12
                         stage.specializationConstants, *normalized, [&](std::uint32_t id) {
                             return findSpirvSpecConstant(*stage.spirv, id) != nullptr;
                         });
-                    if (merged == stage.specializationConstants)
-                    {
+                    std::vector<D3D12RegisterRemap> remaps;
+                    for (const auto& mapping : layout.remaps)
+                        if (std::ranges::any_of(stage.shaderInterface.bindings, [&](const auto& b) {
+                                return b.set == mapping.set && b.binding == mapping.binding;
+                            }))
+                            remaps.push_back(mapping);
+                    if (merged == stage.specializationConstants && remaps == stage.spirv->defaultRemaps)
                         continue;
-                    }
-                    auto dxil = getOrCompileSpirvVariant(stage, merged);
+                    auto dxil = getOrCompileSpirvVariant(stage, merged, remaps);
                     if (!dxil)
                     {
                         return std::unexpected(std::move(dxil.error()));
@@ -2867,17 +2869,36 @@ namespace rachis::d3d12
                     return std::unexpected(std::move(matched.error()));
                 }
             }
+            // Module compilation sees only the active bindings. Pipeline creation accounts for entries from other
+            // stages.
+            std::array<std::array<std::uint64_t, 4>, maxBindingSets> nextRegister{};
+            std::vector<D3D12RegisterRemap> remaps;
+            for (const auto& binding : reflection->bindings)
+            {
+                auto& next = nextRegister[binding.set][shaderResourceClass(binding.type)];
+                const auto base = std::max<std::uint64_t>(binding.binding, next);
+                if (base > std::numeric_limits<std::uint32_t>::max() ||
+                    (binding.count != unboundedBindingCount &&
+                     base + binding.count - 1 > std::numeric_limits<std::uint32_t>::max()))
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "The packed shader register range overflows."});
+                if (base != binding.binding)
+                    remaps.push_back({binding.set, binding.binding, static_cast<std::uint32_t>(base)});
+                next = base + binding.count;
+            }
             auto dxil = compileSpirvToDxil(reflection->words,
                                            reflection->entryPoint,
                                            desc.stage,
                                            *defaults,
                                            pushConstantRegister,
-                                           pushConstantRegisterSpace);
+                                           pushConstantRegisterSpace,
+                                           remaps);
             if (!dxil)
             {
                 return std::unexpected(std::move(dxil.error()));
             }
             auto spirvState = std::make_shared<D3D12SpirvModuleState>();
+            spirvState->defaultRemaps = std::move(remaps);
             spirvState->words = std::move(reflection->words);
             spirvState->entryPoint = std::move(reflection->entryPoint);
             spirvState->declaredConstants = std::move(reflection->declaredConstants);
@@ -3468,7 +3489,8 @@ namespace rachis::d3d12
         }
         {
             const std::array<std::shared_ptr<ShaderModuleRecord>*, 1> stages{&resolved->shader};
-            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants, *resolved->layout);
+                !applied)
             {
                 return std::unexpected(std::move(applied.error()));
             }
@@ -4912,7 +4934,8 @@ namespace rachis::d3d12
                 &resolved->taskShader,
                 &resolved->meshShader,
             };
-            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants); !applied)
+            if (auto applied = applyPipelineSpecialization(stages, desc.specializationConstants, *resolved->layout);
+                !applied)
             {
                 return std::unexpected(std::move(applied.error()));
             }

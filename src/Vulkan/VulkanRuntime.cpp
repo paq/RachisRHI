@@ -2123,6 +2123,8 @@ namespace rachis::vulkan
             if (record.report.khrPortabilitySubset)
             {
                 record.imageViewFormatSwizzle = features.portabilitySubset.imageViewFormatSwizzle == VK_TRUE;
+                record.imageViewFormatReinterpretation =
+                    features.portabilitySubset.imageViewFormatReinterpretation == VK_TRUE;
                 record.separateStencilMaskRef = features.portabilitySubset.separateStencilMaskRef == VK_TRUE;
             }
 #endif

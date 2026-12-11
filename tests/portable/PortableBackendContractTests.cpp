@@ -3129,8 +3129,9 @@ TEST_CASE("Portable samplers, binding layouts, pools, and sets enforce capacity 
         rachis::BindingLayoutEntry{1, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 4},
         rachis::BindingLayoutEntry{3, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 1},
     };
-    CHECK(device.createBindingLayout({.entries = overlappingArrayBindings}).error().code ==
-          rachis::ErrorCode::invalidArgument);
+    auto denseLayout = device.createBindingLayout({.entries = overlappingArrayBindings});
+    REQUIRE(denseLayout);
+    REQUIRE(device.destroyBindingLayout(*denseLayout));
 
     const std::array zeroCountBinding{
         rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 0},
@@ -5963,4 +5964,136 @@ TEST_CASE("Portable stencil-only attachments store a clear in a one-byte plane",
         for (std::size_t x = 0; x < 4; ++x)
             CHECK(bytes[y * layout->bytesPerRow + x] == std::byte{37});
     checkNoDiagnosticsErrors(device);
+}
+
+TEST_CASE("Portable upscaler reconstructs a known green frame", RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    using namespace rachis;
+    auto spec = GENERATE_REF(from_range(enabledBackends()));
+    spec.desc.adapterPreference = AdapterPreference::highPerformance;
+    spec.allowHeadlessSkipWhenUnavailable = true;
+    spec.desc.enableDlss = true;
+    spec.desc.dlssProjectId = "7c5cd8cf-28d5-4a23-a9ce-b1635961e249";
+    spec.desc.dlssEngineVersion = "1";
+    spec.desc.dlssDataPath = ".";
+    auto device = rachis::createDevice(spec.desc);
+    if (!device && spec.desc.backend == Backend::d3d12 && device.error().code == ErrorCode::adapterNotFound)
+    {
+        spec.desc.adapterPreference = AdapterPreference::warp;
+        device = rachis::createDevice(spec.desc);
+    }
+    if (!device && spec.desc.backend == Backend::vulkan && test::skipWithoutCreatedDevice(device))
+        SKIP("No Vulkan hardware device is available.");
+    INFO((device ? std::string{} : device.error().message));
+    REQUIRE(device);
+    const UpscalerDesc settings{.quality = UpscalerQuality::quality, .output = {1920, 1080}, .hdr = false};
+    if (!device->capabilities()->dlss)
+    {
+        const auto unavailable = device->createUpscaler(settings);
+        REQUIRE_FALSE(unavailable);
+        CHECK(unavailable.error().code == ErrorCode::unsupported);
+        SKIP("DLSS is unavailable on this adapter or in this build.");
+    }
+    const auto before = device->diagnosticCounts();
+    const auto sizes = device->queryUpscalerRenderSizes(settings.quality, settings.output);
+    REQUIRE(sizes);
+    const auto nativeSizes = device->queryUpscalerRenderSizes(UpscalerQuality::native, settings.output);
+    REQUIRE(nativeSizes);
+    CHECK(nativeSizes->minimum.width == settings.output.width);
+    CHECK(nativeSizes->maximum.height == settings.output.height);
+    auto feature = device->createUpscaler(settings);
+    REQUIRE(feature);
+    auto command = test::acquireCommandBuffer(*device, QueueType::graphics);
+    REQUIRE(command);
+    std::array<TextureHandle, 4> textures{};
+    std::array<TextureViewHandle, 4> views{};
+    const std::array formats{Format::rgba8Unorm, Format::r32Float, Format::rg16Float, Format::rgba8Unorm};
+    const std::array clears{ClearColor{0, 1, 0, 1}, ClearColor{0.5F, 0, 0, 0}, ClearColor{}};
+    for (std::size_t i = 0; i < textures.size(); ++i)
+    {
+        const bool output = i == 3;
+        const auto extent = output ? settings.output : sizes->optimal;
+        auto texture = device->createTexture({.width = extent.width,
+                                              .height = extent.height,
+                                              .format = formats[i],
+                                              .usage = output ? TextureUsage::storage | TextureUsage::copySource
+                                                              : TextureUsage::renderTarget | TextureUsage::sampled});
+        REQUIRE(texture);
+        textures[i] = *texture;
+        auto view = device->createTextureView(
+            {.texture = *texture, .usage = output ? TextureViewUsage::storage : TextureViewUsage::sampled});
+        REQUIRE(view);
+        views[i] = *view;
+        REQUIRE(device->textureBarrier(
+            *command,
+            {.texture = *texture,
+             .stagesBefore = PipelineStage::none,
+             .stagesAfter = output ? PipelineStage::computeShader : PipelineStage::renderTarget,
+             .accessBefore = Access::none,
+             .accessAfter = output ? Access::unorderedAccess : Access::renderTarget,
+             .layoutBefore = TextureLayout::undefined,
+             .layoutAfter = output ? TextureLayout::unorderedAccess : TextureLayout::renderTarget}));
+        if (output)
+            continue;
+        auto attachment = device->createTextureView({.texture = *texture, .usage = TextureViewUsage::renderTarget});
+        REQUIRE(attachment);
+        const std::array attachments{ColorAttachment{.view = *attachment,
+                                                     .loadOperation = LoadOperation::clear,
+                                                     .storeOperation = StoreOperation::store,
+                                                     .clearValue = clears[i]}};
+        REQUIRE(device->beginRendering(*command, {.colorAttachments = attachments}));
+        REQUIRE(device->endRendering(*command));
+        REQUIRE(device->textureBarrier(*command,
+                                       {.texture = *texture,
+                                        .stagesBefore = PipelineStage::renderTarget,
+                                        .stagesAfter = PipelineStage::computeShader,
+                                        .accessBefore = Access::renderTarget,
+                                        .accessAfter = Access::shaderResource,
+                                        .layoutBefore = TextureLayout::renderTarget,
+                                        .layoutAfter = TextureLayout::shaderResource}));
+    }
+    REQUIRE(device->upscale(*command,
+                            *feature,
+                            {.color = views[0],
+                             .depth = views[1],
+                             .motionVectors = views[2],
+                             .output = views[3],
+                             .renderSize = sizes->optimal,
+                             .reset = true}));
+    REQUIRE(device->destroyUpscaler(*feature));
+    CHECK_FALSE(device->destroyUpscaler(*feature));
+    REQUIRE(device->textureBarrier(*command,
+                                   {.texture = textures[3],
+                                    .stagesBefore = PipelineStage::computeShader,
+                                    .stagesAfter = PipelineStage::copy,
+                                    .accessBefore = Access::unorderedAccess,
+                                    .accessAfter = Access::copySource,
+                                    .layoutBefore = TextureLayout::unorderedAccess,
+                                    .layoutAfter = TextureLayout::copySource}));
+    const Extent3D extent{settings.output.width, settings.output.height, 1};
+    auto layout = device->queryTextureTransferLayout(textures[3], {.extent = extent});
+    REQUIRE(layout);
+    auto readback = device->createBuffer({.size = layout->requiredBufferSize,
+                                          .usage = BufferUsage::copyDestination,
+                                          .memoryType = MemoryType::readback});
+    REQUIRE(readback);
+    REQUIRE(device->copyTextureToBuffer(*command,
+                                        {.buffer = *readback,
+                                         .bytesPerRow = layout->bytesPerRow,
+                                         .rowsPerImage = layout->rowsPerImage,
+                                         .texture = textures[3],
+                                         .extent = extent}));
+    auto submitted = device->submit(std::move(*command));
+    REQUIRE(submitted);
+    REQUIRE(device->wait(*submitted));
+    std::array<std::byte, 4> pixel{};
+    REQUIRE(device->readBuffer(*readback, layout->bytesPerRow * (extent.height / 2) + 4 * (extent.width / 2), pixel));
+    CHECK(std::to_integer<unsigned>(pixel[1]) > 128);
+    CHECK(std::to_integer<unsigned>(pixel[0]) < 64);
+    CHECK(std::to_integer<unsigned>(pixel[2]) < 64);
+    device->collectGarbage();
+    const auto after = device->diagnosticCounts();
+    CHECK(after.warnings == before.warnings);
+    CHECK(after.errors == before.errors);
+    CHECK(after.corruptions == before.corruptions);
 }

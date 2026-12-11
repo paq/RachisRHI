@@ -291,113 +291,209 @@ namespace rachis
         s8Uint,
     };
 
+    namespace detail
+    {
+        [[nodiscard]] constexpr std::uint32_t colorTexelBytes(Format format) noexcept
+        {
+            switch (format)
+            {
+            case Format::r8Snorm:
+            case Format::r8Unorm:
+            case Format::r8Uint:
+            case Format::r8Sint:
+                return 1;
+            case Format::r16Unorm:
+            case Format::rg8Snorm:
+            case Format::r16Snorm:
+            case Format::rg8Unorm:
+            case Format::rg8Uint:
+            case Format::rg8Sint:
+                return 2;
+            case Format::rgb10a2Unorm:
+            case Format::rg11b10Ufloat:
+            case Format::rgb9e5Ufloat:
+            case Format::rg16Unorm:
+            case Format::rgba8Snorm:
+            case Format::rg16Snorm:
+            case Format::rgba8Unorm:
+            case Format::rgba8UnormSrgb:
+            case Format::bgra8Unorm:
+            case Format::bgra8UnormSrgb:
+            case Format::rgba8Uint:
+            case Format::rgba8Sint:
+            case Format::r32Float:
+            case Format::r32Uint:
+            case Format::r32Sint:
+            case Format::rg16Float:
+            case Format::rg16Uint:
+            case Format::rg16Sint:
+                return 4;
+            case Format::rgba16Unorm:
+            case Format::rgba16Snorm:
+            case Format::rgba16Float:
+            case Format::rgba16Uint:
+            case Format::rgba16Sint:
+            case Format::rg32Float:
+            case Format::rg32Uint:
+            case Format::rg32Sint:
+                return 8;
+            case Format::rgba32Float:
+            case Format::rgba32Uint:
+            case Format::rgba32Sint:
+                return 16;
+            case Format::r64Uint:
+                return 8;
+            case Format::r16Float:
+            case Format::r16Uint:
+            case Format::r16Sint:
+                return 2;
+            default:
+                return 0;
+            }
+        }
+        [[nodiscard]] constexpr bool isBcBlockView(Format texture, Format view) noexcept
+        {
+            const auto bytes = colorTexelBytes(view);
+            switch (texture)
+            {
+            case Format::bc1RgbaUnorm:
+            case Format::bc1RgbaUnormSrgb:
+            case Format::bc4RUnorm:
+            case Format::bc4RSnorm:
+                return bytes == 8;
+            case Format::bc2RgbaUnorm:
+            case Format::bc2RgbaUnormSrgb:
+            case Format::bc3RgbaUnorm:
+            case Format::bc3RgbaUnormSrgb:
+            case Format::bc5RgUnorm:
+            case Format::bc5RgSnorm:
+            case Format::bc6hRgbUfloat:
+            case Format::bc6hRgbSfloat:
+            case Format::bc7RgbaUnorm:
+            case Format::bc7RgbaUnormSrgb:
+                return bytes == 16;
+            default:
+                return false;
+            }
+        }
+
+        [[nodiscard]] constexpr bool isSameOrSrgbFormat(Format textureFormat, Format viewFormat) noexcept
+        {
+            if (textureFormat == Format::unknown || viewFormat == Format::unknown)
+            {
+                return false;
+            }
+            if (textureFormat == viewFormat)
+            {
+                return true;
+            }
+            switch (textureFormat)
+            {
+            case Format::rgba8Unorm:
+                return viewFormat == Format::rgba8UnormSrgb;
+            case Format::rgba8UnormSrgb:
+                return viewFormat == Format::rgba8Unorm;
+            case Format::bgra8Unorm:
+                return viewFormat == Format::bgra8UnormSrgb;
+            case Format::bgra8UnormSrgb:
+                return viewFormat == Format::bgra8Unorm;
+            case Format::bc1RgbaUnorm:
+                return viewFormat == Format::bc1RgbaUnormSrgb;
+            case Format::bc1RgbaUnormSrgb:
+                return viewFormat == Format::bc1RgbaUnorm;
+            case Format::bc2RgbaUnorm:
+                return viewFormat == Format::bc2RgbaUnormSrgb;
+            case Format::bc2RgbaUnormSrgb:
+                return viewFormat == Format::bc2RgbaUnorm;
+            case Format::bc3RgbaUnorm:
+                return viewFormat == Format::bc3RgbaUnormSrgb;
+            case Format::bc3RgbaUnormSrgb:
+                return viewFormat == Format::bc3RgbaUnorm;
+            case Format::bc7RgbaUnorm:
+                return viewFormat == Format::bc7RgbaUnormSrgb;
+            case Format::bc7RgbaUnormSrgb:
+                return viewFormat == Format::bc7RgbaUnorm;
+            case Format::etc2Rgb8Unorm:
+                return viewFormat == Format::etc2Rgb8UnormSrgb;
+            case Format::etc2Rgb8UnormSrgb:
+                return viewFormat == Format::etc2Rgb8Unorm;
+            case Format::etc2Rgb8A1Unorm:
+                return viewFormat == Format::etc2Rgb8A1UnormSrgb;
+            case Format::etc2Rgb8A1UnormSrgb:
+                return viewFormat == Format::etc2Rgb8A1Unorm;
+            case Format::etc2Rgba8Unorm:
+                return viewFormat == Format::etc2Rgba8UnormSrgb;
+            case Format::etc2Rgba8UnormSrgb:
+                return viewFormat == Format::etc2Rgba8Unorm;
+            case Format::astc4x4Unorm:
+                return viewFormat == Format::astc4x4UnormSrgb;
+            case Format::astc4x4UnormSrgb:
+                return viewFormat == Format::astc4x4Unorm;
+            case Format::astc5x4Unorm:
+                return viewFormat == Format::astc5x4UnormSrgb;
+            case Format::astc5x4UnormSrgb:
+                return viewFormat == Format::astc5x4Unorm;
+            case Format::astc5x5Unorm:
+                return viewFormat == Format::astc5x5UnormSrgb;
+            case Format::astc5x5UnormSrgb:
+                return viewFormat == Format::astc5x5Unorm;
+            case Format::astc6x5Unorm:
+                return viewFormat == Format::astc6x5UnormSrgb;
+            case Format::astc6x5UnormSrgb:
+                return viewFormat == Format::astc6x5Unorm;
+            case Format::astc6x6Unorm:
+                return viewFormat == Format::astc6x6UnormSrgb;
+            case Format::astc6x6UnormSrgb:
+                return viewFormat == Format::astc6x6Unorm;
+            case Format::astc8x5Unorm:
+                return viewFormat == Format::astc8x5UnormSrgb;
+            case Format::astc8x5UnormSrgb:
+                return viewFormat == Format::astc8x5Unorm;
+            case Format::astc8x6Unorm:
+                return viewFormat == Format::astc8x6UnormSrgb;
+            case Format::astc8x6UnormSrgb:
+                return viewFormat == Format::astc8x6Unorm;
+            case Format::astc8x8Unorm:
+                return viewFormat == Format::astc8x8UnormSrgb;
+            case Format::astc8x8UnormSrgb:
+                return viewFormat == Format::astc8x8Unorm;
+            case Format::astc10x5Unorm:
+                return viewFormat == Format::astc10x5UnormSrgb;
+            case Format::astc10x5UnormSrgb:
+                return viewFormat == Format::astc10x5Unorm;
+            case Format::astc10x6Unorm:
+                return viewFormat == Format::astc10x6UnormSrgb;
+            case Format::astc10x6UnormSrgb:
+                return viewFormat == Format::astc10x6Unorm;
+            case Format::astc10x8Unorm:
+                return viewFormat == Format::astc10x8UnormSrgb;
+            case Format::astc10x8UnormSrgb:
+                return viewFormat == Format::astc10x8Unorm;
+            case Format::astc10x10Unorm:
+                return viewFormat == Format::astc10x10UnormSrgb;
+            case Format::astc10x10UnormSrgb:
+                return viewFormat == Format::astc10x10Unorm;
+            case Format::astc12x10Unorm:
+                return viewFormat == Format::astc12x10UnormSrgb;
+            case Format::astc12x10UnormSrgb:
+                return viewFormat == Format::astc12x10Unorm;
+            case Format::astc12x12Unorm:
+                return viewFormat == Format::astc12x12UnormSrgb;
+            case Format::astc12x12UnormSrgb:
+                return viewFormat == Format::astc12x12Unorm;
+            default:
+                return false;
+            }
+        }
+
+    } // namespace detail
+
     [[nodiscard]] constexpr bool isTextureViewFormatCompatible(Format textureFormat, Format viewFormat) noexcept
     {
-        if (textureFormat == Format::unknown || viewFormat == Format::unknown)
-        {
-            return false;
-        }
-        if (textureFormat == viewFormat)
-        {
-            return true;
-        }
-        switch (textureFormat)
-        {
-        case Format::rgba8Unorm:
-            return viewFormat == Format::rgba8UnormSrgb;
-        case Format::rgba8UnormSrgb:
-            return viewFormat == Format::rgba8Unorm;
-        case Format::bgra8Unorm:
-            return viewFormat == Format::bgra8UnormSrgb;
-        case Format::bgra8UnormSrgb:
-            return viewFormat == Format::bgra8Unorm;
-        case Format::bc1RgbaUnorm:
-            return viewFormat == Format::bc1RgbaUnormSrgb;
-        case Format::bc1RgbaUnormSrgb:
-            return viewFormat == Format::bc1RgbaUnorm;
-        case Format::bc2RgbaUnorm:
-            return viewFormat == Format::bc2RgbaUnormSrgb;
-        case Format::bc2RgbaUnormSrgb:
-            return viewFormat == Format::bc2RgbaUnorm;
-        case Format::bc3RgbaUnorm:
-            return viewFormat == Format::bc3RgbaUnormSrgb;
-        case Format::bc3RgbaUnormSrgb:
-            return viewFormat == Format::bc3RgbaUnorm;
-        case Format::bc7RgbaUnorm:
-            return viewFormat == Format::bc7RgbaUnormSrgb;
-        case Format::bc7RgbaUnormSrgb:
-            return viewFormat == Format::bc7RgbaUnorm;
-        case Format::etc2Rgb8Unorm:
-            return viewFormat == Format::etc2Rgb8UnormSrgb;
-        case Format::etc2Rgb8UnormSrgb:
-            return viewFormat == Format::etc2Rgb8Unorm;
-        case Format::etc2Rgb8A1Unorm:
-            return viewFormat == Format::etc2Rgb8A1UnormSrgb;
-        case Format::etc2Rgb8A1UnormSrgb:
-            return viewFormat == Format::etc2Rgb8A1Unorm;
-        case Format::etc2Rgba8Unorm:
-            return viewFormat == Format::etc2Rgba8UnormSrgb;
-        case Format::etc2Rgba8UnormSrgb:
-            return viewFormat == Format::etc2Rgba8Unorm;
-        case Format::astc4x4Unorm:
-            return viewFormat == Format::astc4x4UnormSrgb;
-        case Format::astc4x4UnormSrgb:
-            return viewFormat == Format::astc4x4Unorm;
-        case Format::astc5x4Unorm:
-            return viewFormat == Format::astc5x4UnormSrgb;
-        case Format::astc5x4UnormSrgb:
-            return viewFormat == Format::astc5x4Unorm;
-        case Format::astc5x5Unorm:
-            return viewFormat == Format::astc5x5UnormSrgb;
-        case Format::astc5x5UnormSrgb:
-            return viewFormat == Format::astc5x5Unorm;
-        case Format::astc6x5Unorm:
-            return viewFormat == Format::astc6x5UnormSrgb;
-        case Format::astc6x5UnormSrgb:
-            return viewFormat == Format::astc6x5Unorm;
-        case Format::astc6x6Unorm:
-            return viewFormat == Format::astc6x6UnormSrgb;
-        case Format::astc6x6UnormSrgb:
-            return viewFormat == Format::astc6x6Unorm;
-        case Format::astc8x5Unorm:
-            return viewFormat == Format::astc8x5UnormSrgb;
-        case Format::astc8x5UnormSrgb:
-            return viewFormat == Format::astc8x5Unorm;
-        case Format::astc8x6Unorm:
-            return viewFormat == Format::astc8x6UnormSrgb;
-        case Format::astc8x6UnormSrgb:
-            return viewFormat == Format::astc8x6Unorm;
-        case Format::astc8x8Unorm:
-            return viewFormat == Format::astc8x8UnormSrgb;
-        case Format::astc8x8UnormSrgb:
-            return viewFormat == Format::astc8x8Unorm;
-        case Format::astc10x5Unorm:
-            return viewFormat == Format::astc10x5UnormSrgb;
-        case Format::astc10x5UnormSrgb:
-            return viewFormat == Format::astc10x5Unorm;
-        case Format::astc10x6Unorm:
-            return viewFormat == Format::astc10x6UnormSrgb;
-        case Format::astc10x6UnormSrgb:
-            return viewFormat == Format::astc10x6Unorm;
-        case Format::astc10x8Unorm:
-            return viewFormat == Format::astc10x8UnormSrgb;
-        case Format::astc10x8UnormSrgb:
-            return viewFormat == Format::astc10x8Unorm;
-        case Format::astc10x10Unorm:
-            return viewFormat == Format::astc10x10UnormSrgb;
-        case Format::astc10x10UnormSrgb:
-            return viewFormat == Format::astc10x10Unorm;
-        case Format::astc12x10Unorm:
-            return viewFormat == Format::astc12x10UnormSrgb;
-        case Format::astc12x10UnormSrgb:
-            return viewFormat == Format::astc12x10Unorm;
-        case Format::astc12x12Unorm:
-            return viewFormat == Format::astc12x12UnormSrgb;
-        case Format::astc12x12UnormSrgb:
-            return viewFormat == Format::astc12x12Unorm;
-        default:
-            return false;
-        }
+        const auto bytes = detail::colorTexelBytes(textureFormat);
+        return (bytes != 0 && bytes == detail::colorTexelBytes(viewFormat)) ||
+               detail::isSameOrSrgbFormat(textureFormat, viewFormat) ||
+               detail::isBcBlockView(textureFormat, viewFormat);
     }
 
     enum class FormatFeature : std::uint32_t

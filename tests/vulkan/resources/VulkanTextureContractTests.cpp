@@ -234,7 +234,7 @@ TEST_CASE("Vulkan rejects invalid texture descriptors before allocation", "[size
     REQUIRE_FALSE(repeated);
     CHECK(repeated.error().code == rachis::ErrorCode::invalidArgument);
 
-    const std::array incompatible{rachis::Format::bgra8Unorm};
+    const std::array incompatible{rachis::Format::r16Float};
     auto incompatibleViews = device.createTexture({
         .format = rachis::Format::rgba8Unorm,
         .usage = rachis::TextureUsage::sampled,

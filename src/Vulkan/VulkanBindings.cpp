@@ -56,26 +56,6 @@ namespace rachis::vulkan
             return type == BindingType::minMipFeedback || type == BindingType::mipRegionUsedFeedback;
         }
 
-        [[nodiscard]] constexpr std::size_t rangeClassIndex(BindingType type) noexcept
-        {
-            switch (staticBufferType(type))
-            {
-            case BindingType::uniformBuffer:
-                return 0;
-            case BindingType::readOnlyStorageBuffer:
-            case BindingType::sampledTexture:
-            case BindingType::accelerationStructure:
-                return 1;
-            case BindingType::storageBuffer:
-            case BindingType::storageTexture:
-            case BindingType::minMipFeedback:
-            case BindingType::mipRegionUsedFeedback:
-                return 2;
-            default:
-                return 3;
-            }
-        }
-
         [[nodiscard]] constexpr VkDescriptorType nativeDescriptorType(BindingType type) noexcept
         {
             switch (type)
@@ -463,10 +443,8 @@ namespace rachis::vulkan
                                       static_cast<std::uint8_t>(BindingFlag::updateAfterBind);
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
-            const bool registerRangeOverflows =
-                !unbounded && entry.binding > std::numeric_limits<std::uint32_t>::max() - (entry.count - 1);
             const bool hasUnknownFlags = (flags & ~allowedFlags) != 0;
-            if (entry.count == 0 || registerRangeOverflows || !isValidVisibility(entry.visibility) || hasUnknownFlags)
+            if (entry.count == 0 || !isValidVisibility(entry.visibility) || hasUnknownFlags)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -595,11 +573,9 @@ namespace rachis::vulkan
             return {};
         }
 
-        [[nodiscard]] Result<FixedDescriptorCounts> validateRegisterRangesAndCountDescriptors(
+        [[nodiscard]] Result<FixedDescriptorCounts> validateBindingsAndCountDescriptors(
             const std::vector<BindingLayoutEntry>& sortedEntries)
         {
-            std::array<std::uint64_t, 4> rangeEnds{};
-            std::array<bool, 4> hasRange{};
             FixedDescriptorCounts counts{};
             for (const auto& entry : sortedEntries)
             {
@@ -611,17 +587,6 @@ namespace rachis::vulkan
                         "Binding layout binding numbers must be unique.",
                     });
                 }
-                const auto classIndex = rangeClassIndex(entry.type);
-                if (hasRange[classIndex] && entry.binding < rangeEnds[classIndex])
-                {
-                    return std::unexpected(Error{
-                        ErrorCode::invalidArgument,
-                        0,
-                        "Binding arrays cannot overlap another HLSL register range in the same descriptor class.",
-                    });
-                }
-                rangeEnds[classIndex] = static_cast<std::uint64_t>(entry.binding) + entry.count;
-                hasRange[classIndex] = true;
                 if (hasAny(entry.flags, BindingFlag::variableDescriptorCount))
                 {
                     continue;
@@ -1010,7 +975,7 @@ namespace rachis::vulkan
             return std::unexpected(std::move(updateAfterBind.error()));
         }
         record->updateAfterBind = *updateAfterBind;
-        auto counts = validateRegisterRangesAndCountDescriptors(record->entries);
+        auto counts = validateBindingsAndCountDescriptors(record->entries);
         if (!counts)
         {
             return std::unexpected(std::move(counts.error()));

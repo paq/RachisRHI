@@ -174,6 +174,12 @@ On Metal:
 - Other formats (including `rg8Unorm`, `rg16Float`, `rg32Float`, `bgra8Unorm`) fail `createTexture`, `createPlacedTexture`, `queryTextureMemoryRequirements`, `createTextureView` (for storage views), and `rachis_texture_create` with `ErrorCode::unsupported` (`RACHIS_STATUS_UNSUPPORTED`) when requesting `TextureUsage::storage`.
 - **sRGB and mipmap generation:** sRGB formats have no direct storage support. Like Direct3D 12, `rgba8UnormSrgb` allows `TextureUsage::storage` (and thus `generateMipmaps`) if `TextureDesc::viewFormats` includes `rgba8Unorm`, using that linear format for storage views. Because `bgra8Unorm` lacks Metal storage support, neither `bgra8Unorm` nor `bgra8UnormSrgb` supports `generateMipmaps` on Metal. Use `rgba8Unorm` or `rgba8UnormSrgb` for portable mipmapped color textures.
 
+## Declared texture view formats
+
+List each alternate format in `TextureDesc::viewFormats` when creating the texture. Metal and Vulkan support equal-size color texels such as `rgba8Unorm` viewed as `r32Uint` where the device supports the format pair. Direct3D 12 accepts formats in one DXGI typeless family, such as `rgba8Unorm` and `rgba8Uint`.
+
+On Vulkan, a BC image can expose its compressed blocks through an uncompressed sampled or storage view. Use `rg32Uint` for eight-byte BC1 or BC4 blocks and `rgba32Uint` for sixteen-byte BC blocks. Select one mip level and one array layer. Each view texel corresponds to one compressed block. Image creation checks the declared format list and usage against the physical device.
+
 ## Variable-count binding arrays
 
 A binding layout entry with `BindingFlag::variableDescriptorCount` gets its size per set from `BindingSetDesc::variableDescriptorCount`. `DeviceCapabilities::limits` exposes separate maximums by binding kind:

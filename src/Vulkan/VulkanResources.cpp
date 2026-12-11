@@ -797,7 +797,8 @@ namespace rachis::vulkan
                                                bool rayTracingPipeline,
                                                std::uint32_t shaderGroupBaseAlignment,
                                                std::uint32_t accelerationStructureScratchAlignment,
-                                               ShaderStage enabledShaderStages)
+                                               ShaderStage enabledShaderStages,
+                                               bool imageViewFormatReinterpretation)
     {
         if (instance == VK_NULL_HANDLE || instanceTable == nullptr || physical == VK_NULL_HANDLE ||
             device == VK_NULL_HANDLE || table == nullptr || transferQueue == VK_NULL_HANDLE ||
@@ -851,6 +852,7 @@ namespace rachis::vulkan
         limits_ = properties.limits;
         samplerMinMaxReduction_ = samplerMinMaxReduction;
         textureViewComponentSwizzle_ = textureViewComponentSwizzle;
+        imageViewFormatReinterpretation_ = imageViewFormatReinterpretation;
         sharedHandles_ = sharedHandles;
         memoryBudget_ = allocator->memoryBudgetEnabled;
         memoryPriority_ = memoryPriority;
@@ -3519,123 +3521,6 @@ namespace rachis::vulkan
             return false;
         }
 
-        [[maybe_unused]] [[nodiscard]] constexpr std::uint32_t texelByteSize(Format format) noexcept
-        {
-            switch (format)
-            {
-            case Format::r8Snorm:
-            case Format::r8Unorm:
-            case Format::r8Uint:
-            case Format::r8Sint:
-                return 1;
-            case Format::r16Unorm:
-            case Format::rg8Snorm:
-            case Format::r16Snorm:
-            case Format::rg8Unorm:
-            case Format::rg8Uint:
-            case Format::rg8Sint:
-                return 2;
-            case Format::rgb10a2Unorm:
-            case Format::rg11b10Ufloat:
-            case Format::rgb9e5Ufloat:
-            case Format::rg16Unorm:
-            case Format::rgba8Snorm:
-            case Format::rg16Snorm:
-            case Format::rgba8Unorm:
-            case Format::rgba8UnormSrgb:
-            case Format::bgra8Unorm:
-            case Format::bgra8UnormSrgb:
-            case Format::rgba8Uint:
-            case Format::rgba8Sint:
-            case Format::r32Float:
-            case Format::r32Uint:
-            case Format::r32Sint:
-            case Format::rg16Float:
-            case Format::rg16Uint:
-            case Format::rg16Sint:
-                return 4;
-            case Format::rgba16Unorm:
-            case Format::rgba16Snorm:
-            case Format::rgba16Float:
-            case Format::rgba16Uint:
-            case Format::rgba16Sint:
-            case Format::rg32Float:
-            case Format::rg32Uint:
-            case Format::rg32Sint:
-                return 8;
-            case Format::rgba32Float:
-            case Format::rgba32Uint:
-            case Format::rgba32Sint:
-                return 16;
-            case Format::r64Uint:
-                return 8;
-            case Format::r16Float:
-            case Format::r16Uint:
-            case Format::r16Sint:
-                return 2;
-            case Format::unknown:
-            case Format::d32Float:
-            case Format::s8Uint:
-            case Format::d16Unorm:
-            case Format::d24UnormS8Uint:
-            case Format::d32FloatS8Uint:
-            case Format::etc2Rgb8Unorm:
-            case Format::etc2Rgb8UnormSrgb:
-            case Format::etc2Rgb8A1Unorm:
-            case Format::etc2Rgb8A1UnormSrgb:
-            case Format::etc2Rgba8Unorm:
-            case Format::etc2Rgba8UnormSrgb:
-            case Format::eacR11Unorm:
-            case Format::eacR11Snorm:
-            case Format::eacRg11Unorm:
-            case Format::eacRg11Snorm:
-            case Format::astc4x4Unorm:
-            case Format::astc4x4UnormSrgb:
-            case Format::astc5x4Unorm:
-            case Format::astc5x4UnormSrgb:
-            case Format::astc5x5Unorm:
-            case Format::astc5x5UnormSrgb:
-            case Format::astc6x5Unorm:
-            case Format::astc6x5UnormSrgb:
-            case Format::astc6x6Unorm:
-            case Format::astc6x6UnormSrgb:
-            case Format::astc8x5Unorm:
-            case Format::astc8x5UnormSrgb:
-            case Format::astc8x6Unorm:
-            case Format::astc8x6UnormSrgb:
-            case Format::astc8x8Unorm:
-            case Format::astc8x8UnormSrgb:
-            case Format::astc10x5Unorm:
-            case Format::astc10x5UnormSrgb:
-            case Format::astc10x6Unorm:
-            case Format::astc10x6UnormSrgb:
-            case Format::astc10x8Unorm:
-            case Format::astc10x8UnormSrgb:
-            case Format::astc10x10Unorm:
-            case Format::astc10x10UnormSrgb:
-            case Format::astc12x10Unorm:
-            case Format::astc12x10UnormSrgb:
-            case Format::astc12x12Unorm:
-            case Format::astc12x12UnormSrgb:
-            case Format::bc1RgbaUnorm:
-            case Format::bc1RgbaUnormSrgb:
-            case Format::bc2RgbaUnorm:
-            case Format::bc2RgbaUnormSrgb:
-            case Format::bc3RgbaUnorm:
-            case Format::bc3RgbaUnormSrgb:
-            case Format::bc4RUnorm:
-            case Format::bc4RSnorm:
-            case Format::bc5RgUnorm:
-            case Format::bc5RgSnorm:
-            case Format::bc6hRgbUfloat:
-            case Format::bc6hRgbSfloat:
-            case Format::bc7RgbaUnorm:
-            case Format::bc7RgbaUnormSrgb:
-                break;
-            }
-            return 0;
-        }
-
         [[maybe_unused]] [[nodiscard]] constexpr std::uint32_t mipExtent(std::uint32_t value,
                                                                          std::uint32_t mipLevel) noexcept
         {
@@ -3756,15 +3641,23 @@ namespace rachis::vulkan
             return {};
         }
 
+        [[nodiscard]] bool declaresBlockView(const TextureDesc& desc)
+        {
+            return std::ranges::any_of(desc.viewFormats,
+                                       [&](Format format) { return detail::isBcBlockView(desc.format, format); });
+        }
+
         [[nodiscard]] Status validateFormatUsage(const TextureDesc& desc)
         {
             if (isCompressedFormat(desc.format) &&
-                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
+                (hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::depthStencil) ||
+                 (hasAny(desc.usage, TextureUsage::storage) && !declaresBlockView(desc))))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
                     0,
-                    "Block-compressed textures support copy and sampled usages only.",
+                    "Block-compressed storage requires a declared uncompressed block view. Compressed attachments are "
+                    "unsupported.",
                 });
             }
             if (detail::formatIsDepthStencil(desc.format) != hasAny(desc.usage, TextureUsage::depthStencil))
@@ -4003,6 +3896,15 @@ namespace rachis::vulkan
         {
             return viewFormats;
         }
+        if (!imageViewFormatReinterpretation_ && std::ranges::any_of(desc.viewFormats, [&](Format view) {
+                return !detail::isSameOrSrgbFormat(desc.format, view);
+            }))
+        {
+            return std::unexpected(
+                Error{ErrorCode::unsupported,
+                      0,
+                      "This Vulkan portability device does not support the requested alternate view format."});
+        }
         const bool checkDeclaredViewFormats = !desc.viewFormats.empty() && instanceTable_ != nullptr &&
                                               physical_ != VK_NULL_HANDLE &&
                                               instanceTable_->vkGetPhysicalDeviceImageFormatProperties2 != nullptr;
@@ -4048,6 +3950,10 @@ namespace rachis::vulkan
         if (!desc.viewFormats.empty())
         {
             flags |= VK_IMAGE_CREATE_MUTABLE_FORMAT_BIT | VK_IMAGE_CREATE_EXTENDED_USAGE_BIT;
+            if (declaresBlockView(desc))
+            {
+                flags |= VK_IMAGE_CREATE_BLOCK_TEXEL_VIEW_COMPATIBLE_BIT;
+            }
         }
         if (detail::cubeBackingEnabled(desc))
         {
@@ -5222,6 +5128,12 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(layerCount.error()));
         }
+        if (detail::isBcBlockView(texture.desc.format, format) && (*mipCount != 1 || *layerCount != 1))
+        {
+            return std::unexpected(Error{ErrorCode::invalidArgument,
+                                         0,
+                                         "An uncompressed block view selects one mip level and one array layer."});
+        }
         return ResolvedTextureView{
             .format = format,
             .mipCount = *mipCount,
@@ -5649,6 +5561,10 @@ namespace rachis::vulkan
         }
         const auto mip = record->desc.firstMipLevel;
         return ResolvedRenderAttachment{
+            .texture = record->texture,
+            .aspect = record->desc.aspect,
+            .range = viewSubresourceRange(
+                record->desc, texture->desc.format, record->resolved.mipCount, record->resolved.layerCount),
             .view = record->view,
             .format = record->resolved.format,
             .width = std::max(1U, texture->desc.width >> mip),
@@ -5691,7 +5607,7 @@ namespace rachis::vulkan
             return ImmediateCopyFootprint{
                 .width = width,
                 .height = height,
-                .requiredBytes = static_cast<std::uint64_t>(width) * height * texelByteSize(texture.format),
+                .requiredBytes = static_cast<std::uint64_t>(width) * height * detail::colorTexelBytes(texture.format),
             };
         }
 
@@ -5700,7 +5616,8 @@ namespace rachis::vulkan
                                                           std::uint32_t arrayLayer) noexcept
         {
             const auto arrayLayers = texture.dimension == TextureDimension::texture3D ? 1U : texture.depthOrArrayLayers;
-            return texelByteSize(texture.format) != 0 && mipLevel < texture.mipLevels && arrayLayer < arrayLayers;
+            return detail::colorTexelBytes(texture.format) != 0 && mipLevel < texture.mipLevels &&
+                   arrayLayer < arrayLayers;
         }
 
         void recordImageBarrier(const VolkDeviceTable& table,

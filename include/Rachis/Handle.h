@@ -54,6 +54,7 @@ namespace rachis
     struct RayTracingPipelineLibraryTag;
     struct PipelineTag;
     struct QueryPoolTag;
+    struct UpscalerTag;
     struct SurfaceTag;
     struct SwapchainTag;
 
@@ -75,6 +76,7 @@ namespace rachis
     using PipelineCompilationHandle = Handle<PipelineCompilationTag>;
     using RayTracingPipelineLibraryHandle = Handle<RayTracingPipelineLibraryTag>;
     using PipelineHandle = Handle<PipelineTag>;
+    using UpscalerHandle = Handle<UpscalerTag>;
     using QueryPoolHandle = Handle<QueryPoolTag>;
     using SurfaceHandle = Handle<SurfaceTag>;
     using SwapchainHandle = Handle<SwapchainTag>;

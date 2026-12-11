@@ -154,7 +154,7 @@ TEST_CASE("Metal requests PixelFormatView only for view formats that change more
         {
             const auto textureFormat = static_cast<Format>(texture);
             const auto viewFormat = static_cast<Format>(view);
-            if (textureFormat == viewFormat || !rachis::isTextureViewFormatCompatible(textureFormat, viewFormat))
+            if (textureFormat == viewFormat || !rachis::detail::isSameOrSrgbFormat(textureFormat, viewFormat))
             {
                 continue;
             }
@@ -543,7 +543,7 @@ TEST_CASE("Metal rejects invalid texture descriptors before allocation", "[size:
     REQUIRE_FALSE(repeated);
     CHECK(repeated.error().code == rachis::ErrorCode::invalidArgument);
 
-    const std::array incompatible{rachis::Format::bgra8Unorm};
+    const std::array incompatible{rachis::Format::r16Float};
     auto incompatibleViews = device.createTexture({
         .format = rachis::Format::rgba8Unorm,
         .usage = rachis::TextureUsage::sampled,

@@ -267,7 +267,8 @@ namespace rachis::vulkan
                                         bool rayTracingPipeline = false,
                                         std::uint32_t shaderGroupBaseAlignment = 0,
                                         std::uint32_t accelerationStructureScratchAlignment = 0,
-                                        ShaderStage enabledShaderStages = coreShaderStages);
+                                        ShaderStage enabledShaderStages = coreShaderStages,
+                                        bool imageViewFormatReinterpretation = true);
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
         [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
         void enableConditionalRendering(bool enabled) noexcept;
@@ -342,6 +343,9 @@ namespace rachis::vulkan
 
         struct ResolvedRenderAttachment final
         {
+            TextureHandle texture{};
+            TextureAspect aspect{};
+            VkImageSubresourceRange range{};
             VkImageView view = VK_NULL_HANDLE;
             Format format = Format::unknown;
             std::uint32_t width = 1;
@@ -815,6 +819,7 @@ namespace rachis::vulkan
         mutable VulkanFormatPropertiesCache formatCache_{};
         bool samplerMinMaxReduction_ = false;
         bool textureViewComponentSwizzle_ = false;
+        bool imageViewFormatReinterpretation_ = true;
         bool sharedHandles_ = false;
         bool memoryBudget_ = false;
         bool memoryPriority_ = false;

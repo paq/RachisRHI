@@ -31,8 +31,9 @@
 #endif
 
 #ifdef RACHIS_ENABLE_DLSS
-#include "Internal/DlssIdentity.h"
+#include "Internal/DlssUpscalers.h"
 #include <nvsdk_ngx.h>
+#include <nvsdk_ngx_helpers_d3d.h>
 #endif
 
 #include <algorithm>
@@ -322,7 +323,21 @@ namespace rachis::d3d12
 
         [[nodiscard]] constexpr Format alternateViewFormat(Format value) noexcept
         {
-            return format::alternateView(value);
+            const auto srgb = format::alternateView(value);
+            if (srgb != Format::unknown)
+            {
+                return srgb;
+            }
+            const auto family = format::mutableResource(value);
+            for (std::size_t index = 1; family != DXGI_FORMAT_UNKNOWN && index < detail::formatCount; ++index)
+            {
+                const auto candidate = static_cast<Format>(index);
+                if (candidate != value && format::mutableResource(candidate) == family)
+                {
+                    return candidate;
+                }
+            }
+            return Format::unknown;
         }
 
         [[nodiscard]] constexpr DXGI_FORMAT mutableResourceFormat(Format value) noexcept
@@ -1409,6 +1424,88 @@ namespace rachis::d3d12
         }
 
 #ifdef RACHIS_ENABLE_DLSS
+        Result<UpscalerRenderSizes> queryUpscalerRenderSizes(UpscalerQuality quality,
+                                                             UpscalerExtent output) const override
+        {
+            return detail::ngxRenderSizes(
+                quality, output, NVSDK_NGX_D3D12_GetCapabilityParameters, NVSDK_NGX_D3D12_DestroyParameters);
+        }
+
+        detail::NgxUpscalers upscalers_;
+
+        Result<UpscalerHandle> createUpscaler(const UpscalerDesc& desc) override
+        {
+            return upscalers_.create(
+                *this,
+                desc,
+                NVSDK_NGX_D3D12_AllocateParameters,
+                NVSDK_NGX_D3D12_DestroyParameters,
+                NVSDK_NGX_D3D12_ReleaseFeature,
+                [&](detail::BackendCommandBuffer& cmd,
+                    detail::NgxFeature& feature,
+                    NVSDK_NGX_DLSS_Create_Params& params) -> Status {
+                    auto list = queues_.commandList(cmd);
+                    if (!list)
+                        return std::unexpected(std::move(list.error()));
+                    return detail::ngxResult(
+                        NGX_D3D12_CREATE_DLSS_EXT(*list, 1, 1, &feature.handle, feature.parameters, &params),
+                        "NGX D3D12 DLSS creation failed.");
+                });
+        }
+
+        Status destroyUpscaler(UpscalerHandle handle) override
+        {
+            return upscalers_.destroy(handle);
+        }
+
+        Status upscale(detail::BackendCommandBuffer& cmd, UpscalerHandle handle, const UpscaleDesc& desc) override
+        {
+            auto feature = upscalers_.get(handle);
+            if (!feature)
+                return std::unexpected(std::move(feature.error()));
+            auto list = queues_.commandList(cmd);
+            if (!list)
+                return std::unexpected(std::move(list.error()));
+            const std::array handles{desc.color, desc.depth, desc.motionVectors, desc.output};
+            std::array<NativeTextureView, 4> nativeViews{};
+            std::array<detail::UpscaleView, 4> views{};
+            for (std::size_t i = 0; i < handles.size(); ++i)
+            {
+                auto view = views_.nativeTextureView(handles[i]);
+                if (!view)
+                    return std::unexpected(std::move(view.error()));
+                const auto& t = view->texture.desc;
+                const auto format = view->viewDesc.format == Format::unknown ? t.format : view->viewDesc.format;
+                views[i] = {view->viewDesc.texture,
+                            view->usage,
+                            format,
+                            {t.width, t.height},
+                            t.dimension == TextureDimension::texture2D &&
+                                view->viewDesc.dimension == TextureViewDimension::texture2D && t.sampleCount == 1 &&
+                                t.depthOrArrayLayers == 1 && t.mipLevels == 1 && format == t.format &&
+                                !view->texture.sparse && !view->texture.swapchainLease};
+                nativeViews[i] = std::move(*view);
+            }
+            if (auto valid = detail::validateUpscaleViews(**feature, desc, views); !valid)
+                return valid;
+            if (auto prepared = resources_.prepareUpscaleViews(queues_, cmd, nativeViews, *feature); !prepared)
+                return prepared;
+            NVSDK_NGX_D3D12_DLSS_Eval_Params params{};
+            params.Feature.pInColor = nativeViews[0].texture.resource;
+            params.pInDepth = nativeViews[1].texture.resource;
+            params.pInMotionVectors = nativeViews[2].texture.resource;
+            params.Feature.pInOutput = nativeViews[3].texture.resource;
+            detail::setNgxEvaluation(params, **feature, desc);
+            const std::scoped_lock lock(detail::ngxMutex);
+            auto result = detail::ngxResult(
+                NGX_D3D12_EVALUATE_DLSS_EXT(*list, (*feature)->handle, (*feature)->parameters, &params),
+                "NGX D3D12 DLSS evaluation failed.");
+            queues_.bindDescriptorHeaps(cmd, nullptr, nullptr);
+            cmd.computeState() = {};
+            cmd.rayTracingState() = {};
+            return result;
+        }
+
         void initializeDlss(const DeviceDesc& desc)
         {
             if (adapter_.vendorId != 0x10de)
@@ -1436,6 +1533,8 @@ namespace rachis::d3d12
 #ifdef RACHIS_ENABLE_DLSS
             if (capabilities_.dlss)
             {
+                static_cast<void>(waitIdle());
+                upscalers_.shutdown();
                 const std::scoped_lock lock(detail::ngxMutex);
                 NVSDK_NGX_D3D12_Shutdown1(device_.Get());
             }
