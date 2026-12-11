@@ -51,7 +51,8 @@ namespace rachis::vulkan
                         bool khrSwapchainMaintenance1,
                         bool presentWaitEnabled = false,
                         bool mutableFormat = false,
-                        bool displayTiming = false) noexcept;
+                        bool displayTiming = false,
+                        bool extPresentTiming = false) noexcept;
         void shutdown() noexcept;
 
         void flushDeferredAcquireWaits() noexcept;
@@ -148,6 +149,9 @@ namespace rachis::vulkan
             std::uint64_t lastPresentIntervalNs = 0;
             detail::PresentTimingHistory timingHistory;
             std::uint64_t timingSequence = 0;
+            std::uint32_t timingStage = 0;
+            std::uint64_t timingDomainId = 0;
+            std::uint32_t pendingTimingReports = 0;
             std::uint64_t nextPresentId = 1;
             std::uint64_t lastPresentId = 0;
             bool hasUndefinedSurfaceExtent = false;
@@ -165,6 +169,11 @@ namespace rachis::vulkan
             SwapchainHandle swapchain, const rachis::detail::AcquireDeadline& deadline) const;
         [[nodiscard]] Result<SurfaceCapabilities> capabilitiesFor(VkSurfaceKHR surface,
                                                                   VkSurfaceCapabilitiesKHR* nativeOut = nullptr) const;
+#ifdef VK_EXT_present_timing
+        [[nodiscard]] std::uint32_t surfaceTimingStage(VkSurfaceKHR surface) const;
+        void configureExtendedTiming(SwapchainRecord& record, std::uint32_t stage) const;
+        [[nodiscard]] Status collectExtendedTiming(SwapchainRecord& record) const;
+#endif
         [[nodiscard]] Status createImages(SwapchainRecord& record);
         [[nodiscard]] AcquiredSwapchainImage describeAcquiredImage(const SwapchainRecord& record) const;
         void releaseImages(SwapchainRecord& record) noexcept;
@@ -248,6 +257,7 @@ namespace rachis::vulkan
         bool presentWaitEnabled_ = false;
         bool mutableFormat_ = false;
         bool displayTiming_ = false;
+        bool extPresentTiming_ = false;
         PFN_vkCreateSwapchainKHR vkCreateSwapchainKHR_ = nullptr;
         PFN_vkDestroySwapchainKHR vkDestroySwapchainKHR_ = nullptr;
         PFN_vkGetSwapchainImagesKHR vkGetSwapchainImagesKHR_ = nullptr;

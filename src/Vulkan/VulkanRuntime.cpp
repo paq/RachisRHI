@@ -957,9 +957,9 @@ namespace rachis::vulkan
             appendIf(names, report.khrXcbSurface, "VK_KHR_xcb_surface");
 #endif
             appendIf(names, enablePortabilityEnumeration, VK_KHR_PORTABILITY_ENUMERATION_EXTENSION_NAME);
+            appendIf(names, report.khrGetSurfaceCapabilities2 && report.khrSurface, "VK_KHR_get_surface_capabilities2");
             if (canUseSurfaceMaintenance1(report))
             {
-                names.push_back("VK_KHR_get_surface_capabilities2");
                 names.push_back(report.khrSurfaceMaintenance1 ? "VK_KHR_surface_maintenance1"
                                                               : "VK_EXT_surface_maintenance1");
             }
@@ -2039,6 +2039,12 @@ namespace rachis::vulkan
             report.googleDisplayTiming =
                 report.khrSwapchain && hasExtension(extensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 #endif
+#if defined(__linux__) && defined(VK_EXT_present_timing)
+            report.extPresentTiming = report.khrSwapchain &&
+                                      hasExtension(extensions, VK_EXT_PRESENT_TIMING_EXTENSION_NAME) &&
+                                      hasExtension(extensions, VK_KHR_PRESENT_ID_2_EXTENSION_NAME) &&
+                                      hasExtension(extensions, VK_KHR_CALIBRATED_TIMESTAMPS_EXTENSION_NAME);
+#endif
             report.khrSwapchainMutableFormat = hasExtension(extensions, "VK_KHR_swapchain_mutable_format");
             report.khrPortabilitySubset = hasExtension(extensions, "VK_KHR_portability_subset");
             report.khrSwapchainMaintenance1 = hasExtension(extensions, "VK_KHR_swapchain_maintenance1");
@@ -2050,6 +2056,10 @@ namespace rachis::vulkan
 
         struct ReportedExtensionFeatures final
         {
+#ifdef VK_EXT_present_timing
+            VkPhysicalDevicePresentTimingFeaturesEXT timing{};
+            VkPhysicalDevicePresentId2FeaturesKHR id2{};
+#endif
 #ifdef VK_EXT_device_fault
             VkPhysicalDeviceFaultFeaturesEXT deviceFault{};
 #endif
@@ -2076,6 +2086,13 @@ namespace rachis::vulkan
                 .pNext = {},
                 .features = {},
             };
+#ifdef VK_EXT_present_timing
+            if (report.extPresentTiming)
+            {
+                prependToChain(query, features.timing, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT);
+                prependToChain(query, features.id2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR);
+            }
+#endif
 #ifdef VK_EXT_device_fault
             if (report.extDeviceFault)
             {
@@ -2115,6 +2132,9 @@ namespace rachis::vulkan
         void recordReportedExtensionFeatures(VulkanPhysicalDeviceRecord& record,
                                              const ReportedExtensionFeatures& features) noexcept
         {
+#ifdef VK_EXT_present_timing
+            record.report.extPresentTiming &= features.timing.presentTiming && features.id2.presentId2;
+#endif
 #ifdef VK_EXT_device_fault
             record.deviceFault = features.deviceFault.deviceFault == VK_TRUE;
 #endif
@@ -2499,6 +2519,7 @@ namespace rachis::vulkan
         {
             const char* swapchainMaintenanceExtension = nullptr;
             bool presentWait = false;
+            bool extPresentTiming = false;
             bool deviceFault = false;
         };
 
@@ -2510,6 +2531,8 @@ namespace rachis::vulkan
             return PresentationAndFaultSelection{
                 .swapchainMaintenanceExtension = selectSwapchainMaintenanceExtension(record, instanceReport),
                 .presentWait = canEnablePresentWait(record),
+                .extPresentTiming = record.report.extPresentTiming && instanceReport.khrGetSurfaceCapabilities2 &&
+                                    record.calibratedTimestampsKhr,
                 .deviceFault = enableDeviceFault && record.report.extDeviceFault && record.deviceFault,
             };
         }
@@ -2533,6 +2556,10 @@ namespace rachis::vulkan
         {
             std::vector<const char*> names;
             appendIf(names, record.report.khrSwapchain, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+#ifdef VK_EXT_present_timing
+            appendIf(names, selection.extPresentTiming, VK_KHR_PRESENT_ID_2_EXTENSION_NAME);
+            appendIf(names, selection.extPresentTiming, VK_EXT_PRESENT_TIMING_EXTENSION_NAME);
+#endif
 #ifdef VK_GOOGLE_display_timing
             appendIf(names, record.report.googleDisplayTiming, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
 #endif
@@ -2606,6 +2633,10 @@ namespace rachis::vulkan
 
         struct LogicalDeviceFeatureChain final
         {
+#ifdef VK_EXT_present_timing
+            VkPhysicalDevicePresentTimingFeaturesEXT timing{};
+            VkPhysicalDevicePresentId2FeaturesKHR id2{};
+#endif
             VkPhysicalDeviceFeatures2 features2{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
                 .pNext = {},
@@ -2665,6 +2696,16 @@ namespace rachis::vulkan
         void chainPresentationAndFaultFeatures(LogicalDeviceFeatureChain& chain,
                                                const PresentationAndFaultSelection& selection) noexcept
         {
+#ifdef VK_EXT_present_timing
+            if (selection.extPresentTiming)
+            {
+                chain.timing.presentTiming = VK_TRUE;
+                chain.id2.presentId2 = VK_TRUE;
+                prependToChain(
+                    chain.features2, chain.timing, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_TIMING_FEATURES_EXT);
+                prependToChain(chain.features2, chain.id2, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_2_FEATURES_KHR);
+            }
+#endif
 #if defined(VK_KHR_swapchain_maintenance1) || defined(VK_EXT_swapchain_maintenance1)
             if (selection.swapchainMaintenanceExtension != nullptr)
             {
@@ -3058,6 +3099,7 @@ namespace rachis::vulkan
         queues.presentCompletion = presentCompletionFor(selection);
         queues.deviceFaultEnabled = selection.deviceFault;
         queues.presentWaitEnabled = selection.presentWait;
+        queues.extPresentTiming = selection.extPresentTiming;
         queues.retireOnSubmissionFence = record.moltenVk;
         const auto queueInfos = uniqueQueueCreateInfos(record.queues);
         auto enabledExtensions = selectDeviceExtensions(record, selection);
@@ -4103,6 +4145,12 @@ namespace rachis::vulkan
 #if defined(VK_FUCHSIA_external_semaphore)
         RACHIS_LOAD_DEVICE_PROC(vkGetSemaphoreZirconHandleFUCHSIA);
         RACHIS_LOAD_DEVICE_PROC(vkImportSemaphoreZirconHandleFUCHSIA);
+#endif
+#ifdef VK_EXT_present_timing
+        RACHIS_LOAD_DEVICE_PROC(vkGetPastPresentationTimingEXT);
+        RACHIS_LOAD_DEVICE_PROC(vkGetSwapchainTimingPropertiesEXT);
+        RACHIS_LOAD_DEVICE_PROC(vkGetSwapchainTimeDomainPropertiesEXT);
+        RACHIS_LOAD_DEVICE_PROC(vkSetSwapchainPresentTimingQueueSizeEXT);
 #endif
 #if defined(VK_GOOGLE_display_timing)
         RACHIS_LOAD_DEVICE_PROC(vkGetPastPresentationTimingGOOGLE);

@@ -103,6 +103,7 @@ namespace rachis::vulkan
         VulkanPresentCompletionStrategy presentCompletion = VulkanPresentCompletionStrategy::imageLifetimeAssociation;
         bool deviceFaultEnabled = false;
         bool presentWaitEnabled = false;
+        bool extPresentTiming = false;
         bool maintenance4Enabled = false;
         bool maintenance5Enabled = false;
         bool retireOnSubmissionFence = false;
