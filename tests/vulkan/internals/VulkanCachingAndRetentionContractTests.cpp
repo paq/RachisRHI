@@ -2963,8 +2963,7 @@ TEST_CASE("VulkanResourceAllocator persistently maps VMA host buffers with zero 
         resources.shutdown();
     }
 
-    SECTION("MemoryType::upload selects ReBAR DEVICE_LOCAL|HOST_VISIBLE|HOST_COHERENT when >256 MiB and preserves "
-            "cached readback")
+    SECTION("Upload staging prefers system memory on discrete GPUs with ReBAR and preserves cached readback")
     {
         {
             ScopedPerfMock rebarMock(MemoryTopologyKind::rebarDiscrete);
@@ -3010,7 +3009,7 @@ TEST_CASE("VulkanResourceAllocator persistently maps VMA host buffers with zero 
             REQUIRE(uploadHeap.has_value());
             REQUIRE(readbackHeap.has_value());
 
-            CHECK(rachis::vulkan::VulkanPerformanceTestAccess::heapMemoryTypeIndex(resources, *uploadHeap) == 2U);
+            CHECK(rachis::vulkan::VulkanPerformanceTestAccess::heapMemoryTypeIndex(resources, *uploadHeap) == 1U);
 
             CHECK(rachis::vulkan::VulkanPerformanceTestAccess::heapMemoryTypeIndex(resources, *readbackHeap) == 3U);
 
@@ -3032,7 +3031,7 @@ TEST_CASE("VulkanResourceAllocator persistently maps VMA host buffers with zero 
             });
             REQUIRE(smallPriorityUpload.has_value());
             CHECK(rachis::vulkan::VulkanPerformanceTestAccess::bufferMemoryTypeIndex(resources, *smallPriorityUpload) ==
-                  2U);
+                  1U);
 
             const auto oversizedPriorityUpload = resources.createBuffer({
                 .size = 12ULL * 1024ULL * 1024ULL * 1024ULL,
@@ -3053,7 +3052,7 @@ TEST_CASE("VulkanResourceAllocator persistently maps VMA host buffers with zero 
             });
             REQUIRE(rebarFiveGiBFirst.has_value());
             CHECK(rachis::vulkan::VulkanPerformanceTestAccess::bufferMemoryTypeIndex(resources, *rebarFiveGiBFirst) ==
-                  2U);
+                  1U);
 
             const auto rebarFiveGiBSecond = resources.createBuffer({
                 .size = 5ULL * 1024ULL * 1024ULL * 1024ULL,

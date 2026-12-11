@@ -2574,10 +2574,6 @@ namespace rachis::d3d12
         record->alive = false;
         markResourceMemoryDestroyed(record->trackedMemory);
         static_cast<void>(impl_->buffers.erase(buffer));
-        if (record->sparse)
-        {
-            impl_->activeSparseResourceCount.fetch_sub(1, std::memory_order_acq_rel);
-        }
         return {};
     }
 
@@ -3313,12 +3309,7 @@ namespace rachis::d3d12
             });
         }
         markResourceMemoryDestroyed((*record)->trackedMemory);
-        const bool wasSparse = (*record)->sparse;
         static_cast<void>(impl_->textures.erase(texture));
-        if (wasSparse)
-        {
-            impl_->activeSparseResourceCount.fetch_sub(1, std::memory_order_acq_rel);
-        }
         return {};
     }
 
