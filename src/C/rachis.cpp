@@ -5956,7 +5956,7 @@ namespace rachis::cabi::detail
 
     void emitDiagnosticForTesting(rachis_device* device, const rachis::DiagnosticMessage& message) noexcept
     {
-        onDiagnostic(message, device);
+        onDiagnostic(message, device ? device->diagnostics.get() : nullptr);
     }
 
     rachis::Device* nativeDeviceForTesting(rachis_device* device) noexcept
