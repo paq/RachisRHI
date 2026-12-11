@@ -435,17 +435,29 @@ TEST_CASE("binding set updates share the shader-visible descriptor table they do
         },
         rachis::BindingWrite{2, 0, *samplerA},
     };
+    constexpr std::uint32_t shaderVisibleSamplerHeapCapacity = 2048;
+    constexpr std::uint32_t resourceUpdatesPerSet = shaderVisibleSamplerHeapCapacity / 2 + 32;
+    constexpr std::uint32_t retainedVersions = resourceUpdatesPerSet + 3;
+    const std::array sizes{
+        rachis::BindingPoolSize{rachis::BindingType::uniformBuffer, retainedVersions},
+        rachis::BindingPoolSize{rachis::BindingType::storageBuffer, retainedVersions},
+        rachis::BindingPoolSize{rachis::BindingType::sampler, shaderVisibleSamplerHeapCapacity},
+    };
     std::array<rachis::BindingSetHandle, 2> sets{};
-    for (auto& set : sets)
+    std::array<rachis::BindingPoolHandle, 2> pools{};
+    for (std::size_t index = 0; index < sets.size(); ++index)
     {
-        auto createdSet = rachis::test::createBindingSet(device,
-                                                         {
-                                                             .layout = *bindingLayout,
-                                                             .writes = initialWrites,
-                                                             .label = "Binding table sharing set",
-                                                         });
+        auto pool = device.createBindingPool({.maxBindingSets = 1, .sizes = sizes});
+        REQUIRE(pool);
+        auto createdSet = device.createBindingSet({
+            .layout = *bindingLayout,
+            .writes = initialWrites,
+            .label = "Binding table sharing set",
+            .pool = *pool,
+        });
         REQUIRE(createdSet.has_value());
-        set = *createdSet;
+        sets[index] = *createdSet;
+        pools[index] = *pool;
     }
     const auto copiesBeforeMixed = rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed);
     const std::array mixedUpdate{
@@ -468,8 +480,6 @@ TEST_CASE("binding set updates share the shader-visible descriptor table they do
         REQUIRE(device.bindComputeBindingSet(*command, 0, set).has_value());
     }
 
-    constexpr std::uint32_t shaderVisibleSamplerHeapCapacity = 2048;
-    constexpr std::uint32_t resourceUpdatesPerSet = shaderVisibleSamplerHeapCapacity / 2 + 32;
     const std::array outputs{*outputA, *outputB};
     const auto beforeResourceUpdates = device.bindingUpdateStatistics();
     for (std::uint32_t update = 0; update < resourceUpdatesPerSet; ++update)
@@ -550,6 +560,10 @@ TEST_CASE("binding set updates share the shader-visible descriptor table they do
     for (const auto set : sets)
     {
         REQUIRE(device.destroyBindingSet(set).has_value());
+    }
+    for (const auto pool : pools)
+    {
+        REQUIRE(device.destroyBindingPool(pool));
     }
     REQUIRE(device.destroyPipeline(*pipeline).has_value());
     REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
