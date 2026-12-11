@@ -125,6 +125,7 @@ namespace
         auto pipelineLayout = device.createPipelineLayout({
             .bindingLayouts = layout.bindingLayouts,
             .pushConstantRanges = derived->pushConstantRanges,
+            .drawIndex = derived->drawIndex,
         });
         if (!pipelineLayout)
         {
@@ -240,7 +241,8 @@ namespace
                                                                rachis::BindingSetHandle set,
                                                                std::span<const std::byte> push,
                                                                const ColorTarget& target,
-                                                               std::uint32_t row = targetSize / 2)
+                                                               std::uint32_t row = targetSize / 2,
+                                                               rachis::BufferHandle indirect = {})
     {
         auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
         REQUIRE(command.has_value());
@@ -260,7 +262,8 @@ namespace
         }};
         REQUIRE(device.beginRendering(*command, {.colorAttachments = attachment}).has_value());
         REQUIRE(device.bindGraphicsPipeline(*command, pipeline).has_value());
-        REQUIRE(device.bindGraphicsBindingSet(*command, 0, set).has_value());
+        if (set.isValid())
+            REQUIRE(device.bindGraphicsBindingSet(*command, 0, set).has_value());
         if (!push.empty())
             REQUIRE(device.setGraphicsPushConstants(*command, rachis::ShaderStage::pixel, 0, push).has_value());
         REQUIRE(device
@@ -268,7 +271,11 @@ namespace
                                  {.width = static_cast<float>(targetSize), .height = static_cast<float>(targetSize)})
                     .has_value());
         REQUIRE(device.setScissor(*command, {.width = targetSize, .height = targetSize}).has_value());
-        REQUIRE(device.draw(*command, 3, 1, 0, 0).has_value());
+        if (indirect.isValid())
+            REQUIRE(device.drawIndirect(
+                *command, {.argumentBuffer = indirect, .maxDrawCount = 2, .stride = 20, .drawIndexPrefix = true}));
+        else
+            REQUIRE(device.draw(*command, 3, 1, 0, 0).has_value());
         REQUIRE(device.endRendering(*command).has_value());
         REQUIRE(device
                     .textureBarrier(*command,
@@ -583,6 +590,63 @@ TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specializa
         const auto counts = device.diagnosticCounts();
         CHECK(counts.errors == 0);
         CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("Metal SPIR-V DrawIndex reads direct and indirect record indices", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    for (const auto& spec : runtimeBackends())
+    {
+        if (spec.desc.backend != rachis::Backend::metal)
+            continue;
+        auto created = rachis::createDevice(spec.desc);
+        REQUIRE(created);
+        auto device = std::move(*created);
+        auto vertexDesc = spirvModule(rachis::ShaderStage::vertex, spirvBytes(spirv::drawIndexVertex), "Draw index");
+        auto vertex = device.createShaderModule(vertexDesc);
+        if (!vertex)
+            FAIL(vertex.error().message);
+        auto reflected = device.shaderModuleInterface(*vertex);
+        REQUIRE(reflected);
+        CHECK(reflected->drawIndex);
+        CHECK(reflected->bindings.empty());
+        vertexDesc.reflectInterface = false;
+        REQUIRE_FALSE(device.createShaderModule(vertexDesc));
+        vertexDesc.shaderInterface.drawIndex = true;
+        auto declared = device.createShaderModule(vertexDesc);
+        REQUIRE(declared);
+        auto pixel =
+            device.createShaderModule(spirvModule(rachis::ShaderStage::pixel, spirvBytes(spirv::pixel), "Pixel"));
+        REQUIRE(pixel);
+        const auto layout = createDerivedLayout(device, std::array{*declared, *pixel});
+        const std::array formats{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
+        const auto pipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
+                                                             .vertexShader = *declared,
+                                                             .pixelShader = *pixel,
+                                                             .cullMode = rachis::CullMode::none,
+                                                             .colorTargets = formats});
+        if (!pipeline)
+            FAIL(pipeline.error().message);
+        const std::array<std::uint32_t, 10> records{0, 3, 1, 0, 0, 1, 3, 1, 0, 0};
+        auto arguments = device.createBuffer({.size = sizeof(records),
+                                              .usage = rachis::BufferUsage::indirect,
+                                              .memoryType = rachis::MemoryType::upload});
+        REQUIRE(arguments);
+        REQUIRE(device.writeBuffer(*arguments, 0, std::as_bytes(std::span{records})));
+        const auto target = createColorTarget(device);
+        const std::array<float, 4> zero{};
+        const auto push = std::as_bytes(std::span{zero});
+        CHECK(near(drawAndReadPixel(device, *pipeline, {}, push, target), {255, 0, 0, 255}));
+        CHECK(
+            near(drawAndReadPixel(device, *pipeline, {}, push, target, targetSize / 2, *arguments), {0, 255, 0, 255}));
+        destroyColorTarget(device, target);
+        REQUIRE(device.destroyBuffer(*arguments));
+        REQUIRE(device.destroyPipeline(*pipeline));
+        destroyLayout(device, layout);
+        REQUIRE(device.destroyShaderModule(*pixel));
+        REQUIRE(device.destroyShaderModule(*declared));
+        REQUIRE(device.destroyShaderModule(*vertex));
+        CHECK(device.diagnosticCounts().errors == 0);
     }
 }
 

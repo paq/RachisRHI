@@ -1943,11 +1943,11 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument,
                                         "The declared workgroup size does not match the SPIR-V workgroup size."));
             }
-            if (declared.drawIndex || declared.shaderRecordConstants.has_value())
+            if (declared.drawIndex != derived.drawIndex || declared.shaderRecordConstants.has_value())
             {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::invalidArgument,
-                    "A SPIR-V module on Metal reads neither the draw index nor shader-record constants."));
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument,
+                                        "Declared draw-index or shader-record inputs do not match the SPIR-V module."));
             }
             return {};
         }
@@ -1976,6 +1976,12 @@ namespace rachis::metal
                     .count = binding.binding.count,
                     .metalIndex = binding.metalIndex,
                 });
+            }
+            if (translation->drawIndexMetalIndex)
+            {
+                code.snapshot.drawIndex = true;
+                code.stageBindings.usesDrawIndex = true;
+                code.stageBindings.drawIndexMetalIndex = *translation->drawIndexMetalIndex;
             }
             if (translation->pushConstantBytes != 0)
             {
