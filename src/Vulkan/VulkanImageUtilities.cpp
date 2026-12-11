@@ -12,15 +12,48 @@
 #include <array>
 #include <cstddef>
 #include <cstring>
+#include <map>
 #include <optional>
 #include <span>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <utility>
 #include <vector>
 
 namespace rachis::vulkan
 {
+    struct VulkanImageUtilityCache final
+    {
+        struct MipmapSet final
+        {
+            VkDescriptorSet descriptorSet;
+            std::shared_ptr<void> owner;
+        };
+        std::mutex mutex;
+        std::map<std::tuple<std::uint32_t, std::uint32_t, TextureAspect>,
+                 VulkanResourceAllocator::ResolvedRenderAttachment>
+            resolveViews;
+        std::map<std::tuple<std::uint32_t, std::uint32_t, std::uint32_t, Format, Format, bool>, MipmapSet> mipmapSets;
+    };
+
+    Result<std::shared_ptr<VulkanImageUtilityCache>> VulkanResourceAllocator::imageUtilityCache(TextureHandle texture)
+    {
+        const std::scoped_lock lock(mutex_);
+        auto* record = textures_.find(texture);
+        if (!record || !record->alive)
+            return std::unexpected(Error{ErrorCode::invalidArgument, 0, "Image utility requires a live texture."});
+        if (!record->imageUtilities)
+            record->imageUtilities = std::make_shared<VulkanImageUtilityCache>();
+        return record->imageUtilities;
+    }
+
+    void VulkanResourceAllocator::clearImageUtilityCaches() noexcept
+    {
+        const std::scoped_lock lock(mutex_);
+        textures_.forEach([](TextureHandle, TextureRecord& record) { record.imageUtilities.reset(); });
+    }
+
     namespace
     {
 
@@ -396,6 +429,8 @@ namespace rachis::vulkan
 
     void VulkanImageUtilities::shutdown() noexcept
     {
+        if (resources_)
+            resources_->clearImageUtilityCaches();
         {
             const std::scoped_lock lock(mipmapMutex_);
             destroyMipmapPipelinesLocked();
@@ -1123,55 +1158,46 @@ namespace rachis::vulkan
             return {};
         }
 
-        struct ResolveAttachmentViews final
-        {
-            TextureViewHandle source{};
-            TextureViewHandle destination{};
-        };
+        constexpr std::size_t maxUtilityEntriesPerTexture = 64;
 
-        [[nodiscard]] constexpr TextureViewDimension resolveAttachmentViewDimension(const TextureDesc& desc) noexcept
+        [[nodiscard]] Result<VulkanResourceAllocator::ResolvedRenderAttachment> resolveUtilityAttachment(
+            VulkanResourceAllocator& resources,
+            TextureHandle texture,
+            const TextureDesc& desc,
+            TextureSubresource subresource,
+            TextureAspect aspect)
         {
-            return desc.depthOrArrayLayers > 1 ? TextureViewDimension::texture2DArray : TextureViewDimension::texture2D;
-        }
-
-        [[nodiscard]] Result<ResolveAttachmentViews> createResolveAttachmentViews(
-            VulkanResourceAllocator& resources, const TextureResolveOperation& operation, TextureAspect viewAspect)
-        {
-            auto sourceView = resources.createTextureView(TextureViewDesc{
-                .texture = operation.request.source,
+            auto cache = resources.imageUtilityCache(texture);
+            if (!cache)
+                return std::unexpected(std::move(cache.error()));
+            const std::scoped_lock lock((*cache)->mutex);
+            auto& views = (*cache)->resolveViews;
+            const auto key = std::tuple{subresource.mipLevel, subresource.arrayLayer, aspect};
+            if (const auto found = views.find(key); found != views.end())
+                return found->second;
+            auto view = resources.createTextureView(TextureViewDesc{
+                .texture = texture,
                 .usage = TextureViewUsage::depthStencil,
-                .dimension = resolveAttachmentViewDimension(operation.source.desc),
-                .aspect = viewAspect,
-                .firstMipLevel = operation.request.sourceSubresource.mipLevel,
+                .dimension = desc.depthOrArrayLayers > 1 ? TextureViewDimension::texture2DArray
+                                                         : TextureViewDimension::texture2D,
+                .aspect = aspect,
+                .firstMipLevel = subresource.mipLevel,
                 .mipLevelCount = 1,
-                .firstArrayLayer = operation.request.sourceSubresource.arrayLayer,
+                .firstArrayLayer = subresource.arrayLayer,
                 .arrayLayerCount = 1,
-                .label = "Vulkan resolve source",
+                .label = "Vulkan depth resolve attachment",
             });
-            auto destinationView = resources.createTextureView(TextureViewDesc{
-                .texture = operation.request.destination,
-                .usage = TextureViewUsage::depthStencil,
-                .dimension = resolveAttachmentViewDimension(operation.destination.desc),
-                .aspect = viewAspect,
-                .firstMipLevel = operation.request.destinationSubresource.mipLevel,
-                .mipLevelCount = 1,
-                .firstArrayLayer = operation.request.destinationSubresource.arrayLayer,
-                .arrayLayerCount = 1,
-                .label = "Vulkan resolve destination",
-            });
-            if (!sourceView || !destinationView)
+            if (!view)
+                return std::unexpected(std::move(view.error()));
+            auto attachment = resources.resolveRenderAttachment(*view);
+            static_cast<void>(resources.destroyTextureView(*view));
+            if (attachment)
             {
-                if (sourceView)
-                {
-                    static_cast<void>(resources.destroyTextureView(*sourceView));
-                }
-                if (destinationView)
-                {
-                    static_cast<void>(resources.destroyTextureView(*destinationView));
-                }
-                return std::unexpected(sourceView ? std::move(destinationView.error()) : std::move(sourceView.error()));
+                if (views.size() == maxUtilityEntriesPerTexture)
+                    views.erase(views.begin());
+                views.emplace(key, *attachment);
             }
-            return ResolveAttachmentViews{.source = *sourceView, .destination = *destinationView};
+            return attachment;
         }
 
         constexpr auto resolveAttachmentStages = VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT |
@@ -1362,20 +1388,20 @@ namespace rachis::vulkan
                 return supported;
             }
 
-            auto views = createResolveAttachmentViews(resources, operation, attachmentState.viewAspect);
-            if (!views)
-            {
-                return std::unexpected(std::move(views.error()));
-            }
             NativeResolveAttachments nativeAttachments{
-                .source = resources.resolveRenderAttachment(views->source),
-                .destination = resources.resolveRenderAttachment(views->destination),
+                .source = resolveUtilityAttachment(resources,
+                                                   operation.request.source,
+                                                   operation.source.desc,
+                                                   operation.request.sourceSubresource,
+                                                   attachmentState.viewAspect),
+                .destination = resolveUtilityAttachment(resources,
+                                                        operation.request.destination,
+                                                        operation.destination.desc,
+                                                        operation.request.destinationSubresource,
+                                                        attachmentState.viewAspect),
             };
-            auto recorded = recordDepthStencilResolveThroughAttachments(
+            return recordDepthStencilResolveThroughAttachments(
                 resources, commandBuffer, operation, attachmentState, nativeAttachments);
-            static_cast<void>(resources.destroyTextureView(views->source));
-            static_cast<void>(resources.destroyTextureView(views->destination));
-            return recorded;
         }
 
     } // namespace
@@ -1685,18 +1711,11 @@ namespace rachis::vulkan
             };
         }
 
-        [[nodiscard]] Status dispatchMipmapLevel(const VulkanBindingManager& bindings,
-                                                 VulkanCommandBuffer& commandBuffer,
-                                                 const MipmapDispatchPipeline& dispatchPipeline,
-                                                 BindingSetHandle set,
-                                                 const std::array<std::uint32_t, 3>& groupCounts)
+        void dispatchMipmapLevel(VulkanCommandBuffer& commandBuffer,
+                                 const MipmapDispatchPipeline& dispatchPipeline,
+                                 const VulkanImageUtilityCache::MipmapSet& set,
+                                 const std::array<std::uint32_t, 3>& groupCounts)
         {
-            auto nativeSet = bindings.nativeBindingSet(set);
-            if (!nativeSet)
-            {
-                return std::unexpected(std::move(nativeSet.error()));
-            }
-
             const auto& table = dispatchPipeline.table;
             const auto& pipeline = dispatchPipeline.pipeline;
             table.vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
@@ -1705,15 +1724,14 @@ namespace rachis::vulkan
                                           pipeline->layout,
                                           0,
                                           1,
-                                          &nativeSet->descriptorSet,
+                                          &set.descriptorSet,
                                           0,
                                           nullptr);
             table.vkCmdDispatch(commandBuffer.native(), groupCounts[0], groupCounts[1], groupCounts[2]);
 
             auto& retained = commandBuffer.retained();
             retained.push_back(std::const_pointer_cast<void>(std::static_pointer_cast<const void>(pipeline)));
-            retained.push_back(std::move(nativeSet->owner));
-            return {};
+            retained.push_back(set.owner);
         }
 
     } // namespace
@@ -1722,7 +1740,39 @@ namespace rachis::vulkan
     {
         const MipmapTarget& target;
         const MipmapDispatchPipeline& dispatchPipeline;
+        VulkanImageUtilityCache& cache;
     };
+
+    Result<VulkanNativeBindingSet> VulkanImageUtilities::createMipmapLevelSet(const MipmapPipelineSnapshot& pipelines,
+                                                                              const MipmapLevelInputs& inputs,
+                                                                              std::uint32_t destinationMip)
+    {
+        const auto& target = inputs.target;
+        auto views = createMipmapLevelViews(*resources_, target, destinationMip);
+        if (!views)
+        {
+            return std::unexpected(std::move(views.error()));
+        }
+        const auto constants = target.encodeSrgb ? pipelines.encodeOn : pipelines.encodeOff;
+        const std::array writes{
+            BindingWrite{.binding = 0, .resource = BufferBinding{.buffer = constants, .size = 256}},
+            BindingWrite{.binding = 1, .resource = views->sampled},
+            BindingWrite{.binding = 2, .resource = views->storage},
+            BindingWrite{.binding = 3, .resource = pipelines.sampler},
+        };
+        auto set = allocateMipmapBindingSet(pipelines.bindingLayout, writes);
+        if (!set)
+        {
+            static_cast<void>(resources_->destroyTextureView(views->sampled));
+            static_cast<void>(resources_->destroyTextureView(views->storage));
+            return std::unexpected(std::move(set.error()));
+        }
+        auto native = bindings_->nativeBindingSet(*set);
+        static_cast<void>(bindings_->destroyBindingSet(*set));
+        static_cast<void>(resources_->destroyTextureView(views->sampled));
+        static_cast<void>(resources_->destroyTextureView(views->storage));
+        return native;
+    }
 
     Status VulkanImageUtilities::recordMipmapLevel(VulkanCommandBuffer& commandBuffer,
                                                    const MipmapPipelineSnapshot& pipelines,
@@ -1744,37 +1794,33 @@ namespace rachis::vulkan
             return barrier;
         }
 
-        auto views = createMipmapLevelViews(*resources_, target, destinationMip);
-        if (!views)
+        const auto key = std::tuple{destinationMip,
+                                    target.range.firstArrayLayer,
+                                    target.range.arrayLayerCount,
+                                    target.sampledFormat,
+                                    target.storageFormat,
+                                    target.encodeSrgb};
+        VulkanImageUtilityCache::MipmapSet set;
         {
-            return std::unexpected(std::move(views.error()));
+            const std::scoped_lock lock(inputs.cache.mutex);
+            auto& sets = inputs.cache.mipmapSets;
+            auto cached = sets.find(key);
+            if (cached == sets.end())
+            {
+                auto native = createMipmapLevelSet(pipelines, inputs, destinationMip);
+                if (!native)
+                    return std::unexpected(std::move(native.error()));
+                if (sets.size() == maxUtilityEntriesPerTexture)
+                    sets.erase(sets.begin());
+                cached =
+                    sets.emplace(key,
+                                 VulkanImageUtilityCache::MipmapSet{native->descriptorSet, std::move(native->owner)})
+                        .first;
+            }
+            set = cached->second;
         }
-        const auto constants = target.encodeSrgb ? pipelines.encodeOn : pipelines.encodeOff;
-        const std::array writes{
-            BindingWrite{.binding = 0, .resource = BufferBinding{.buffer = constants, .size = 256}},
-            BindingWrite{.binding = 1, .resource = views->sampled},
-            BindingWrite{.binding = 2, .resource = views->storage},
-            BindingWrite{.binding = 3, .resource = pipelines.sampler},
-        };
-        auto set = allocateMipmapBindingSet(pipelines.bindingLayout, writes);
-        if (!set)
-        {
-            static_cast<void>(resources_->destroyTextureView(views->sampled));
-            static_cast<void>(resources_->destroyTextureView(views->storage));
-            return std::unexpected(std::move(set.error()));
-        }
-        auto dispatched = dispatchMipmapLevel(*bindings_,
-                                              commandBuffer,
-                                              inputs.dispatchPipeline,
-                                              *set,
-                                              mipmapDispatchGroupCounts(target, destinationMip));
-        static_cast<void>(bindings_->destroyBindingSet(*set));
-        static_cast<void>(resources_->destroyTextureView(views->sampled));
-        static_cast<void>(resources_->destroyTextureView(views->storage));
-        if (!dispatched)
-        {
-            return dispatched;
-        }
+        dispatchMipmapLevel(
+            commandBuffer, inputs.dispatchPipeline, set, mipmapDispatchGroupCounts(target, destinationMip));
 
         return recordMipmapBarrier(*resources_,
                                    commandBuffer,
@@ -1830,7 +1876,10 @@ namespace rachis::vulkan
             return std::unexpected(std::move(dispatchPipeline.error()));
         }
 
-        const MipmapLevelInputs inputs{.target = target, .dispatchPipeline = *dispatchPipeline};
+        auto cache = resources_->imageUtilityCache(generation.texture);
+        if (!cache)
+            return std::unexpected(std::move(cache.error()));
+        const MipmapLevelInputs inputs{.target = target, .dispatchPipeline = *dispatchPipeline, .cache = **cache};
         for (std::uint32_t mipOffset = 1; mipOffset < target.range.mipLevelCount; ++mipOffset)
         {
             const auto destinationMip = target.range.firstMipLevel + mipOffset;

@@ -65,6 +65,9 @@ namespace rachis::vulkan
         [[nodiscard]] Result<MipmapPipelineSnapshot> ensureMipmapPipelines();
         [[nodiscard]] Result<BindingSetHandle> allocateMipmapBindingSet(BindingLayoutHandle layout,
                                                                         std::span<const BindingWrite> writes);
+        [[nodiscard]] Result<VulkanNativeBindingSet> createMipmapLevelSet(const MipmapPipelineSnapshot& pipelines,
+                                                                          const MipmapLevelInputs& inputs,
+                                                                          std::uint32_t destinationMip);
         [[nodiscard]] Status recordMipmapLevel(VulkanCommandBuffer& commandBuffer,
                                                const MipmapPipelineSnapshot& pipelines,
                                                const MipmapLevelInputs& inputs,

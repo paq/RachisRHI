@@ -1970,6 +1970,8 @@ TEST_CASE("Vulkan mipmap generation synchronizes lazy pipeline init and scales i
     };
 
     recordRound(true, false);
+    const auto firstRoundDescriptors = device.bindingUpdateStatistics();
+    REQUIRE(firstRoundDescriptors.resourceDescriptorsPublished > 0);
     device.collectGarbage();
 
     for (std::size_t index = 0; index < totalTextures; ++index)
@@ -1980,6 +1982,9 @@ TEST_CASE("Vulkan mipmap generation synchronizes lazy pipeline init and scales i
                        static_cast<std::uint8_t>(75U + index * 4U));
     }
     recordRound(false, true);
+    const auto secondRoundDescriptors = device.bindingUpdateStatistics();
+    CHECK(secondRoundDescriptors.resourceDescriptorsPublished == firstRoundDescriptors.resourceDescriptorsPublished);
+    CHECK(secondRoundDescriptors.samplerDescriptorsPublished == firstRoundDescriptors.samplerDescriptorsPublished);
     device.collectGarbage();
 
     for (std::size_t index = 0; index < totalTextures; ++index)
