@@ -796,8 +796,6 @@ TEST_CASE("Metal deferred barriers flush across batched command buffers and inte
     REQUIRE(device.beginRendering(*cmd2, {.colorAttachments = computeClearAttachments}).has_value());
     REQUIRE(device.endRendering(*cmd2).has_value());
 
-    REQUIRE(
-        device.copyBuffer(*cmd2, {.source = *scratchUpload, .destination = *scratchDevice, .size = 64}).has_value());
     REQUIRE(device
                 .textureBarrier(*cmd2,
                                 {
@@ -810,6 +808,8 @@ TEST_CASE("Metal deferred barriers flush across batched command buffers and inte
                                     .layoutAfter = rachis::TextureLayout::shaderResource,
                                 })
                 .has_value());
+    REQUIRE(
+        device.copyBuffer(*cmd2, {.source = *scratchUpload, .destination = *scratchDevice, .size = 64}).has_value());
     const std::array<std::uint32_t, 4> pushData{0, 0, 0, 0};
     REQUIRE(device.bindComputePipeline(*cmd2, *computePipeline).has_value());
     REQUIRE(device.bindComputeBindingSet(*cmd2, 0, *set).has_value());

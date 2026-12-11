@@ -135,87 +135,42 @@ namespace rachis::metal
         return detail::validateDebugMarkerDesc(desc);
     }
 
+    namespace
+    {
+        [[nodiscard]] MTLStages metalActiveComputeStages(const MetalCommandEntry& entry) noexcept
+        {
+            return entry.encoder == MetalEncoderKind::copy ? MTLStageBlit
+                                                           : MTLStageDispatch | MTLStageAccelerationStructure;
+        }
+
+        void flushMetalConsumerBarrier(MetalCommandEntry& entry,
+                                       id<MTL4CommandEncoder> encoder,
+                                       MTLStages stages) noexcept
+        {
+            const MTLStages before = entry.pendingBarrierBeforeStages & stages;
+            if (before == 0 || encoder == nil)
+            {
+                return;
+            }
+            [encoder barrierAfterQueueStages:entry.pendingBarrierAfterStages
+                                beforeStages:before
+                           visibilityOptions:MTL4VisibilityOptionDevice];
+            entry.pendingBarrierBeforeStages &= ~before;
+            if (entry.pendingBarrierBeforeStages == 0)
+            {
+                entry.pendingBarrierAfterStages = static_cast<MTLStages>(0);
+            }
+        }
+    } // namespace
+
     void flushMetalComputePendingBarriers(MetalCommandEntry& entry) noexcept
     {
-        if (entry.computeEncoder == nil || entry.pendingBarrierBeforeStages == static_cast<MTLStages>(0))
-        {
-            return;
-        }
-        const auto after = entry.pendingBarrierAfterStages == static_cast<MTLStages>(0)
-                               ? MTLStageAll
-                               : entry.pendingBarrierAfterStages;
-        const auto before = entry.pendingBarrierBeforeStages;
-        const auto beforeCompute = static_cast<MTLStages>(before & kMetalComputeEncoderStages);
-        if (beforeCompute != static_cast<MTLStages>(0))
-        {
-            [entry.computeEncoder barrierAfterQueueStages:after
-                                             beforeStages:beforeCompute
-                                        visibilityOptions:MTL4VisibilityOptionDevice];
-        }
-        [entry.computeEncoder barrierAfterStages:after
-                               beforeQueueStages:before
-                               visibilityOptions:MTL4VisibilityOptionDevice];
-        entry.pendingBarrierAfterStages = static_cast<MTLStages>(0);
-        entry.pendingBarrierBeforeStages = static_cast<MTLStages>(0);
+        flushMetalConsumerBarrier(entry, entry.computeEncoder, metalActiveComputeStages(entry));
     }
 
     void flushMetalRenderPendingBarriers(MetalCommandEntry& entry) noexcept
     {
-        if (entry.renderEncoder == nil || entry.pendingBarrierBeforeStages == static_cast<MTLStages>(0))
-        {
-            return;
-        }
-        const auto after = entry.pendingBarrierAfterStages == static_cast<MTLStages>(0)
-                               ? MTLStageAll
-                               : entry.pendingBarrierAfterStages;
-        const auto before = entry.pendingBarrierBeforeStages;
-        const auto beforeRender = static_cast<MTLStages>(before & kMetalRenderEncoderStages);
-        if (beforeRender != static_cast<MTLStages>(0))
-        {
-            [entry.renderEncoder barrierAfterQueueStages:after
-                                            beforeStages:beforeRender
-                                       visibilityOptions:MTL4VisibilityOptionDevice];
-        }
-        [entry.renderEncoder barrierAfterStages:after
-                              beforeQueueStages:before
-                              visibilityOptions:MTL4VisibilityOptionDevice];
-        entry.pendingBarrierAfterStages = static_cast<MTLStages>(0);
-        entry.pendingBarrierBeforeStages = static_cast<MTLStages>(0);
-    }
-
-    [[nodiscard]] Status flushMetalDeferredBarriers(MetalCommandEntry& entry)
-    {
-        if (!entry.begun || entry.command == nil || entry.pendingBarrierBeforeStages == static_cast<MTLStages>(0))
-        {
-            return {};
-        }
-        if (entry.computeEncoder != nil)
-        {
-            flushMetalComputePendingBarriers(entry);
-            return {};
-        }
-        if (entry.renderEncoder != nil)
-        {
-            flushMetalRenderPendingBarriers(entry);
-            return {};
-        }
-        id<MTL4ComputeCommandEncoder> const barrierEncoder = [entry.command computeCommandEncoder];
-        if (barrierEncoder == nil)
-        {
-            return std::unexpected(metalSelectionError(
-                ErrorCode::nativeFailure, "Metal could not create a compute encoder to flush deferred barriers."));
-        }
-        barrierEncoder.label = @"RHI.Metal.DeferredBarrier";
-        const auto after = entry.pendingBarrierAfterStages == static_cast<MTLStages>(0)
-                               ? MTLStageAll
-                               : entry.pendingBarrierAfterStages;
-        [barrierEncoder barrierAfterStages:after
-                         beforeQueueStages:entry.pendingBarrierBeforeStages
-                         visibilityOptions:MTL4VisibilityOptionDevice];
-        [barrierEncoder endEncoding];
-        entry.pendingBarrierAfterStages = static_cast<MTLStages>(0);
-        entry.pendingBarrierBeforeStages = static_cast<MTLStages>(0);
-        return {};
+        flushMetalConsumerBarrier(entry, entry.renderEncoder, kMetalRenderEncoderStages);
     }
 
     void endMetalEncoders(MetalCommandEntry& entry) noexcept
@@ -949,57 +904,42 @@ namespace rachis::metal
 
         const auto after = afterStages == static_cast<MTLStages>(0) ? MTLStageAll : afterStages;
         const auto before = beforeStages == static_cast<MTLStages>(0) ? MTLStageAll : beforeStages;
-        const auto beforeCompute = static_cast<MTLStages>(before & kMetalComputeEncoderStages);
-        const auto beforeRender = static_cast<MTLStages>(before & kMetalRenderEncoderStages);
-        constexpr auto visibility = MTL4VisibilityOptionDevice;
-
-        if (entry_->encoder == MetalEncoderKind::none)
-        {
-            entry_->pendingBarrierAfterStages |= after;
-            entry_->pendingBarrierBeforeStages |= before;
-            return {};
-        }
-
-        if (entry_->computeEncoder != nil)
-        {
-            const auto afterCompute = static_cast<MTLStages>(after & kMetalComputeEncoderStages);
-            if (beforeCompute != static_cast<MTLStages>(0))
-            {
-                [entry_->computeEncoder barrierAfterQueueStages:after
-                                                   beforeStages:beforeCompute
-                                              visibilityOptions:visibility];
-            }
-            [entry_->computeEncoder barrierAfterStages:after beforeQueueStages:before visibilityOptions:visibility];
-            if (afterCompute != static_cast<MTLStages>(0) && beforeCompute != static_cast<MTLStages>(0))
-            {
-                [entry_->computeEncoder barrierAfterEncoderStages:afterCompute
-                                              beforeEncoderStages:beforeCompute
-                                                visibilityOptions:visibility];
-            }
-            return {};
-        }
-
+        const MTLStages consumerStages = before & (kMetalComputeEncoderStages | kMetalRenderEncoderStages);
+        id<MTL4CommandEncoder> encoder = entry_->computeEncoder;
+        MTLStages stages = metalActiveComputeStages(*entry_);
         if (entry_->renderEncoder != nil)
         {
-            const auto afterRender = static_cast<MTLStages>(after & kMetalRenderEncoderStages);
-            if (beforeRender != static_cast<MTLStages>(0))
-            {
-                [entry_->renderEncoder barrierAfterQueueStages:after
-                                                  beforeStages:beforeRender
-                                             visibilityOptions:visibility];
-            }
-            [entry_->renderEncoder barrierAfterStages:after beforeQueueStages:before visibilityOptions:visibility];
-            if (afterRender != static_cast<MTLStages>(0) && beforeRender != static_cast<MTLStages>(0))
-            {
-                [entry_->renderEncoder barrierAfterEncoderStages:afterRender
-                                             beforeEncoderStages:beforeRender
-                                               visibilityOptions:visibility];
-            }
-            return {};
+            encoder = entry_->renderEncoder;
+            stages = kMetalRenderEncoderStages;
         }
-
-        return std::unexpected(metalSelectionError(ErrorCode::invalidState,
-                                                   "Metal resource barriers require a valid command-buffer state."));
+        // A producer barrier can cover future encoders when its complete source scope
+        // belongs to this pass. Other sources must be waited on by their consumers.
+        const bool hasLocalProducer = encoder != nil && (after & stages) == after;
+        const MTLStages deferredStages = hasLocalProducer ? consumerStages & stages : consumerStages;
+        if (deferredStages != 0)
+        {
+            entry_->pendingBarrierAfterStages |= after;
+            entry_->pendingBarrierBeforeStages |= deferredStages;
+        }
+        if (encoder != nil)
+        {
+            flushMetalConsumerBarrier(*entry_, encoder, stages);
+            const MTLStages localAfter = after & stages;
+            const MTLStages localBefore = before & stages;
+            if (localAfter != 0)
+            {
+                [encoder barrierAfterStages:localAfter
+                          beforeQueueStages:before
+                          visibilityOptions:MTL4VisibilityOptionDevice];
+                if (localBefore != 0)
+                {
+                    [encoder barrierAfterEncoderStages:localAfter
+                                   beforeEncoderStages:localBefore
+                                     visibilityOptions:MTL4VisibilityOptionDevice];
+                }
+            }
+        }
+        return {};
     }
 
     void MetalCommandBuffer::endEncoders() noexcept
@@ -1643,23 +1583,6 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Status flushMetalBatchDeferredBarriers(const MetalSubmissionBatch& batch)
-        {
-            for (std::size_t index = 0; index < batch.entries.size(); ++index)
-            {
-                if (batch.entries[index] == nullptr)
-                {
-                    continue;
-                }
-                const std::scoped_lock poolLock(batch.pools[index]->mutex);
-                if (auto flushed = flushMetalDeferredBarriers(*batch.entries[index]); !flushed)
-                {
-                    return std::unexpected(std::move(flushed.error()));
-                }
-            }
-            return {};
-        }
-
         void reserveMetalPoolQuarantineSlots(const std::vector<std::shared_ptr<MetalCommandPoolState>>& pools,
                                              std::size_t index)
         {
@@ -1790,7 +1713,8 @@ namespace rachis::metal
         void addMetalSubmissionFeedbackHandler(MTL4CommitOptions* commitOptions,
                                                const std::shared_ptr<MetalDeviceNative>& native,
                                                QueueType queueType,
-                                               std::uint64_t submittedValue)
+                                               std::uint64_t submittedValue,
+                                               std::shared_ptr<std::atomic_size_t> remainingFeedback)
         {
             const auto backend = native;
             const auto submittedQueue = metalQueueIndex(queueType);
@@ -1812,7 +1736,10 @@ namespace rachis::metal
 #endif
                   publishMetalSubmissionFailure(*backend, error, "RHI.Metal.Submit", submittedQueueLabel);
               }
-              backend->timelines[submittedQueue].feedback.complete(submittedValue);
+              if (!remainingFeedback || remainingFeedback->fetch_sub(1) == 1)
+              {
+                  backend->timelines[submittedQueue].feedback.complete(submittedValue);
+              }
             }];
         }
 
@@ -1924,10 +1851,27 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(layouts.error()));
         }
-        if (auto flushed = flushMetalBatchDeferredBarriers(batch); !flushed)
+        std::vector<std::size_t> commitEnds;
+        for (std::size_t i = 0; i + 1 < batch.entries.size(); ++i)
         {
-            return std::unexpected(std::move(flushed.error()));
+            if (batch.entries[i]->pendingBarrierBeforeStages != 0)
+            {
+                commitEnds.push_back(i + 1);
+            }
         }
+        const bool trailingBarrier = batch.entries.back()->pendingBarrierBeforeStages != 0;
+        id<MTLEvent> boundaryEvent = nil;
+        if (!commitEnds.empty())
+        {
+            boundaryEvent = [native_->device newEvent];
+            if (boundaryEvent == nil)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::outOfMemory, "Could not allocate a Metal barrier event."));
+            }
+        }
+        const auto remainingFeedback =
+            commitEnds.empty() ? nullptr : std::make_shared<std::atomic_size_t>(commitEnds.size() + 1);
 
         const std::unique_lock retirementLock(state.retirementMutex);
         const auto submittedValue = state.nextValue;
@@ -1957,16 +1901,31 @@ namespace rachis::metal
 
         @autoreleasepool
         {
-            MTL4CommitOptions* const commitOptions = [MTL4CommitOptions new];
-            addMetalSubmissionFeedbackHandler(commitOptions, native_, state.type, submittedValue);
+            const auto commitRange = [&](std::size_t first, std::size_t end) {
+                MTL4CommitOptions* const options = [MTL4CommitOptions new];
+                addMetalSubmissionFeedbackHandler(options, native_, state.type, submittedValue, remainingFeedback);
+                [native_->commandQueue commit:batch.nativeBuffers.data() + first count:end - first options:options];
+            };
             encodeMetalQueueWaits(*native_, waits, drawableWaits);
 #ifdef RACHIS_TESTING
             encodeHeldMetalSubmitGpuWait(native_->device, native_->commandQueue);
 #endif
-            [native_->commandQueue commit:batch.nativeBuffers.data()
-                                    count:batch.nativeBuffers.size()
-                                  options:commitOptions];
+            // A later command buffer may already be recorded. Order its first consumer on
+            // the GPU without adding an encoder to either command buffer or waiting on the CPU.
+            std::size_t first = 0;
+            for (const auto end : commitEnds)
+            {
+                commitRange(first, end);
+                [native_->commandQueue signalEvent:boundaryEvent value:end];
+                [native_->commandQueue waitForEvent:boundaryEvent value:end];
+                first = end;
+            }
+            commitRange(first, batch.nativeBuffers.size());
             [native_->commandQueue signalEvent:state.event value:submittedValue];
+            if (trailingBarrier)
+            {
+                [native_->commandQueue waitForEvent:state.event value:submittedValue];
+            }
             publishMetalSubmittedBatch(state, batch, querySlots, submittedValue);
             metalPublishBatchLayouts(*layouts);
             return detail::TimelinePointAccess::make(state.type, submittedValue, native_->deviceToken);

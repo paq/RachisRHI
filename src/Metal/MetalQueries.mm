@@ -212,10 +212,8 @@ namespace rachis::metal
                                                         atIndex:queryIndex];
             return {};
         }
-        if (auto flushed = flushMetalDeferredBarriers(entry); !flushed)
-        {
-            return flushed;
-        }
+        // A command-buffer timestamp samples after preceding work. Keep deferred
+        // dependencies for the render or compute encoder that consumes the resource.
         [entry.command writeTimestampIntoHeap:pool->heap atIndex:queryIndex];
         return {};
     }
@@ -311,6 +309,12 @@ namespace rachis::metal
             record->entrySize = [native_->device sizeOfCounterHeapEntry:MTL4CounterHeapTypeTimestamp];
             record->label = std::string(desc.label);
             record->heap = heap;
+            record->resolveFence = [native_->device newFence];
+            if (record->resolveFence == nil)
+            {
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::outOfMemory, "Metal could not allocate a timestamp resolve fence."));
+            }
             record->pendingSlots.assign(desc.queryCount, 0U);
             if (record->entrySize != timestampQueryResultSize)
             {
@@ -772,11 +776,12 @@ namespace rachis::metal
             {
                 return prepared;
             }
-            auto hazard = native.encodeStageBarrier(MTLStageAll, MTLStageBlit);
-            if (!hazard)
-            {
-                return hazard;
-            }
+            // The resolve itself is a command-buffer operation. Hand the consumer
+            // barrier to that operation through its native wait fence.
+            [entry->computeEncoder barrierAfterQueueStages:MTLStageAll
+                                              beforeStages:MTLStageBlit
+                                         visibilityOptions:MTL4VisibilityOptionDevice];
+            [entry->computeEncoder updateFence:target.pool->resolveFence afterEncoderStages:MTLStageBlit];
             native.endEncoders();
             metalRetainResidency(*entry, target.destination);
             [entry->command
@@ -784,7 +789,7 @@ namespace rachis::metal
                          withRange:NSMakeRange(desc.firstQuery, desc.queryCount)
                         intoBuffer:MTL4BufferRangeMake(target.destination.gpuAddress + desc.destinationOffset,
                                                        requiredBytes)
-                         waitFence:nil
+                         waitFence:target.pool->resolveFence
                        updateFence:nil];
             metalStageTimestampResolveRange(
                 native.stagedQuerySlots(), desc.queryPool, target.pool, desc.firstQuery, desc.queryCount);
