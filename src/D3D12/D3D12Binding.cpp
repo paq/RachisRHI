@@ -381,7 +381,7 @@ namespace rachis::d3d12
         }
 
         [[nodiscard]] Result<std::optional<std::uint32_t>> findVariableBinding(
-            const std::vector<BindingLayoutRecordEntry>& sortedEntries)
+            const std::vector<BindingLayoutRecordEntry>& sortedEntries, std::uint32_t largestBinding)
         {
             std::optional<std::uint32_t> variableBinding;
             for (const auto& entry : sortedEntries)
@@ -390,7 +390,7 @@ namespace rachis::d3d12
                 {
                     continue;
                 }
-                if (variableBinding.has_value() || entry.entry.binding != sortedEntries.back().entry.binding)
+                if (variableBinding.has_value() || entry.entry.binding != largestBinding)
                 {
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,
@@ -530,7 +530,8 @@ namespace rachis::d3d12
         [[nodiscard]] Result<std::shared_ptr<BindingLayoutRecord>> buildLayout(const BindingLayoutDesc& desc,
                                                                                bool variableDescriptorCountSupported,
                                                                                bool rayTracingSupported,
-                                                                               bool samplerFeedbackSupported)
+                                                                               bool samplerFeedbackSupported,
+                                                                               std::uint32_t largestBinding)
         {
             auto record = std::make_shared<BindingLayoutRecord>();
             record->label = desc.label;
@@ -562,13 +563,24 @@ namespace rachis::d3d12
             });
 
             std::ranges::sort(record->entries, {}, [](const auto& entry) { return entry.entry.binding; });
-            auto variableBinding = findVariableBinding(record->entries);
+            auto variableBinding = findVariableBinding(record->entries, largestBinding);
             if (!variableBinding)
             {
                 return std::unexpected(std::move(variableBinding.error()));
             }
             record->variableBinding = *variableBinding;
+            // An internal companion can have a higher number than the public variable binding.
+            // Reserve every fixed range first, then restore numerical order for binding lookup.
+            auto variable = record->entries.end();
+            if (record->variableBinding && record->entries.back().entry.binding != *record->variableBinding)
+            {
+                variable = std::ranges::find(
+                    record->entries, *record->variableBinding, [](const auto& entry) { return entry.entry.binding; });
+                std::rotate(variable, variable + 1, record->entries.end());
+            }
             auto reserved = claimRegistersAndReserveDescriptors(*record);
+            if (variable != record->entries.end())
+                std::rotate(variable, record->entries.end() - 1, record->entries.end());
             if (!reserved)
             {
                 return std::unexpected(std::move(reserved.error()));
@@ -3460,7 +3472,8 @@ namespace rachis::d3d12
         auto record = buildLayout(nativeDesc,
                                   impl_->variableDescriptorCountSupported,
                                   impl_->rayTracingSupported,
-                                  impl_->samplerFeedbackSupported);
+                                  impl_->samplerFeedbackSupported,
+                                  detail::largestLayoutBinding(desc));
         if (!record)
         {
             return std::unexpected(std::move(record.error()));

@@ -16,6 +16,13 @@ namespace rachis::detail
         return binding ^ 0x80000000U;
     }
 
+    // The variable binding is validated in the public namespace, before synthetic samplers are added.
+    [[nodiscard]] inline std::uint32_t largestLayoutBinding(const BindingLayoutDesc& desc) noexcept
+    {
+        const auto last = std::ranges::max_element(desc.entries, {}, &BindingLayoutEntry::binding);
+        return last == desc.entries.end() ? 0U : last->binding;
+    }
+
     struct CombinedEntry final
     {
         std::uint32_t binding;

@@ -788,7 +788,7 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Status metalAssignVariableBinding(MetalBindingLayoutRecord& record)
+        [[nodiscard]] Status metalAssignVariableBinding(MetalBindingLayoutRecord& record, std::uint32_t largestBinding)
         {
             for (const auto& entry : record.entries)
             {
@@ -796,7 +796,7 @@ namespace rachis::metal
                 {
                     continue;
                 }
-                if (record.variableBinding.has_value() || entry.binding != record.entries.back().binding)
+                if (record.variableBinding.has_value() || entry.binding != largestBinding)
                 {
                     return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                                "A binding layout may have one variable-count entry and "
@@ -910,7 +910,7 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Result<std::shared_ptr<MetalBindingLayoutRecord>> metalBuildLayout(
-            const BindingLayoutDesc& desc, const DeviceCapabilities& capabilities)
+            const BindingLayoutDesc& desc, const DeviceCapabilities& capabilities, std::uint32_t largestBinding)
         {
             auto record = std::make_shared<MetalBindingLayoutRecord>();
             record->label = std::string(desc.label);
@@ -925,7 +925,7 @@ namespace rachis::metal
             }
 
             std::ranges::sort(record->entries, {}, &BindingLayoutEntry::binding);
-            if (auto assigned = metalAssignVariableBinding(*record); !assigned)
+            if (auto assigned = metalAssignVariableBinding(*record, largestBinding); !assigned)
             {
                 return std::unexpected(std::move(assigned.error()));
             }
@@ -1162,7 +1162,7 @@ namespace rachis::metal
         std::vector<BindingLayoutEntry> expanded;
         if (auto status = combined.expandLayout(nativeDesc.entries, expanded); !status)
             return std::unexpected(std::move(status.error()));
-        auto record = metalBuildLayout(nativeDesc, capabilities_);
+        auto record = metalBuildLayout(nativeDesc, capabilities_, detail::largestLayoutBinding(desc));
         if (!record)
         {
             return std::unexpected(std::move(record.error()));
