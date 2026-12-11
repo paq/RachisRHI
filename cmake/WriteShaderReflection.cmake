@@ -20,6 +20,13 @@ if(NOT command)
     message(FATAL_ERROR "Pass the slangc command after --.")
 endif()
 
+if(ANNOTATE_MATRIX_ORDER)
+    list(FIND command "-reflection-json" reflection_flag)
+    math(EXPR reflection_path "${reflection_flag} + 1")
+    list(REMOVE_AT command ${reflection_path})
+    list(INSERT command ${reflection_path} "${TARGET}.tmp")
+endif()
+
 execute_process(
     COMMAND ${command} -output-includes
     RESULT_VARIABLE status
@@ -51,6 +58,19 @@ if(NOT status EQUAL 0)
 endif()
 if(NOT dependencies)
     message(FATAL_ERROR "slangc -output-includes listed no source files, so the reflection has no depfile.")
+endif()
+
+# Slang's JSON omits matrix orientation, even for fields with explicit modifiers.
+# Query its native reflection only for target layouts containing a matrix.
+if(ANNOTATE_MATRIX_ORDER)
+    file(READ "${TARGET}.tmp" reflection)
+    if(reflection MATCHES [["kind"[ 	]*:[ 	]*"matrix"]])
+        find_package(Python3 COMPONENTS Interpreter REQUIRED QUIET)
+        list(REMOVE_AT command ${reflection_path} ${reflection_flag})
+        execute_process(COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_LIST_DIR}/ReflectMatrixOrder.py"
+            "${TARGET}.tmp" ${command} COMMAND_ERROR_IS_FATAL ANY)
+    endif()
+    file(RENAME "${TARGET}.tmp" "${TARGET}")
 endif()
 
 function(rachis_depfile_path output path)

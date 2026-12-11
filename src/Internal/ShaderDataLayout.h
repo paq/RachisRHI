@@ -22,6 +22,12 @@
 namespace rachis::shader_tool
 {
 
+    enum class MatrixConvention
+    {
+        glsl,
+        hlsl,
+    };
+
     enum class DataUsage : std::uint8_t
     {
         constantBuffer,
@@ -238,9 +244,19 @@ namespace rachis::shader_tool
                     result->components = layoutJsonUint(&type, "elementCount");
                     return result;
                 }
+                const auto order = layoutJsonString(type.find("matrixLayout"));
+                if (order == "row_major")
+                {
+                    return std::unexpected(
+                        "A buffer holds a row_major matrix. rachis_add_shader supports column-major matrices only.");
+                }
                 result->kind = LayoutType::Kind::matrix;
                 result->components = layoutJsonUint(&type, "rowCount");
                 result->vectorCount = layoutJsonUint(&type, "columnCount");
+                if (result->components == result->vectorCount && order != "column_major")
+                {
+                    return std::unexpected("A square buffer matrix needs reflected column_major layout metadata.");
+                }
                 const auto vectorSize = result->components * result->scalarSize;
                 const auto size = layoutJsonUint(binding, "size");
                 if (binding == nullptr || size < vectorSize)
@@ -443,7 +459,8 @@ namespace rachis::shader_tool
             static constexpr std::uint32_t executionModelTaskEXT = 5364;
             static constexpr std::uint32_t executionModelMeshEXT = 5365;
 
-            [[nodiscard]] static std::expected<SpirvLayoutModule, std::string> parse(std::span<const std::byte> bytes)
+            [[nodiscard]] static std::expected<SpirvLayoutModule, std::string> parse(
+                std::span<const std::byte> bytes, MatrixConvention convention = MatrixConvention::glsl)
             {
                 if (bytes.size() % 4 != 0 || bytes.size() < 20)
                 {
@@ -457,6 +474,7 @@ namespace rachis::shader_tool
                 }
                 SpirvLayoutModule module;
                 module.version_ = words[1];
+                module.matrixConvention_ = convention;
                 for (std::size_t cursor = 5; cursor < words.size();)
                 {
                     const auto wordCount = words[cursor] >> 16U;
@@ -523,6 +541,12 @@ namespace rachis::shader_tool
                     return result;
                 }
                 case opTypeMatrix: {
+                    // DXC and Slang transpose HLSL matrix types when lowering them to SPIR-V.
+                    if (rowMajor != (matrixConvention_ == MatrixConvention::hlsl))
+                    {
+                        return std::unexpected("A buffer holds a row_major matrix. rachis_add_shader supports "
+                                               "column-major matrices only.");
+                    }
                     auto column = layoutOf(type.operands.at(0), 0, false, depth + 1);
                     if (!column || (*column)->kind != LayoutType::Kind::vector || matrixStride == 0)
                     {
@@ -1555,6 +1579,7 @@ namespace rachis::shader_tool
             std::unordered_map<std::uint32_t, std::uint32_t> bindings_;
             std::unordered_map<std::uint32_t, std::uint32_t> descriptorSets_;
             std::vector<std::pair<std::uint32_t, Variable>> variables_;
+            MatrixConvention matrixConvention_ = MatrixConvention::glsl;
             std::uint32_t version_ = 0;
             std::vector<EntryPoint> entryPoints_;
             std::unordered_map<std::uint32_t, std::array<std::uint32_t, 3>> localSizes_;
@@ -1578,9 +1603,9 @@ namespace rachis::shader_tool
     } // namespace detail
 
     [[nodiscard]] inline std::expected<std::vector<DataBlock>, std::string> spirvDataBlocks(
-        std::span<const std::byte> spirv, std::span<const DataResource> resources)
+        std::span<const std::byte> spirv, std::span<const DataResource> resources, MatrixConvention convention)
     {
-        auto module = detail::SpirvLayoutModule::parse(spirv);
+        auto module = detail::SpirvLayoutModule::parse(spirv, convention);
         if (!module)
         {
             return std::unexpected(std::move(module.error()));

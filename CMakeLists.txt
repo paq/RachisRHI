@@ -3606,6 +3606,7 @@ install(FILES
     cmake/RachisShaderBinaryTools.cmake
     cmake/WriteShaderArtifactKey.cmake
     cmake/WriteShaderDepfile.cmake
+    cmake/ReflectMatrixOrder.py
     cmake/WriteShaderReflection.cmake
     DESTINATION "${rachis_package_cmake_dir}")
 endif()
