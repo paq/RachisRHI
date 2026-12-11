@@ -502,13 +502,18 @@ TEST_CASE("Vulkan sampled-texture bindings read textures that barriers leave in 
         .shaderInterface = rachis::test::computeShaderInterface({1, 1, 1}, requirements),
     });
     REQUIRE(shader.has_value());
+    auto sampler = device.createSampler({.label = "Vulkan common-layout point sampler"});
+    REQUIRE(sampler.has_value());
+    const std::array immutable{*sampler};
     const std::array entries{
         rachis::BindingLayoutEntry{0, rachis::BindingType::sampledTexture, rachis::ShaderStage::compute, 1},
-        rachis::BindingLayoutEntry{1, rachis::BindingType::sampler, rachis::ShaderStage::compute, 1},
+        rachis::BindingLayoutEntry{
+            1, rachis::BindingType::sampler, rachis::ShaderStage::compute, 1, rachis::BindingFlag::none, immutable},
         rachis::BindingLayoutEntry{2, rachis::BindingType::storageBuffer, rachis::ShaderStage::compute, 1},
     };
     auto layout = device.createBindingLayout({.entries = entries, .label = "Vulkan common-layout sampling layout"});
     REQUIRE(layout.has_value());
+    REQUIRE(device.destroySampler(*sampler));
     const std::array poolSizes{
         rachis::BindingPoolSize{rachis::BindingType::sampledTexture, 1},
         rachis::BindingPoolSize{rachis::BindingType::sampler, 1},
@@ -531,8 +536,6 @@ TEST_CASE("Vulkan sampled-texture bindings read textures that barriers leave in 
         .label = "Vulkan common-layout sampling pipeline",
     });
     REQUIRE(pipeline.has_value());
-    auto sampler = device.createSampler({.label = "Vulkan common-layout point sampler"});
-    REQUIRE(sampler.has_value());
 
     auto upload = device.createBuffer({
         .size = uploadSize,
@@ -585,7 +588,6 @@ TEST_CASE("Vulkan sampled-texture bindings read textures that barriers leave in 
     const auto sampleAndRead = [&](rachis::CommandBuffer command, rachis::TextureViewHandle view) {
         const std::array writes{
             rachis::BindingWrite{0, 0, view},
-            rachis::BindingWrite{1, 0, *sampler},
             rachis::BindingWrite{2, 0, rachis::BufferBinding{*output, 0, outputSize, sizeof(float)}},
         };
         auto set = device.createBindingSet({
@@ -840,7 +842,6 @@ TEST_CASE("Vulkan sampled-texture bindings read textures that barriers leave in 
     {
         REQUIRE(device.destroyTexture(texture).has_value());
     }
-    REQUIRE(device.destroySampler(*sampler).has_value());
     REQUIRE(device.destroyPipeline(*pipeline).has_value());
     REQUIRE(device.destroyPipelineLayout(*pipelineLayout).has_value());
     REQUIRE(device.destroyBindingPool(*pool).has_value());

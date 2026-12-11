@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 17U
+#define RACHIS_ABI_VERSION 18U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -1002,6 +1002,8 @@ extern "C"
         uint32_t visibility;
         uint32_t count;
         uint32_t flags;
+        uint32_t immutable_sampler_count;
+        const rachis_handle* immutable_samplers;
     } rachis_binding_layout_entry;
 
     typedef struct rachis_binding_layout_desc

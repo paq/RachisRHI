@@ -281,9 +281,10 @@ namespace rachis::metal
             return firstIndices;
         }
 
-        [[nodiscard]] MetalSlotTables metalMakeSlots(const std::vector<BindingLayoutEntry>& entries,
+        [[nodiscard]] MetalSlotTables metalMakeSlots(const MetalBindingLayoutRecord& layout,
                                                      std::uint32_t variableDescriptorCount)
         {
+            const auto& entries = layout.entries;
             MetalSlotTables tables;
             const auto firstIndices = metalAssignTableIndices(entries, variableDescriptorCount);
             for (std::size_t entryIndex = 0; entryIndex < entries.size(); ++entryIndex)
@@ -295,7 +296,15 @@ namespace rachis::metal
                 slots.reserve(slots.size() + count);
                 for (std::uint32_t index = 0; index < count; ++index)
                 {
-                    slots.push_back(metalEmptySlot(entry, index, variable ? 0U : firstIndices[entryIndex]));
+                    auto slot = metalEmptySlot(entry, index, variable ? 0U : firstIndices[entryIndex]);
+                    if (!entry.immutableSamplers.empty())
+                    {
+                        const auto& sampler = layout.immutableSamplers.at(entry.binding)[index];
+                        slot.resource = entry.immutableSamplers[index];
+                        slot.sampler = sampler->sampler;
+                        slot.keepAlive = sampler;
+                    }
+                    slots.push_back(std::move(slot));
                 }
             }
             return tables;
@@ -462,6 +471,13 @@ namespace rachis::metal
                                             const BindingWrite& write,
                                             MetalBindingSlot& slot)
         {
+            if (slot.type == BindingType::sampler)
+            {
+                const auto* entry = metalFindEntry(entries, write.binding);
+                if (entry && !entry->immutableSamplers.empty())
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::invalidArgument, "An immutable sampler cannot be written."));
+            }
             if (std::holds_alternative<std::monostate>(write.resource))
             {
                 return metalClearSlot(entries, write, slot);
@@ -1107,6 +1123,23 @@ namespace rachis::metal
             return std::unexpected(
                 metalSelectionError(ErrorCode::invalidState, "Metal createBindingLayout requires an active device."));
         }
+        for (auto& entry : (*record)->entries)
+        {
+            if (entry.immutableSamplers.empty())
+                continue;
+            auto& handles = (*record)->immutableHandles.emplace_back(entry.immutableSamplers.begin(),
+                                                                     entry.immutableSamplers.end());
+            entry.immutableSamplers = handles;
+            auto& immutable = (*record)->immutableSamplers[entry.binding];
+            for (const auto handle : handles)
+            {
+                const auto* sampler = native_->samplers.find(handle);
+                if (!sampler || !sampler->owner)
+                    return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                               "An immutable sampler handle is invalid or stale."));
+                immutable.push_back(sampler->owner);
+            }
+        }
         return native_->bindingLayouts.emplace(std::move(*record));
     }
 
@@ -1364,7 +1397,7 @@ namespace rachis::metal
             return std::unexpected(std::move(ranges.error()));
         }
 
-        auto slots = metalMakeSlots(layout->entries, desc.variableDescriptorCount);
+        auto slots = metalMakeSlots(*layout, desc.variableDescriptorCount);
         {
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr)

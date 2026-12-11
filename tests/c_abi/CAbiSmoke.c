@@ -7,7 +7,8 @@
 _Static_assert(sizeof(rachis_dispatch_indirect_arguments) == 12, "a dispatch record is three words");
 _Static_assert(sizeof(rachis_draw_indirect_arguments) == 16, "a draw record is four words");
 _Static_assert(sizeof(rachis_draw_indexed_indirect_arguments) == 20, "an indexed draw record is five words");
-_Static_assert(sizeof(rachis_binding_layout_entry) == 20, "a binding layout entry is five words");
+_Static_assert(sizeof(rachis_binding_layout_entry) == 24 + sizeof(void*),
+               "a binding layout entry is six words and a pointer");
 _Static_assert(sizeof(rachis_storage_texture_clear_value) == 52, "a clear value is a type and three vectors");
 _Static_assert(sizeof(rachis_device_capabilities) == 256, "device capabilities have no implicit tail padding");
 _Static_assert(sizeof(rachis_format_properties) == 24, "format properties are six words");

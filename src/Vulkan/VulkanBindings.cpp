@@ -891,6 +891,12 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(native.error()));
         }
+        for (auto& binding : native->bindings)
+        {
+            const auto found = record.immutableSamplers.find(binding.binding);
+            if (found != record.immutableSamplers.end())
+                binding.pImmutableSamplers = found->second.data();
+        }
         VkDescriptorSetLayoutBindingFlagsCreateInfo flagsInfo{
             .sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_BINDING_FLAGS_CREATE_INFO,
             .pNext = {},
@@ -939,7 +945,8 @@ namespace rachis::vulkan
         return keepAlive;
     }
 
-    Result<BindingLayoutHandle> VulkanBindingManager::createBindingLayout(const BindingLayoutDesc& desc)
+    Result<BindingLayoutHandle> VulkanBindingManager::createBindingLayout(const BindingLayoutDesc& desc,
+                                                                          VulkanResourceAllocator* resources)
     {
         const BindingLayoutSupport support{
             .partiallyBound = partiallyBoundSupported_,
@@ -959,6 +966,24 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(valid.error()));
             }
             record->entries.push_back(entry);
+            if (!entry.immutableSamplers.empty())
+            {
+                if (!resources || entry.type != BindingType::sampler || entry.immutableSamplers.size() != entry.count)
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "Invalid Vulkan immutable sampler binding."});
+                auto& handles = record->immutableHandles.emplace_back(entry.immutableSamplers.begin(),
+                                                                      entry.immutableSamplers.end());
+                record->entries.back().immutableSamplers = handles;
+                auto& native = record->immutableSamplers[entry.binding];
+                for (const auto sampler : handles)
+                {
+                    auto resolved = resources->resolveBindingSampler(sampler);
+                    if (!resolved)
+                        return std::unexpected(std::move(resolved.error()));
+                    native.push_back(resolved->sampler);
+                    record->samplerOwners.push_back(std::move(resolved->keepAlive));
+                }
+            }
         }
 
         std::ranges::sort(record->entries, {}, &BindingLayoutEntry::binding);
@@ -1243,7 +1268,7 @@ namespace rachis::vulkan
                 const auto count = logicalDescriptorCount(entry, variableDescriptorCount);
                 if (entry.binding == write.binding)
                 {
-                    if (write.arrayElement >= count)
+                    if (write.arrayElement >= count || !entry.immutableSamplers.empty())
                     {
                         return std::nullopt;
                     }
@@ -1567,7 +1592,7 @@ namespace rachis::vulkan
                 const auto count = logicalDescriptorCount(entry, variableDescriptorCount);
                 for (std::uint32_t element = 0; element < count; ++element, ++currentSlot)
                 {
-                    if (!hasAny(entry.flags, BindingFlag::partiallyBound) &&
+                    if (entry.immutableSamplers.empty() && !hasAny(entry.flags, BindingFlag::partiallyBound) &&
                         std::holds_alternative<std::monostate>(slots[currentSlot].resource))
                     {
                         return std::unexpected(Error{

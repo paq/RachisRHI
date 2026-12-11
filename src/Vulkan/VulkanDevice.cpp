@@ -1817,7 +1817,7 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        return observe(bindings_.createBindingLayout(desc));
+        return observe(bindings_.createBindingLayout(desc, &resources_));
     }
 
     Status VulkanDevice::destroyBindingLayout(BindingLayoutHandle layout)

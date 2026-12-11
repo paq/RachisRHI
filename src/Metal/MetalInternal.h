@@ -424,6 +424,8 @@ namespace rachis::metal
 
     struct MetalBindingLayoutRecord final
     {
+        std::vector<std::vector<SamplerHandle>> immutableHandles;
+        std::map<std::uint32_t, std::vector<std::shared_ptr<MetalSamplerOwner>>> immutableSamplers;
         std::vector<BindingLayoutEntry> entries;
         std::uint32_t resourceDescriptorCount = 0;
         std::uint32_t samplerDescriptorCount = 0;

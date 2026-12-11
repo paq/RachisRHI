@@ -2551,7 +2551,8 @@ namespace rachis::d3d12
 
         [[nodiscard]] Result<BindingLayoutHandle> createBindingLayout(const BindingLayoutDesc& desc) override
         {
-            return guardDeviceLoss([&] { return bindings_.createBindingLayout(desc); }, "binding-layout creation");
+            return guardDeviceLoss([&] { return bindings_.createBindingLayout(desc, &samplers_); },
+                                   "binding-layout creation");
         }
 
         [[nodiscard]] Status destroyBindingLayout(BindingLayoutHandle layout) override

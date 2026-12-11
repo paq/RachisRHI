@@ -687,6 +687,13 @@ namespace rachis::detail
             const auto flags = static_cast<std::uint8_t>(entry.flags);
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
+            if (!entry.immutableSamplers.empty() &&
+                (entry.type != BindingType::sampler || variable || entry.immutableSamplers.size() != entry.count ||
+                 hasAny(entry.flags, BindingFlag::updateAfterBind)))
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument,
+                          0,
+                          "Immutable samplers require one sampler per element of a fixed sampler binding."});
 
             if (entry.count == 0 || visibility == 0 || (visibility & ~allowedVisibility) != 0 ||
                 (flags & ~allowedFlags) != 0)
