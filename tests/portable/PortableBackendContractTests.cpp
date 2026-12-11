@@ -5975,9 +5975,16 @@ TEST_CASE("Portable upscaler reconstructs a known green frame", RACHIS_PORTABLE_
     spec.desc.dlssProjectId = "7c5cd8cf-28d5-4a23-a9ce-b1635961e249";
     spec.desc.dlssEngineVersion = "1";
     spec.desc.dlssDataPath = ".";
-    auto device = createPortableDeviceOrSkip(spec);
-    if (!device)
-        SKIP("No hardware device is available.");
+    auto device = rachis::createDevice(spec.desc);
+    if (!device && spec.desc.backend == Backend::d3d12 && device.error().code == ErrorCode::adapterNotFound)
+    {
+        spec.desc.adapterPreference = AdapterPreference::warp;
+        device = rachis::createDevice(spec.desc);
+    }
+    if (!device && spec.desc.backend == Backend::vulkan && test::skipWithoutCreatedDevice(device))
+        SKIP("No Vulkan hardware device is available.");
+    INFO((device ? std::string{} : device.error().message));
+    REQUIRE(device);
     const UpscalerDesc settings{.quality = UpscalerQuality::quality, .output = {1920, 1080}, .hdr = false};
     if (!device->capabilities()->dlss)
     {
