@@ -1,3 +1,4 @@
+#include "Internal/TransientAttachment.h"
 #include "Metal/MetalInternal.h"
 
 namespace rachis::metal
@@ -632,7 +633,7 @@ namespace rachis::metal
             attachment.texture = source.texture;
             attachment.resolveTexture = source.resolveTexture;
             attachment.level = 0;
-            attachment.slice = 0;
+            attachment.slice = source.slice;
             attachment.loadAction = forceClear ? MTLLoadActionClear : metalLoadAction(source.loadOperation);
             attachment.storeAction = MTLStoreActionUnknown;
             const auto& clear = forceClear ? clearValue : source.clearColor;
@@ -727,6 +728,7 @@ namespace rachis::metal
             {
                 auto* const depth = pass.depthAttachment;
                 depth.texture = scope.depth.texture;
+                depth.slice = scope.depth.slice;
                 if (scope.depth.resolveTexture)
                 {
                     depth.resolveTexture = scope.depth.resolveTexture;
@@ -748,6 +750,7 @@ namespace rachis::metal
             {
                 auto* const stencil = pass.stencilAttachment;
                 stencil.texture = scope.depth.texture;
+                stencil.slice = scope.depth.slice;
                 stencil.loadAction = restarting ? MTLLoadActionLoad : metalLoadAction(scope.depth.stencilLoadOperation);
                 if (clearStencil)
                 {
@@ -1364,6 +1367,9 @@ namespace rachis::metal
             const MTLViewport viewport{
                 0, 0, static_cast<double>(scope.width), static_cast<double>(scope.height), depth, depth};
             [encoder setViewport:viewport];
+            const ScissorRect whole{.width = scope.width, .height = scope.height};
+            if (rectangles.empty())
+                rectangles = std::span{&whole, 1};
             for (const auto& rect : rectangles)
             {
                 const MTLScissorRect scissor{
@@ -2185,10 +2191,10 @@ namespace rachis::metal
             auto* target = device.views.find(handle);
             const auto usage =
                 aspect == TextureAspect::color ? TextureViewUsage::renderTarget : TextureViewUsage::depthStencil;
-            if (!target || !target->view || target->desc.usage != usage || source.texture.sampleCount <= 1 ||
-                target->view.sampleCount != 1 || source.texture.width != target->view.width ||
-                source.texture.height != target->view.height ||
-                source.texture.arrayLength != target->view.arrayLength ||
+            if (!target || !target->view || target->view.storageMode == MTLStorageModeMemoryless ||
+                target->desc.usage != usage || source.texture.sampleCount <= 1 || target->view.sampleCount != 1 ||
+                source.texture.width != target->view.width || source.texture.height != target->view.height ||
+                pass.scope->layerCount != target->view.arrayLength ||
                 source.texture.pixelFormat != target->view.pixelFormat)
                 return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                            "Resolve views need matching formats, extents and layers, a "
@@ -2225,7 +2231,9 @@ namespace rachis::metal
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "Color attachments require a live render-target texture view."));
             }
-            const auto layers = view->view.arrayLength == 0 ? 1U : static_cast<std::uint32_t>(view->view.arrayLength);
+            const auto layers = view->view.storageMode == MTLStorageModeMemoryless
+                                    ? view->desc.arrayLayerCount
+                                    : std::max(1U, static_cast<std::uint32_t>(view->view.arrayLength));
             if (auto accepted = metalAcceptAttachmentExtent(*pass.scope, capabilities, view->view, layers); !accepted)
             {
                 return accepted;
@@ -2247,6 +2255,14 @@ namespace rachis::metal
                         return recorded;
                     }
                 }
+            }
+            if (view->view.storageMode == MTLStorageModeMemoryless)
+            {
+                pass.scope->hasTransient = true;
+                native.slice = view->desc.firstArrayLayer;
+                if (auto valid = detail::validateTransientActions(attachment.loadOperation, attachment.storeOperation);
+                    !valid)
+                    return valid;
             }
             native.loadOperation = attachment.loadOperation;
             native.storeOperation = attachment.storeOperation;
@@ -2292,7 +2308,9 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument,
                                         "Depth-stencil attachments require a live depth-stencil texture view."));
             }
-            const auto layers = view->view.arrayLength == 0 ? 1U : static_cast<std::uint32_t>(view->view.arrayLength);
+            const auto layers = view->view.storageMode == MTLStorageModeMemoryless
+                                    ? view->desc.arrayLayerCount
+                                    : std::max(1U, static_cast<std::uint32_t>(view->view.arrayLength));
             if (auto accepted = metalAcceptAttachmentExtent(*pass.scope, capabilities, view->view, layers); !accepted)
             {
                 return accepted;
@@ -2304,6 +2322,13 @@ namespace rachis::metal
                 format = texture->desc.format;
             }
             auto& scope = *pass.scope;
+            if (view->view.storageMode == MTLStorageModeMemoryless)
+            {
+                scope.hasTransient = true;
+                scope.depth.slice = view->desc.firstArrayLayer;
+                if (auto valid = detail::validateTransientActions(attachment, format); !valid)
+                    return valid;
+            }
             scope.depth.texture = view->view;
             scope.depth.format = format;
             scope.depth.loadOperation = attachment.depthLoadOperation;
@@ -2742,7 +2767,7 @@ namespace rachis::metal
             return valid;
         }
         auto* entry = native->entry();
-        if (!metalClearRectanglesCoverTarget(*scope, rectangles))
+        if (scope->hasTransient || !metalClearRectanglesCoverTarget(*scope, rectangles))
             return metalDrawRegionClear(
                 *native_, *entry, state, *scope, attachmentIndex, clearValue, false, 0, false, 0, rectangles);
         auto restarted =
@@ -2825,7 +2850,7 @@ namespace rachis::metal
             return valid;
         }
         auto* entry = native->entry();
-        if (!metalClearRectanglesCoverTarget(*scope, rectangles))
+        if (scope->hasTransient || !metalClearRectanglesCoverTarget(*scope, rectangles))
             return metalDrawRegionClear(*native_,
                                         *entry,
                                         state,

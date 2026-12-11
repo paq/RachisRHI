@@ -2987,6 +2987,8 @@ namespace rachis::vulkan
         ResidencyPoolClass poolClass)
     {
         auto info = allocationCreateInfo(memoryType);
+        if (createInfo.usage & VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT)
+            info.preferredFlags |= VK_MEMORY_PROPERTY_LAZILY_ALLOCATED_BIT;
         if (priority == ResidencyPriority::automatic)
         {
             return info;
@@ -3275,6 +3277,7 @@ namespace rachis::vulkan
                                      static_cast<std::uint32_t>(TextureUsage::copyDestination) |
                                      static_cast<std::uint32_t>(TextureUsage::sampled) |
                                      static_cast<std::uint32_t>(storageTextureUsages) |
+                                     static_cast<std::uint32_t>(TextureUsage::transientAttachment) |
                                      static_cast<std::uint32_t>(TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(TextureUsage::shadingRateSource);
@@ -3316,6 +3319,10 @@ namespace rachis::vulkan
 
         [[nodiscard]] VkImageUsageFlags nativeImageUsage(TextureUsage usage) noexcept
         {
+            if (hasAny(usage, TextureUsage::transientAttachment))
+                return VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT |
+                       (hasAny(usage, TextureUsage::renderTarget) ? VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT
+                                                                  : VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT);
             VkImageUsageFlags flags = 0;
             if (hasAny(usage, TextureUsage::copySource))
             {
@@ -5577,6 +5584,7 @@ namespace rachis::vulkan
         }
         const auto mip = record->desc.firstMipLevel;
         return ResolvedRenderAttachment{
+            .transient = hasAny(texture->desc.usage, TextureUsage::transientAttachment),
             .texture = record->texture,
             .aspect = record->desc.aspect,
             .range = viewSubresourceRange(

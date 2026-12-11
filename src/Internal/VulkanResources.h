@@ -345,6 +345,7 @@ namespace rachis::vulkan
 
         struct ResolvedRenderAttachment final
         {
+            bool transient = false;
             TextureHandle texture{};
             TextureAspect aspect{};
             VkImageSubresourceRange range{};

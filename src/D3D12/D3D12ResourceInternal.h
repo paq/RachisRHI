@@ -492,6 +492,7 @@ namespace rachis::d3d12
                                      static_cast<std::uint32_t>(TextureUsage::copyDestination) |
                                      static_cast<std::uint32_t>(TextureUsage::sampled) |
                                      static_cast<std::uint32_t>(storageTextureUsages) |
+                                     static_cast<std::uint32_t>(TextureUsage::transientAttachment) |
                                      static_cast<std::uint32_t>(TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(TextureUsage::shadingRateSource);

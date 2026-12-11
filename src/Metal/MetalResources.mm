@@ -116,6 +116,7 @@ namespace rachis::metal
                                      static_cast<std::uint32_t>(rachis::TextureUsage::copyDestination) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::sampled) |
                                      static_cast<std::uint32_t>(rachis::storageTextureUsages) |
+                                     static_cast<std::uint32_t>(rachis::TextureUsage::transientAttachment) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::shadingRateSource);
@@ -249,7 +250,8 @@ namespace rachis::metal
             descriptor.mipmapLevelCount = desc.mipLevels;
             descriptor.sampleCount = desc.sampleCount;
 
-            descriptor.storageMode = MTLStorageModePrivate;
+            descriptor.storageMode = hasAny(desc.usage, TextureUsage::transientAttachment) ? MTLStorageModeMemoryless
+                                                                                           : MTLStorageModePrivate;
             descriptor.cpuCacheMode = MTLCPUCacheModeDefaultCache;
             descriptor.hazardTrackingMode = MTLHazardTrackingModeTracked;
             descriptor.usage = metalTextureUsage(
@@ -1894,7 +1896,9 @@ namespace rachis::metal
         @autoreleasepool
         {
             MTLTextureDescriptor* const descriptor = metalTextureDescriptor(desc);
-            const MTLSizeAndAlign sizeAlign = [native_->device heapTextureSizeAndAlignWithDescriptor:descriptor];
+            const MTLSizeAndAlign sizeAlign = descriptor.storageMode == MTLStorageModeMemoryless
+                                                  ? MTLSizeAndAlign{}
+                                                  : [native_->device heapTextureSizeAndAlignWithDescriptor:descriptor];
             auto budget =
                 rejectMetalTextureWorkingSetOverflow(native_->device, std::max<std::uint64_t>(sizeAlign.size, 1));
             if (!budget)
@@ -2140,11 +2144,13 @@ namespace rachis::metal
                                               metalSwizzle(desc.components.green, MTLTextureSwizzleGreen),
                                               metalSwizzle(desc.components.blue, MTLTextureSwizzleBlue),
                                               metalSwizzle(desc.components.alpha, MTLTextureSwizzleAlpha));
-            id<MTLTexture> const view = [texture->texture newTextureViewWithPixelFormat:pixel
-                                                                            textureType:type
-                                                                                 levels:levels
-                                                                                 slices:slices
-                                                                                swizzle:swizzle];
+            const bool transient = hasAny(texture->desc.usage, TextureUsage::transientAttachment);
+            id<MTLTexture> const view = transient ? texture->texture
+                                                  : [texture->texture newTextureViewWithPixelFormat:pixel
+                                                                                        textureType:type
+                                                                                             levels:levels
+                                                                                             slices:slices
+                                                                                            swizzle:swizzle];
             if (view == nil)
             {
                 return std::unexpected(
@@ -2160,8 +2166,9 @@ namespace rachis::metal
             record.texture = desc.texture;
             record.label = std::string(desc.label);
             record.desc = desc;
+            record.desc.arrayLayerCount = resolved->layerCount;
             record.desc.label = record.label;
-            if (!record.label.empty())
+            if (!record.label.empty() && !transient)
             {
                 view.label = metalNsString(record.label);
             }

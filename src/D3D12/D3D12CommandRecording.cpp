@@ -1,5 +1,6 @@
 #include "D3D12/D3D12Format.h"
 #include "D3D12/D3D12PipelineInternal.h"
+#include "Internal/TransientAttachment.h"
 
 #include "Internal/PortableValidation.h"
 #include "Internal/TextureFormatRules.h"
@@ -788,7 +789,8 @@ namespace rachis::d3d12
             auto& scope = *prepared.record;
             const auto fmt = attachmentFormat(source);
             const bool color = source.usage == TextureViewUsage::renderTarget;
-            if (source.usage != target->usage || source.texture.desc.sampleCount <= 1 ||
+            if (hasAny(target->texture.desc.usage, TextureUsage::transientAttachment) ||
+                source.usage != target->usage || source.texture.desc.sampleCount <= 1 ||
                 target->texture.desc.sampleCount != 1 || attachmentFormat(*target) != fmt ||
                 viewArrayCount(*target) != scope.layerCount ||
                 mipExtent(target->texture.desc.width, target->viewDesc.firstMipLevel) != scope.width ||
@@ -1023,6 +1025,10 @@ namespace rachis::d3d12
                     "within the device limit.",
                 });
             }
+            if (hasAny(view->texture.desc.usage, TextureUsage::transientAttachment))
+                if (auto valid = detail::validateTransientActions(attachment.loadOperation, attachment.storeOperation);
+                    !valid)
+                    return valid;
             const auto format = attachmentFormat(*view);
             if (!isColorTargetFormat(format))
             {
@@ -1160,6 +1166,9 @@ namespace rachis::d3d12
             }
             auto& rendering = *prepared.record;
             rendering.depthStencilFormat = attachmentFormat(*view);
+            if (hasAny(view->texture.desc.usage, TextureUsage::transientAttachment))
+                if (auto valid = detail::validateTransientActions(attachment, rendering.depthStencilFormat); !valid)
+                    return valid;
             if (!detail::formatHasDepth(rendering.depthStencilFormat))
             {
                 return std::unexpected(Error{
