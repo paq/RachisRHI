@@ -588,13 +588,9 @@ namespace rachis::vulkan
                 "A query-pool reset cannot be recorded while rendering or a query or GPU-profile scope is open.",
             });
         }
-        if (auto retained = retain(commandBuffer, *pool); !retained)
+        if (auto retained = retainQueryUse(commandBuffer, *pool); !retained)
         {
             return retained;
-        }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
         }
         resetSlots(commandBuffer.native(), (*pool)->pool, firstQuery, queryCount);
         if ((*pool)->primitivesPool != VK_NULL_HANDLE)
@@ -647,13 +643,9 @@ namespace rachis::vulkan
         {
             return reserved;
         }
-        if (auto retained = retain(commandBuffer, *pool); !retained)
+        if (auto retained = retainQueryUse(commandBuffer, *pool); !retained)
         {
             return retained;
-        }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
         }
         if (commandBuffer.graphicsState().renderingOwner == nullptr)
         {
@@ -727,13 +719,9 @@ namespace rachis::vulkan
         {
             return reserved;
         }
-        if (auto retained = retain(commandBuffer, *pool); !retained)
+        if (auto retained = retainQueryUse(commandBuffer, *pool); !retained)
         {
             return retained;
-        }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
         }
         if (commandBuffer.graphicsState().renderingOwner == nullptr)
         {
@@ -863,10 +851,6 @@ namespace rachis::vulkan
                     "Every timestamp query must be written in this command buffer before it is resolved.",
                 });
             }
-        }
-        if (auto reserved = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reserved)
-        {
-            return reserved;
         }
         auto copied = copyResults(commandBuffer,
                                   *pool,
@@ -1074,13 +1058,9 @@ namespace rachis::vulkan
                 "An occlusion query cannot be reused before its previous result is resolved.",
             });
         }
-        if (auto retained = retain(commandBuffer, *pool); !retained)
+        if (auto retained = retainQueryUse(commandBuffer, *pool); !retained)
         {
             return retained;
-        }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
         }
         const auto flags = (*pool)->kind == QueryPoolKind::preciseOcclusion
                                ? static_cast<VkQueryControlFlags>(VK_QUERY_CONTROL_PRECISE_BIT)
@@ -1166,10 +1146,6 @@ namespace rachis::vulkan
                 });
             }
         }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
-        }
         auto copied = copyResults(commandBuffer,
                                   *pool,
                                   desc.firstQuery,
@@ -1232,13 +1208,9 @@ namespace rachis::vulkan
                 "A pipeline-statistics query cannot be reused before its previous result is resolved.",
             });
         }
-        if (auto retained = retain(commandBuffer, *pool); !retained)
+        if (auto retained = retainQueryUse(commandBuffer, *pool); !retained)
         {
             return retained;
-        }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
         }
         const bool inRendering = commandBuffer.graphicsState().renderingOwner != nullptr;
         if (!inRendering)
@@ -1354,10 +1326,6 @@ namespace rachis::vulkan
                     "Every pipeline-statistics query must end in this command buffer before it is resolved.",
                 });
             }
-        }
-        if (auto reservedUse = commandBuffer.reserveQueryPoolUse((*pool)->submittedState, *pool); !reservedUse)
-        {
-            return reservedUse;
         }
         auto copied = copyResults(commandBuffer,
                                   *pool,
@@ -1504,24 +1472,35 @@ namespace rachis::vulkan
         return *found;
     }
 
-    Status VulkanQueryManager::retain(VulkanCommandBuffer& commandBuffer, const std::shared_ptr<void>& owner)
+    Status VulkanQueryManager::retainQueryUse(VulkanCommandBuffer& commandBuffer,
+                                              const std::shared_ptr<QueryPoolRecord>& pool,
+                                              const std::shared_ptr<void>& destination)
     {
-        if (commandBuffer.owner() == nullptr ||
-            hasAny(commandBuffer.owner()->flags, CommandPoolFlag::unretainedResources))
+        const bool retainResources = commandBuffer.owner() != nullptr &&
+                                     !hasAny(commandBuffer.owner()->flags, CommandPoolFlag::unretainedResources);
+        if (retainResources)
         {
-            return {};
+            try
+            {
+                detail::reserveAdditional(commandBuffer.retained(), destination != nullptr ? 2U : 1U);
+            }
+            catch (const std::bad_alloc&)
+            {
+                return std::unexpected(
+                    Error{ErrorCode::outOfMemory, 0, "Query command dependencies could not be retained."});
+            }
         }
-        try
+        if (auto reserved = commandBuffer.reserveQueryPoolUse(pool->submittedState, pool); !reserved)
         {
-            commandBuffer.retained().push_back(owner);
+            return reserved;
         }
-        catch (const std::bad_alloc&)
+        if (retainResources)
         {
-            return std::unexpected(Error{
-                ErrorCode::outOfMemory,
-                0,
-                "Query command dependencies could not be retained.",
-            });
+            commandBuffer.retained().push_back(pool);
+            if (destination != nullptr)
+            {
+                commandBuffer.retained().push_back(destination);
+            }
         }
         return {};
     }
@@ -1584,11 +1563,7 @@ namespace rachis::vulkan
                 std::string(operation),
             });
         }
-        if (auto retained = retain(commandBuffer, pool); !retained)
-        {
-            return std::unexpected(std::move(retained.error()));
-        }
-        if (auto retained = retain(commandBuffer, resolved->keepAlive); !retained)
+        if (auto retained = retainQueryUse(commandBuffer, pool, resolved->keepAlive); !retained)
         {
             return std::unexpected(std::move(retained.error()));
         }

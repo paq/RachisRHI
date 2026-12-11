@@ -1,5 +1,7 @@
 #include "Metal/MetalInternal.h"
 
+#include "Internal/TextureTransferOverlap.h"
+
 #include "RachisGenerateMipmaps2D.pnms.h"
 #include "RachisGenerateMipmaps3D.pnms.h"
 
@@ -1091,6 +1093,18 @@ namespace rachis::metal
                 {
                     return std::unexpected(std::move(resolved.error()));
                 }
+                for (std::size_t earlier = 0; earlier < copies.size(); ++earlier)
+                {
+                    const auto& prior = copies[earlier];
+                    if (detail::textureTransferFootprintsOverlap(
+                            {prior.layout, regions[earlier].bufferOffset, prior.size.depth},
+                            {resolved->layout, region.bufferOffset, resolved->size.depth}))
+                    {
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidArgument,
+                            "A texture-to-buffer batch cannot write overlapping destination bytes."));
+                    }
+                }
                 copies.push_back(*resolved);
             }
             return copies;
@@ -1106,10 +1120,19 @@ namespace rachis::metal
             {
                 return reserved;
             }
+            if (auto reserved = reserveMetalApplicationResources(native, 2); !reserved)
+            {
+                return reserved;
+            }
             auto prepared = native.ensureCopyEncoder();
             if (!prepared)
             {
                 return prepared;
+            }
+            if (auto retained = retainMetalTransferOwners(native, resources.textureOwner, resources.bufferOwner);
+                !retained)
+            {
+                return retained;
             }
             auto* entry = native.entry();
             metalRetainResidency(*entry, resources.texture);
@@ -1162,12 +1185,6 @@ namespace rachis::metal
         if (!copies)
         {
             return std::unexpected(std::move(copies.error()));
-        }
-        if (auto retained = retainMetalTransferOwners(
-                native, std::move(resources->textureOwner), std::move(resources->bufferOwner));
-            !retained)
-        {
-            return retained;
         }
         return encodeMetalTextureToBufferCopies(native, *resources, regions, *copies);
     }

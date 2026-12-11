@@ -902,6 +902,8 @@ namespace rachis::vulkan
         indirectArgumentRetention,
         accelerationStructureRecord,
         commandUses,
+        queryPoolUse,
+        count,
     };
 
     void injectVulkanBadAlloc(VulkanBadAllocPoint point, bool armed) noexcept;

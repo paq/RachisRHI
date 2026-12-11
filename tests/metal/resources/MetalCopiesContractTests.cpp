@@ -441,6 +441,14 @@ TEST_CASE("Metal buffer-texture batches reject overlap and empty copies atomical
     REQUIRE(command);
     CHECK_FALSE(device.copyBufferToTexture(*command, *upload, *texture, {}).has_value());
 
+    REQUIRE(device
+                .textureBarrier(*command,
+                                {.texture = *texture,
+                                 .stagesAfter = rachis::PipelineStage::copy,
+                                 .accessAfter = rachis::Access::copyDestination,
+                                 .layoutAfter = rachis::TextureLayout::copyDestination})
+                .has_value());
+
     const rachis::BufferTextureCopyRegion first{
         .extent = {.width = 4, .height = 4, .depth = 1},
     };
@@ -453,6 +461,28 @@ TEST_CASE("Metal buffer-texture batches reject overlap and empty copies atomical
         .extent = {.width = 4, .height = 4, .depth = 1},
     };
     REQUIRE(device.copyBufferToTexture(*command, *upload, *texture, std::array{first, mip}).has_value());
+    auto readback = device.createBuffer(
+        {.size = 4096, .usage = rachis::BufferUsage::copyDestination, .memoryType = rachis::MemoryType::readback});
+    REQUIRE(readback);
+    REQUIRE(device
+                .textureBarrier(*command,
+                                {.texture = *texture,
+                                 .stagesBefore = rachis::PipelineStage::copy,
+                                 .stagesAfter = rachis::PipelineStage::copy,
+                                 .accessBefore = rachis::Access::copyDestination,
+                                 .accessAfter = rachis::Access::copySource,
+                                 .layoutBefore = rachis::TextureLayout::copyDestination,
+                                 .layoutAfter = rachis::TextureLayout::copySource})
+                .has_value());
+    auto left = first;
+    left.bytesPerRow = 256;
+    auto right = left;
+    right.bufferOffset = 256;
+    const auto overlap = device.copyTextureToBuffer(*command, *texture, *readback, std::array{left, right});
+    REQUIRE_FALSE(overlap.has_value());
+    CHECK(overlap.error().code == rachis::ErrorCode::invalidArgument);
+    right.bufferOffset = 64; // The second copy writes only into the first copy's row padding.
+    REQUIRE(device.copyTextureToBuffer(*command, *texture, *readback, std::array{left, right}).has_value());
     auto submitted = device.submit(std::move(*command));
     REQUIRE(submitted);
     REQUIRE(device.wait(*submitted).has_value());

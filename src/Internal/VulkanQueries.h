@@ -166,7 +166,9 @@ namespace rachis::vulkan
                                                          std::uint32_t queryCount,
                                                          std::string_view label);
         [[nodiscard]] Result<std::shared_ptr<QueryPoolRecord>> queryPool(QueryPoolHandle handle);
-        [[nodiscard]] Status retain(VulkanCommandBuffer& commandBuffer, const std::shared_ptr<void>& owner);
+        [[nodiscard]] Status retainQueryUse(VulkanCommandBuffer& commandBuffer,
+                                            const std::shared_ptr<QueryPoolRecord>& pool,
+                                            const std::shared_ptr<void>& destination = {});
         void writeTimestampSlot(VkCommandBuffer command,
                                 VkQueryPool pool,
                                 std::uint32_t queryIndex,

@@ -1738,6 +1738,7 @@ namespace rachis::metal
     [[nodiscard]] Status beginMetalRecording(MetalCommandPoolState& pool, MetalCommandEntry& entry);
     [[nodiscard]] MetalCommandBuffer* asMetalCommand(detail::BackendCommandBuffer& commandBuffer,
                                                      std::uint64_t deviceToken) noexcept;
+    [[nodiscard]] Status reserveMetalApplicationResources(MetalCommandBuffer& command, std::size_t count);
     [[nodiscard]] Status retainMetalApplicationResource(MetalCommandBuffer& command, std::shared_ptr<void> resource);
     [[nodiscard]] Status retainMetalUtilityResource(MetalCommandBuffer& command, std::shared_ptr<void> resource);
     [[nodiscard]] std::shared_ptr<MetalBindingSetCommandRetention> metalRetainBindingSetForCommand(

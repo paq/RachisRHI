@@ -366,6 +366,24 @@ namespace rachis::metal
         return native;
     }
 
+    Status reserveMetalApplicationResources(MetalCommandBuffer& command, std::size_t count)
+    {
+        if (command.owner() != nullptr && hasAny(command.owner()->flags, CommandPoolFlag::unretainedResources))
+        {
+            return {};
+        }
+        try
+        {
+            detail::reserveAdditional(command.retained(), count);
+        }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(
+                metalSelectionError(ErrorCode::outOfMemory, "Failed to reserve Metal command-buffer resources."));
+        }
+        return {};
+    }
+
     [[nodiscard]] Status retainMetalApplicationResource(MetalCommandBuffer& command, std::shared_ptr<void> resource)
     {
         if (resource == nullptr)
