@@ -414,11 +414,10 @@ namespace
         const std::array unknown{rachis::SpecializationConstant::makeUnsignedInt32(99, 3)};
         auto unknownPipeline = device.createComputePipeline(
             {.layout = layout.pipelineLayout, .computeShader = module, .specializationConstants = unknown});
-        REQUIRE_FALSE(unknownPipeline.has_value());
-        CHECK(unknownPipeline.error().code == rachis::ErrorCode::invalidArgument);
+        REQUIRE(unknownPipeline.has_value());
 
-        for (const auto& [pipeline, multiplier] :
-             std::array{std::pair{*defaultPipeline, 5U}, std::pair{*tripledPipeline, 3U}})
+        for (const auto& [pipeline, multiplier] : std::array{
+                 std::pair{*defaultPipeline, 5U}, std::pair{*tripledPipeline, 3U}, std::pair{*unknownPipeline, 5U}})
         {
             const auto output = createComputeOutput(device);
             const std::array writes{
@@ -434,6 +433,7 @@ namespace
             CHECK(device.destroyBuffer(output).has_value());
         }
 
+        CHECK(device.destroyPipeline(*unknownPipeline).has_value());
         CHECK(device.destroyPipeline(*tripledPipeline).has_value());
         CHECK(device.destroyPipeline(*defaultPipeline).has_value());
         CHECK(device.destroyBuffer(params).has_value());

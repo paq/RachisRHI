@@ -422,7 +422,6 @@ namespace rachis::vulkan
             };
             for (const auto& constant : *normalized)
             {
-                bool declared = false;
                 for (const auto* stage : stages)
                 {
                     if (stage == nullptr)
@@ -461,15 +460,6 @@ namespace rachis::vulkan
                             "descriptor array, stage interface array, or workgroup; set it on the shader module.",
                         });
                     }
-                    declared = true;
-                }
-                if (!declared)
-                {
-                    return std::unexpected(Error{
-                        ErrorCode::invalidArgument,
-                        0,
-                        "A pipeline specialization constant ID is not declared by any shader stage of the pipeline.",
-                    });
                 }
             }
             for (auto* stage : stages)
