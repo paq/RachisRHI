@@ -495,7 +495,8 @@ namespace rachis::detail
                                                             std::span<const std::uint32_t> dynamicOffsets) = 0;
         [[nodiscard]] virtual Status setComputePushConstants(BackendCommandBuffer& commandBuffer,
                                                              std::uint32_t offset,
-                                                             std::span<const std::byte> data) = 0;
+                                                             std::span<const std::byte> data,
+                                                             const rachis::detail::RecordingStateLock&) = 0;
         [[nodiscard]] virtual Status dispatch(BackendCommandBuffer& commandBuffer,
                                               std::uint32_t groupCountX,
                                               std::uint32_t groupCountY,
@@ -558,13 +559,17 @@ namespace rachis::detail
         [[nodiscard]] virtual Status setGraphicsPushConstants(BackendCommandBuffer& commandBuffer,
                                                               ShaderStage visibility,
                                                               std::uint32_t offset,
-                                                              std::span<const std::byte> data) = 0;
+                                                              std::span<const std::byte> data,
+                                                              const rachis::detail::RecordingStateLock&) = 0;
         [[nodiscard]] virtual Status setViewports(BackendCommandBuffer& commandBuffer,
-                                                  std::span<const Viewport> viewports) = 0;
+                                                  std::span<const Viewport> viewports,
+                                                  const rachis::detail::RecordingStateLock&) = 0;
         [[nodiscard]] virtual Status setScissors(BackendCommandBuffer& commandBuffer,
-                                                 std::span<const ScissorRect> scissors) = 0;
+                                                 std::span<const ScissorRect> scissors,
+                                                 const rachis::detail::RecordingStateLock&) = 0;
         [[nodiscard]] virtual Status setBlendConstants(BackendCommandBuffer& commandBuffer,
-                                                       const BlendConstants& constants) = 0;
+                                                       const BlendConstants& constants,
+                                                       const rachis::detail::RecordingStateLock&) = 0;
         [[nodiscard]] virtual Status setDepthBias(BackendCommandBuffer&, const DepthBias&)
         {
             return std::unexpected(unsupportedOperation("setDepthBias"));

@@ -1591,7 +1591,8 @@ namespace rachis::metal
 
     Status MetalDevice::setComputePushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                 std::uint32_t offset,
-                                                std::span<const std::byte> data)
+                                                std::span<const std::byte> data,
+                                                const rachis::detail::RecordingStateLock&)
     {
         const MetalAutoreleasePool autoreleasePool;
         if (auto blocked = requireActive(); !blocked)
@@ -1616,7 +1617,6 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        const std::scoped_lock lock(native->owner()->mutex);
         auto* entry = native->entry();
         if (entry == nullptr || entry->command == nil || !entry->begun)
         {
@@ -3102,7 +3102,8 @@ namespace rachis::metal
     Status MetalDevice::setGraphicsPushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                  ShaderStage visibility,
                                                  std::uint32_t offset,
-                                                 std::span<const std::byte> data)
+                                                 std::span<const std::byte> data,
+                                                 const rachis::detail::RecordingStateLock&)
     {
         const MetalAutoreleasePool autoreleasePool;
         if (auto blocked = requireActive(); !blocked)
@@ -3129,7 +3130,6 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        const std::scoped_lock lock(native->owner()->mutex);
         auto* entry = native->entry();
         if (entry == nullptr || entry->boundGraphicsPipeline == nullptr)
         {
@@ -3152,7 +3152,9 @@ namespace rachis::metal
         return {};
     }
 
-    Status MetalDevice::setViewports(detail::BackendCommandBuffer& commandBuffer, std::span<const Viewport> viewports)
+    Status MetalDevice::setViewports(detail::BackendCommandBuffer& commandBuffer,
+                                     std::span<const Viewport> viewports,
+                                     const rachis::detail::RecordingStateLock&)
     {
         const MetalAutoreleasePool autoreleasePool;
         if (auto blocked = requireActive(); !blocked)
@@ -3187,7 +3189,6 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
         if (state.renderingOwner == nullptr)
         {
@@ -3204,7 +3205,9 @@ namespace rachis::metal
         return {};
     }
 
-    Status MetalDevice::setScissors(detail::BackendCommandBuffer& commandBuffer, std::span<const ScissorRect> scissors)
+    Status MetalDevice::setScissors(detail::BackendCommandBuffer& commandBuffer,
+                                    std::span<const ScissorRect> scissors,
+                                    const rachis::detail::RecordingStateLock&)
     {
         const MetalAutoreleasePool autoreleasePool;
         if (auto blocked = requireActive(); !blocked)
@@ -3227,7 +3230,6 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
         if (state.renderingOwner == nullptr)
         {
@@ -3253,7 +3255,9 @@ namespace rachis::metal
         return {};
     }
 
-    Status MetalDevice::setBlendConstants(detail::BackendCommandBuffer& commandBuffer, const BlendConstants& constants)
+    Status MetalDevice::setBlendConstants(detail::BackendCommandBuffer& commandBuffer,
+                                          const BlendConstants& constants,
+                                          const rachis::detail::RecordingStateLock&)
     {
         const MetalAutoreleasePool autoreleasePool;
         if (auto blocked = requireActive(); !blocked)
@@ -3276,7 +3280,6 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The command buffer belongs to another device or backend."));
         }
-        const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
         if (state.renderingOwner == nullptr)
         {

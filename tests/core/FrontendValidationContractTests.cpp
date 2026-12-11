@@ -168,6 +168,7 @@ namespace
         AdapterInfo adapter{};
         std::optional<rachis::ShaderWorkgroupSize> moduleWorkgroupSize{};
         std::size_t backendInvocations = 0;
+        std::optional<std::mutex*> encodingMutex;
 
         TrackingBackendDevice() : BackendDevice(1001)
         {
@@ -657,8 +658,10 @@ namespace
         }
         [[nodiscard]] Status setComputePushConstants(BackendCommandBuffer&,
                                                      std::uint32_t,
-                                                     std::span<const std::byte>) override
+                                                     std::span<const std::byte>,
+                                                     const rachis::detail::RecordingStateLock& lock) override
         {
+            encodingMutex = lock.owns_lock() ? lock.mutex() : nullptr;
             ++backendInvocations;
             return {};
         }
@@ -723,23 +726,34 @@ namespace
         [[nodiscard]] Status setGraphicsPushConstants(BackendCommandBuffer&,
                                                       ShaderStage,
                                                       std::uint32_t,
-                                                      std::span<const std::byte>) override
+                                                      std::span<const std::byte>,
+                                                      const rachis::detail::RecordingStateLock& lock) override
         {
+            encodingMutex = lock.owns_lock() ? lock.mutex() : nullptr;
             ++backendInvocations;
             return {};
         }
-        [[nodiscard]] Status setViewports(BackendCommandBuffer&, std::span<const Viewport>) override
+        [[nodiscard]] Status setViewports(BackendCommandBuffer&,
+                                          std::span<const Viewport>,
+                                          const rachis::detail::RecordingStateLock& lock) override
         {
+            encodingMutex = lock.owns_lock() ? lock.mutex() : nullptr;
             ++backendInvocations;
             return {};
         }
-        [[nodiscard]] Status setScissors(BackendCommandBuffer&, std::span<const ScissorRect>) override
+        [[nodiscard]] Status setScissors(BackendCommandBuffer&,
+                                         std::span<const ScissorRect>,
+                                         const rachis::detail::RecordingStateLock& lock) override
         {
+            encodingMutex = lock.owns_lock() ? lock.mutex() : nullptr;
             ++backendInvocations;
             return {};
         }
-        [[nodiscard]] Status setBlendConstants(BackendCommandBuffer&, const BlendConstants&) override
+        [[nodiscard]] Status setBlendConstants(BackendCommandBuffer&,
+                                               const BlendConstants&,
+                                               const rachis::detail::RecordingStateLock& lock) override
         {
+            encodingMutex = lock.owns_lock() ? lock.mutex() : nullptr;
             ++backendInvocations;
             return {};
         }
@@ -963,6 +977,8 @@ namespace
         INFO("Error: " << (recorded->has_value() ? std::string{} : recorded->error().message));
         CHECK(recorded->has_value());
         CHECK(raw->backendInvocations == 1);
+        if (raw->encodingMutex.has_value())
+            CHECK(*raw->encodingMutex == probe.mutex.get());
     }
 
 } // namespace
