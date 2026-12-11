@@ -927,7 +927,12 @@ TEST_CASE("Metal graphics binding sets must match the bound pipeline layout when
     auto layout = device.createPipelineLayout({.bindingLayouts = std::array{*bindings}});
     REQUIRE(layout);
     auto pipeline = makeTrianglePipeline(device, *layout);
-    auto extendedLayout = device.createPipelineLayout({.bindingLayouts = std::array{*bindings, *otherBindings}});
+    auto equivalent = device.createBindingLayout({
+        .entries =
+            std::array{rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::vertex}},
+    });
+    REQUIRE(equivalent);
+    auto extendedLayout = device.createPipelineLayout({.bindingLayouts = std::array{*equivalent, *otherBindings}});
     REQUIRE(extendedLayout);
     auto extendedPipeline = makeTrianglePipeline(device, *extendedLayout);
     auto uniforms = device.createBuffer(rachis::BufferDesc{

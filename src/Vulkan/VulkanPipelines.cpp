@@ -3198,6 +3198,12 @@ namespace rachis::vulkan
                 vertexAlignments.push_back(detail::vertexAttributesAlignment(buffer.attributes));
             }
             auto sets = collectSetLayouts(layout);
+            std::vector<std::vector<BindingLayoutEntry>> graphicsSetEntries;
+            graphicsSetEntries.reserve(layout.sets.size());
+            for (const auto& set : layout.sets)
+            {
+                graphicsSetEntries.push_back(set.entries);
+            }
             auto native = std::make_shared<VulkanNativePipeline>(VulkanNativePipeline{
                 .owner = keepAlive,
                 .layoutOwner = layout.owner,
@@ -3222,6 +3228,7 @@ namespace rachis::vulkan
                 .setRequired = std::move(sets.required),
                 .setDynamicCounts = std::move(sets.dynamicCounts),
                 .setLayouts = std::move(sets.layouts),
+                .graphicsSetEntries = std::move(graphicsSetEntries),
             });
             return publishPipeline(PipelineRecord{
                 .native = std::move(native),

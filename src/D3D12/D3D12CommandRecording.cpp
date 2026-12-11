@@ -1854,7 +1854,8 @@ namespace rachis::d3d12
                                       previous->layout->pushConstantRanges,
                                       record->layout->pushConstantRanges,
                                       [](const auto& a, const auto& b) {
-                                          return a.bindingLayoutOwner == b.bindingLayoutOwner &&
+                                          return (a.bindingLayoutOwner == b.bindingLayoutOwner ||
+                                                  detail::identicalBindingEntries(a.entries, b.entries)) &&
                                                  a.rootPlan.dynamicRootParameters == b.rootPlan.dynamicRootParameters &&
                                                  a.rootPlan.dynamicTableOffsets == b.rootPlan.dynamicTableOffsets;
                                       })

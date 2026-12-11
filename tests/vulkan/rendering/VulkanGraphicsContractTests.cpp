@@ -1307,7 +1307,8 @@ TEST_CASE("Vulkan vertex input rejects strides and offsets that break format ali
     const auto oddPacked = device.bindVertexBuffer(*command, 0, *packedVertices, 1);
     REQUIRE_FALSE(oddPacked.has_value());
     CHECK(oddPacked.error().code == rachis::ErrorCode::invalidArgument);
-    CHECK_FALSE(device.draw(*command, 3).has_value());
+    // Rejecting the new offset preserves the previously bound, aligned vertex buffer.
+    CHECK(device.draw(*command, 3).has_value());
     REQUIRE(device.bindVertexBuffer(*command, 0, *packedVertices, 2).has_value());
     REQUIRE(device.draw(*command, 3).has_value());
     REQUIRE(device.endRendering(*command).has_value());

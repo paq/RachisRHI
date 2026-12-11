@@ -304,6 +304,15 @@ namespace rachis::detail
         BindingSetMask boundBindingSets;
     };
 
+    [[nodiscard]] inline bool identicalBindingEntries(std::span<const BindingLayoutEntry> previous,
+                                                      std::span<const BindingLayoutEntry> next) noexcept
+    {
+        return std::ranges::equal(previous, next, [](const BindingLayoutEntry& a, const BindingLayoutEntry& b) {
+            return a.binding == b.binding && a.type == b.type && a.visibility == b.visibility && a.count == b.count &&
+                   a.flags == b.flags;
+        });
+    }
+
     template<class Slots, class Equal = std::equal_to<>>
     [[nodiscard]] std::size_t compatibleSetPrefix(const Slots& previous,
                                                   const Slots& next,
