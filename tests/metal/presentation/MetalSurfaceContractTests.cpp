@@ -1786,7 +1786,7 @@ TEST_CASE("Metal surfaces leave the CAMetalLayer unchanged until a swapchain con
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
-TEST_CASE("Metal immediate swapchains turn off display sync and keep two drawables across resize",
+TEST_CASE("Metal swapchains honor drawable counts independently of display sync and resize",
           "[size:large][rhi][metal][surface][gpu]")
 {
     auto created = rachis::createDevice(metalDesc());
@@ -1802,13 +1802,15 @@ TEST_CASE("Metal immediate swapchains turn off display sync and keep two drawabl
     REQUIRE(surface);
     auto caps = device.querySurfaceCapabilities(*surface);
     REQUIRE(caps);
+    CHECK(caps->minImageCount == 2);
+    CHECK(caps->maxImageCount == 3);
     REQUIRE(rachis::supportsPresentMode(caps->presentModes, rachis::PresentMode::immediate));
 
     const rachis::SwapchainDesc immediateDesc{
         .surface = *surface,
         .width = 64,
         .height = 48,
-        .imageCount = 1,
+        .imageCount = 3,
         .format = rachis::Format::bgra8Unorm,
         .usage = rachis::TextureUsage::renderTarget,
         .presentMode = rachis::PresentMode::immediate,
@@ -1817,9 +1819,11 @@ TEST_CASE("Metal immediate swapchains turn off display sync and keep two drawabl
     auto swapchain = device.createSwapchain(immediateDesc);
     REQUIRE(swapchain);
     CHECK_FALSE(rxMetalTestQueryLayerState(layer).displaySyncEnabled);
-    CHECK(rxMetalTestQueryLayerState(layer).maximumDrawableCount == 2);
+    CHECK(rxMetalTestQueryLayerState(layer).maximumDrawableCount == 3);
     auto info = device.querySwapchainPresentation(*swapchain);
     REQUIRE(info);
+    CHECK(info->imageCount == 3);
+    CHECK(info->framesInFlightBound == 3);
     CHECK(info->presentMode == rachis::PresentMode::immediate);
 
     auto image = device.acquireNextImage(*swapchain);
@@ -1829,17 +1833,18 @@ TEST_CASE("Metal immediate swapchains turn off display sync and keep two drawabl
     rxMetalTestSetDrawableSize(layer, 32, 24);
     REQUIRE(device.resizeSwapchain(*swapchain, 32, 24).has_value());
     CHECK_FALSE(rxMetalTestQueryLayerState(layer).displaySyncEnabled);
-    CHECK(rxMetalTestQueryLayerState(layer).maximumDrawableCount == 2);
+    CHECK(rxMetalTestQueryLayerState(layer).maximumDrawableCount == 3);
     REQUIRE(device.destroySwapchain(*swapchain).has_value());
 
     auto fifoDesc = immediateDesc;
     fifoDesc.width = 32;
     fifoDesc.height = 24;
+    fifoDesc.imageCount = 2;
     fifoDesc.presentMode = rachis::PresentMode::fifo;
     auto fifo = device.createSwapchain(fifoDesc);
     REQUIRE(fifo);
     CHECK(rxMetalTestQueryLayerState(layer).displaySyncEnabled);
-    CHECK(rxMetalTestQueryLayerState(layer).maximumDrawableCount == 3);
+    CHECK(rxMetalTestQueryLayerState(layer).maximumDrawableCount == 2);
     REQUIRE(device.destroySwapchain(*fifo).has_value());
     REQUIRE(device.destroySurface(*surface).has_value());
     rxMetalTestRelease(layer);
