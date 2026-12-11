@@ -1,3 +1,5 @@
+#include "Internal/TextureClear.h"
+
 #include "Common/VectorReserve.h"
 #include "Internal/FillAndClearValidation.h"
 #include "Internal/TextureFormatRules.h"
@@ -1393,6 +1395,91 @@ namespace rachis::vulkan
             return std::unexpected(std::move(range.error()));
         }
         recordFillBufferLocked(command, *record, offset, *range, value, retained);
+        return {};
+    }
+
+    Status VulkanResourceAllocator::clearTexture(VkCommandBuffer command,
+                                                 TextureHandle handle,
+                                                 const TextureSubresourceRange& requested,
+                                                 const TextureClearValue& value,
+                                                 std::vector<std::shared_ptr<void>>* retained)
+    {
+        const std::scoped_lock lock(mutex_);
+        auto* texture = textures_.find(handle);
+        if (!texture || !texture->alive)
+            return std::unexpected(invalidCopy("A texture clear references a stale texture."));
+        auto range = detail::resolveTextureClear(texture->desc, requested, value);
+        if (!range)
+            return std::unexpected(std::move(range.error()));
+        if (!table_ || !table_->vkCmdClearColorImage || !table_->vkCmdClearDepthStencilImage)
+            return std::unexpected(Error{ErrorCode::invalidState, 0, "Vulkan clear-image commands are unavailable."});
+        struct Region
+        {
+            TextureSubresource subresource;
+            VkImageLayout layout;
+        };
+        std::vector<Region> regions;
+        for (std::uint32_t mip = 0; mip < range->mipLevelCount; ++mip)
+            for (std::uint32_t layer = 0; layer < range->arrayLayerCount; ++layer)
+            {
+                const TextureSubresource cell{
+                    range->firstMipLevel + mip, range->firstArrayLayer + layer, range->aspect};
+                const auto layout = recordedLayout(command, *texture, cell);
+                if (!copyCompatibleLayout(layout, true))
+                    return std::unexpected(
+                        Error{ErrorCode::invalidState, 0, "Texture clears require the copy-destination layout."});
+                regions.push_back({cell, layout});
+            }
+        if (retained)
+            detail::reserveAdditional(*retained, 1U);
+        const auto mark = markCommandLayoutsLocked(command);
+        try
+        {
+            for (const auto& region : regions)
+                recordTransferRequirementLocked(command,
+                                                *texture,
+                                                region.subresource,
+                                                region.layout,
+                                                validation_detail::SubresourceTransferUse::copyDestination);
+            const std::array leases{texture->swapchainLease};
+            if (auto kept = retainSwapchainImagesLocked(command, leases); !kept)
+            {
+                rollBackCommandLayoutsLocked(command, mark);
+                return kept;
+            }
+        }
+        catch (...)
+        {
+            rollBackCommandLayoutsLocked(command, mark);
+            throw;
+        }
+        retainKeepAlive(retained, texture->keepAlive);
+        VkClearColorValue color{};
+        if (range->aspect == TextureAspect::color)
+        {
+            switch (value.color.type)
+            {
+            case StorageTextureClearType::uint32:
+                std::ranges::copy(value.color.uint32, color.uint32);
+                break;
+            case StorageTextureClearType::sint32:
+                std::ranges::copy(value.color.sint32, color.int32);
+                break;
+            case StorageTextureClearType::float32:
+                std::ranges::copy(value.color.float32, color.float32);
+                break;
+            }
+        }
+        const VkClearDepthStencilValue depthStencil{value.depth, value.stencil};
+        for (const auto& region : regions)
+        {
+            const VkImageSubresourceRange native{
+                nativeAspect(range->aspect), region.subresource.mipLevel, 1, region.subresource.arrayLayer, 1};
+            if (range->aspect == TextureAspect::color)
+                table_->vkCmdClearColorImage(command, texture->image, region.layout, &color, 1, &native);
+            else
+                table_->vkCmdClearDepthStencilImage(command, texture->image, region.layout, &depthStencil, 1, &native);
+        }
         return {};
     }
 

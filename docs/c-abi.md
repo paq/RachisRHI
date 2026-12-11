@@ -90,6 +90,7 @@ For a complete end-to-end C sample (buffer upload, copy, submit, wait, readback)
 Supported C ABI surface:
 - Buffers, textures (`RACHIS_FORMAT_*` texture formats), texture leases, and texture views
 - Buffer mapping, with flush and invalidate for mapped ranges
+- Transfer clears via `rachis_command_clear_texture` take a texture handle and aspect, mip and layer range in `rachis_texture_clear_desc`. Use the copy-destination layout. Initialize the descriptor size and ABI version, and specify a positive count or `RACHIS_REMAINING_SUBRESOURCES` for each range.
 - Buffer copies, bidirectional buffer-texture copies, buffer fills (`rachis_command_fill_buffer`), and storage-texture clears (`rachis_command_clear_storage_texture`)
 - Global, buffer, and texture barriers
 - Render passes with `load`, `clear`, or `discard` load ops and `store`

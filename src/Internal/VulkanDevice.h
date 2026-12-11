@@ -209,6 +209,10 @@ namespace rachis::vulkan
                                                 TextureHandle source,
                                                 TextureHandle destination,
                                                 std::span<const TextureCopyRegion> regions) override;
+        [[nodiscard]] Status clearTexture(detail::BackendCommandBuffer&,
+                                          TextureHandle,
+                                          const TextureSubresourceRange&,
+                                          const TextureClearValue&) override;
         [[nodiscard]] Status clearStorageTexture(detail::BackendCommandBuffer& commandBuffer,
                                                  TextureViewHandle view,
                                                  const StorageTextureClearValue& value) override;

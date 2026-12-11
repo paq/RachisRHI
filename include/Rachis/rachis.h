@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 13U
+#define RACHIS_ABI_VERSION 14U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -1454,6 +1454,21 @@ extern "C"
         int32_t sint32[4];
     } rachis_storage_texture_clear_value;
 
+    typedef struct rachis_texture_clear_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle texture;
+        uint32_t first_mip_level;
+        uint32_t mip_level_count;
+        uint32_t first_array_layer;
+        uint32_t array_layer_count;
+        uint32_t aspect;
+        rachis_storage_texture_clear_value color;
+        float depth;
+        uint32_t stencil;
+    } rachis_texture_clear_desc;
+
     typedef struct rachis_conditional_execution_desc
     {
         uint32_t struct_size;
@@ -1624,6 +1639,10 @@ extern "C"
                                                         uint64_t size,
                                                         uint32_t value,
                                                         rachis_error* error);
+    RACHIS_API rachis_status rachis_command_clear_texture(rachis_device* device,
+                                                          rachis_handle command,
+                                                          const rachis_texture_clear_desc* desc,
+                                                          rachis_error* error);
     RACHIS_API rachis_status rachis_command_clear_storage_texture(rachis_device* device,
                                                                   rachis_handle command,
                                                                   rachis_handle view,

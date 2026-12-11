@@ -533,6 +533,22 @@ Declare an unbounded trailing binding with `BindingFlag::variableDescriptorCount
 
 ---
 
+## Clearing buffers and textures outside rendering
+
+Use `Device::fillBuffer` with a zero pattern to clear a four-byte-aligned range
+in a buffer with storage and copy-destination usage. `Device::clearTexture` takes a texture handle,
+mip and array-layer range, and a clear value. Record on the graphics queue
+outside rendering. Transition the selected subresources to `copyDestination`
+with copy-stage destination access. Color textures need copy-destination usage.
+Depth/stencil textures also carry their ordinary depth-stencil usage.
+
+Use a float clear for normalized or floating-point color, or the matching signed
+or unsigned integer clear for integer color. The transfer clear supports
+single-sampled R, RG, RGBA, and BGRA formats with ordinary 8-, 16-, or 32-bit
+channels. For depth or stencil, select the aspect in `TextureSubresourceRange`
+and supply `depth` in [0, 1] or `stencil` in [0, 255]. Clear both aspects
+with two calls. A range on a 3D texture covers every depth slice of each mip.
+
 ## Direct3D 12 without enhanced barriers
 
 When `DeviceCapabilities::enhancedBarriers` is `false`, Direct3D 12 falls back to legacy resource transitions with stricter constraints:
