@@ -143,11 +143,15 @@ namespace rachis::vulkan
             }
             switch (format)
             {
+            case Format::r8Snorm:
             case Format::r8Unorm:
             case Format::r8Uint:
             case Format::r8Sint:
                 footprint.bytesPerBlock = 1;
                 break;
+            case Format::r16Unorm:
+            case Format::rg8Snorm:
+            case Format::r16Snorm:
             case Format::rg8Unorm:
             case Format::rg8Uint:
             case Format::rg8Sint:
@@ -156,6 +160,12 @@ namespace rachis::vulkan
             case Format::r16Sint:
                 footprint.bytesPerBlock = 2;
                 break;
+            case Format::rgb10a2Unorm:
+            case Format::rg11b10Ufloat:
+            case Format::rgb9e5Ufloat:
+            case Format::rg16Unorm:
+            case Format::rgba8Snorm:
+            case Format::rg16Snorm:
             case Format::rgba8Unorm:
             case Format::rgba8UnormSrgb:
             case Format::bgra8Unorm:
@@ -170,6 +180,8 @@ namespace rachis::vulkan
             case Format::rg16Sint:
                 footprint.bytesPerBlock = 4;
                 break;
+            case Format::rgba16Unorm:
+            case Format::rgba16Snorm:
             case Format::rgba16Float:
             case Format::rgba16Uint:
             case Format::rgba16Sint:
@@ -187,6 +199,10 @@ namespace rachis::vulkan
             case Format::d32Float:
                 footprint.bytesPerBlock = 4;
                 footprint.depth = true;
+                break;
+            case Format::s8Uint:
+                footprint.stencil = true;
+                footprint.bytesPerBlock = 1;
                 break;
             case Format::d16Unorm:
                 footprint.bytesPerBlock = 2;
@@ -275,7 +291,7 @@ namespace rachis::vulkan
             case TextureAspect::stencil:
                 return detail::formatHasStencil(format);
             case TextureAspect::color:
-                return !isDepthFormat(format);
+                return !isDepthFormat(format) && !detail::formatHasStencil(format);
             }
             return false;
         }

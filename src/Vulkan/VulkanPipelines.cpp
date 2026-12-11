@@ -2766,7 +2766,7 @@ namespace rachis::vulkan
     {
         if (depthStencil.format != Format::unknown)
         {
-            if (!detail::formatHasDepth(depthStencil.format))
+            if (!detail::formatIsDepthStencil(depthStencil.format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -2784,7 +2784,9 @@ namespace rachis::vulkan
                 });
             }
         }
-        if ((depthStencil.depthWriteEnabled && !depthStencil.depthTestEnabled) ||
+        if ((depthStencil.format == Format::s8Uint &&
+             (depthStencil.depthTestEnabled || depthStencil.depthBoundsTestEnabled)) ||
+            (depthStencil.depthWriteEnabled && !depthStencil.depthTestEnabled) ||
             !isValidCompare(depthStencil.depthCompare) || !isValidStencilFace(depthStencil.frontFace) ||
             !isValidStencilFace(depthStencil.backFace))
         {
@@ -3040,7 +3042,7 @@ namespace rachis::vulkan
                 .viewMask = viewMask,
                 .colorAttachmentCount = static_cast<std::uint32_t>(colorFormats.size()),
                 .pColorAttachmentFormats = colorFormats.data(),
-                .depthAttachmentFormat = depthFormat,
+                .depthAttachmentFormat = detail::formatHasDepth(depthStencilFormat) ? depthFormat : VK_FORMAT_UNDEFINED,
                 .stencilAttachmentFormat = stencilFormat,
             };
         }

@@ -4001,12 +4001,11 @@ TEST_CASE("C ABI queries format properties across all formats and clears SINT st
           RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(properties.features == 0U);
     properties.features = 0xBEEFU;
-    CHECK(rachis_device_query_format_properties(
-              device.get(), RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB + 1, &properties, &error) ==
+    CHECK(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_S8_UINT + 1, &properties, &error) ==
           RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(properties.features == 0U);
 
-    for (std::uint32_t format = RACHIS_FORMAT_R8_UNORM; format <= RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB; ++format)
+    for (std::uint32_t format = RACHIS_FORMAT_R8_UNORM; format <= RACHIS_FORMAT_S8_UINT; ++format)
     {
         INFO("format " << format);
         properties = {};
@@ -4709,7 +4708,7 @@ TEST_CASE("C ABI texture view formats validate the list and render through a dec
     };
     const std::array<std::uint32_t, 1> unorm{RACHIS_FORMAT_BGRA8_UNORM};
     const std::array<std::uint32_t, 1> unknownFormat{RACHIS_FORMAT_UNKNOWN};
-    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB + 1};
+    const std::array<std::uint32_t, 1> outOfRange{RACHIS_FORMAT_S8_UINT + 1};
     const std::array<std::uint32_t, 1> incompatible{RACHIS_FORMAT_RGBA8_UNORM};
     {
         INFO("a count without a pointer");

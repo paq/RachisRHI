@@ -1278,6 +1278,8 @@ namespace rachis::metal
         {
         case Format::r8Uint:
         case Format::r8Sint:
+        case Format::r8Snorm:
+        case Format::s8Uint:
         case Format::r8Unorm:
             footprint.bytesPerBlock = 1;
             break;
@@ -1285,6 +1287,9 @@ namespace rachis::metal
         case Format::rg8Sint:
         case Format::r16Uint:
         case Format::r16Sint:
+        case Format::r16Unorm:
+        case Format::rg8Snorm:
+        case Format::r16Snorm:
         case Format::rg8Unorm:
         case Format::r16Float:
             footprint.bytesPerBlock = 2;
@@ -1293,6 +1298,12 @@ namespace rachis::metal
         case Format::rgba8Sint:
         case Format::rg16Uint:
         case Format::rg16Sint:
+        case Format::rgb10a2Unorm:
+        case Format::rg11b10Ufloat:
+        case Format::rgb9e5Ufloat:
+        case Format::rg16Unorm:
+        case Format::rgba8Snorm:
+        case Format::rg16Snorm:
         case Format::rgba8Unorm:
         case Format::rgba8UnormSrgb:
         case Format::bgra8Unorm:
@@ -1307,6 +1318,8 @@ namespace rachis::metal
         case Format::rgba16Sint:
         case Format::rg32Uint:
         case Format::rg32Sint:
+        case Format::rgba16Unorm:
+        case Format::rgba16Snorm:
         case Format::rgba16Float:
         case Format::rg32Float:
             footprint.bytesPerBlock = 8;
@@ -1358,7 +1371,7 @@ namespace rachis::metal
 
     [[nodiscard]] constexpr bool metalFormatHasStencil(Format format) noexcept
     {
-        return format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;
+        return detail::formatHasStencil(format);
     }
 
     [[nodiscard]] constexpr bool metalAspectMatchesFormat(Format format, TextureAspect aspect) noexcept
@@ -1370,7 +1383,7 @@ namespace rachis::metal
         case TextureAspect::stencil:
             return metalFormatHasStencil(format);
         case TextureAspect::color:
-            return !detail::formatHasDepth(format);
+            return !detail::formatIsDepthStencil(format);
         }
         return false;
     }

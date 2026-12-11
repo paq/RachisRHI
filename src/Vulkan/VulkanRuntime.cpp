@@ -262,6 +262,32 @@ namespace rachis::vulkan
     {
         switch (format)
         {
+        case Format::rgb10a2Unorm:
+            return VK_FORMAT_A2B10G10R10_UNORM_PACK32;
+        case Format::rg11b10Ufloat:
+            return VK_FORMAT_B10G11R11_UFLOAT_PACK32;
+        case Format::rgb9e5Ufloat:
+            return VK_FORMAT_E5B9G9R9_UFLOAT_PACK32;
+        case Format::r16Unorm:
+            return VK_FORMAT_R16_UNORM;
+        case Format::rg16Unorm:
+            return VK_FORMAT_R16G16_UNORM;
+        case Format::rgba16Unorm:
+            return VK_FORMAT_R16G16B16A16_UNORM;
+        case Format::r8Snorm:
+            return VK_FORMAT_R8_SNORM;
+        case Format::rg8Snorm:
+            return VK_FORMAT_R8G8_SNORM;
+        case Format::rgba8Snorm:
+            return VK_FORMAT_R8G8B8A8_SNORM;
+        case Format::r16Snorm:
+            return VK_FORMAT_R16_SNORM;
+        case Format::rg16Snorm:
+            return VK_FORMAT_R16G16_SNORM;
+        case Format::rgba16Snorm:
+            return VK_FORMAT_R16G16B16A16_SNORM;
+        case Format::s8Uint:
+            return VK_FORMAT_S8_UINT;
         case Format::r8Unorm:
             return VK_FORMAT_R8_UNORM;
         case Format::rg8Unorm:
@@ -3590,7 +3616,7 @@ namespace rachis::vulkan
         instanceTable.vkGetPhysicalDeviceFormatProperties(physical, vk, &native);
         properties.features = formatFeaturesFrom(native.optimalTilingFeatures, format);
         probeImageTypeSupport(properties, instanceTable, physical, vk);
-        if (isDepthFormat(format))
+        if (isDepthFormat(format) || format == Format::s8Uint)
         {
             properties.features = detail::depthTextureFormatFeatures(properties.features);
         }
@@ -3627,7 +3653,7 @@ namespace rachis::vulkan
                                                   Format format,
                                                   const VulkanPhysicalDeviceRecord& record) noexcept
     {
-        if (!hasAny(properties.features, FormatFeature::depthStencilAttachment) ||
+        if (format == Format::s8Uint || !hasAny(properties.features, FormatFeature::depthStencilAttachment) ||
             !(supportsSampleCount(properties.sampleCounts, 2) || supportsSampleCount(properties.sampleCounts, 4) ||
               supportsSampleCount(properties.sampleCounts, 8)))
         {

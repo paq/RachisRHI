@@ -121,7 +121,7 @@ namespace rachis::metal
                                   rachis::FormatFeature::depthStencilAttachment | rachis::FormatFeature::copySource |
                                   rachis::FormatFeature::copyDestination;
             properties.sampleCounts = nonEmptySamples;
-            if (supportsMultisample(properties.sampleCounts))
+            if (detail::formatHasDepth(format) && supportsMultisample(properties.sampleCounts))
             {
                 properties.features |= rachis::FormatFeature::multisampleResolve;
                 properties.depthResolveModes = rachis::ResolveModeMask::minimum | rachis::ResolveModeMask::maximum;

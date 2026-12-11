@@ -17,7 +17,7 @@
 namespace
 {
 
-    constexpr std::size_t formatCount = static_cast<std::size_t>(rachis::Format::astc12x12UnormSrgb) + 1;
+    constexpr std::size_t formatCount = static_cast<std::size_t>(rachis::Format::s8Uint) + 1;
 
     constexpr std::array tier1ReadWriteFormats{
         rachis::Format::r32Float,

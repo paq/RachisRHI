@@ -79,19 +79,28 @@ namespace rachis::detail
         using enum StorageTextureClearType;
         switch (format)
         {
+        case Format::r8Snorm:
         case Format::r8Unorm:
             return StorageTextureClearFormat{float32, 1, 8};
+        case Format::rg8Snorm:
         case Format::rg8Unorm:
             return StorageTextureClearFormat{float32, 2, 8};
+        case Format::rgba8Snorm:
         case Format::rgba8Unorm:
         case Format::rgba8UnormSrgb:
         case Format::bgra8Unorm:
         case Format::bgra8UnormSrgb:
             return StorageTextureClearFormat{float32, 4, 8};
+        case Format::r16Snorm:
+        case Format::r16Unorm:
         case Format::r16Float:
             return StorageTextureClearFormat{float32, 1, 16};
+        case Format::rg16Snorm:
+        case Format::rg16Unorm:
         case Format::rg16Float:
             return StorageTextureClearFormat{float32, 2, 16};
+        case Format::rgba16Snorm:
+        case Format::rgba16Unorm:
         case Format::rgba16Float:
             return StorageTextureClearFormat{float32, 4, 16};
         case Format::r32Float:

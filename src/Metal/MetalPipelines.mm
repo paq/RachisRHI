@@ -3490,7 +3490,8 @@ namespace rachis::metal
                         ErrorCode::unsupported, "The device does not support the requested depth/stencil format."));
                 }
             }
-            if ((depthStencil.depthWriteEnabled && !depthStencil.depthTestEnabled) ||
+            if ((depthStencil.format == Format::s8Uint && depthStencil.depthTestEnabled) ||
+                (depthStencil.depthWriteEnabled && !depthStencil.depthTestEnabled) ||
                 !metalIsValidCompareOperation(depthStencil.depthCompare) ||
                 !metalIsValidStencilFace(depthStencil.frontFace) || !metalIsValidStencilFace(depthStencil.backFace))
             {

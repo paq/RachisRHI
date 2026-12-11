@@ -727,7 +727,7 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument, "A depth-stencil view requires a depth format."));
             }
             if ((desc.aspect == TextureAspect::stencil && !metalFormatHasStencil(textureDesc.format)) ||
-                (desc.aspect == TextureAspect::depth && !formatIsDepth(textureDesc.format)) ||
+                (desc.aspect == TextureAspect::depth && !detail::formatHasDepth(textureDesc.format)) ||
                 (desc.aspect == TextureAspect::color && formatIsDepth(textureDesc.format)))
             {
                 return std::unexpected(metalSelectionError(

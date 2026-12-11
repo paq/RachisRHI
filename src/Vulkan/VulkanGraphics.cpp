@@ -1064,7 +1064,7 @@ namespace rachis::vulkan
         [[nodiscard]] Status validateDepthStencilAttachmentFormat(Format format,
                                                                   const DepthStencilAttachment& attachment)
         {
-            if (!detail::formatHasDepth(format))
+            if (!detail::formatIsDepthStencil(format))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -1140,10 +1140,14 @@ namespace rachis::vulkan
             rendering.attachments.push_back(view->keepAlive);
             rendering.attachments.push_back(view->textureKeepAlive);
             rendering.depthStencilFormat = view->format;
-            rendering.depthAttachment = makeDepthAttachmentInfo(attachment, view->view, builder.capabilities);
+            const auto info = makeDepthAttachmentInfo(attachment, view->view, builder.capabilities);
+            if (detail::formatHasDepth(view->format))
+            {
+                rendering.depthAttachment = info;
+            }
             if (detail::formatHasStencil(view->format))
             {
-                auto stencilInfo = *rendering.depthAttachment;
+                auto stencilInfo = info;
                 stencilInfo.loadOp = vulkanLoadOp(attachment.stencilLoadOperation);
                 stencilInfo.storeOp = vulkanRenderingStoreOp(attachment.stencilStoreOperation, builder.capabilities);
                 rendering.stencilAttachment = stencilInfo;
@@ -1414,7 +1418,8 @@ namespace rachis::vulkan
         const bool clearDepth = hasAny(aspects, DepthStencilClearAspect::depth);
         const bool clearStencil = hasAny(aspects, DepthStencilClearAspect::stencil);
         if (scope->depthStencilFormat == Format::unknown || aspects == DepthStencilClearAspect::none ||
-            (clearDepth && (!std::isfinite(depth) || depth < 0.0F || depth > 1.0F)) ||
+            (clearDepth && (!detail::formatHasDepth(scope->depthStencilFormat) || !std::isfinite(depth) ||
+                            depth < 0.0F || depth > 1.0F)) ||
             stencil > std::numeric_limits<std::uint8_t>::max())
         {
             return std::unexpected(Error{

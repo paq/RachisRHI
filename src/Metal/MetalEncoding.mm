@@ -2144,7 +2144,7 @@ namespace rachis::metal
             scope.depth.stencilClear = attachment.stencilClearValue;
             scope.depth.stencilLoadOperation = attachment.stencilLoadOperation;
             scope.depth.stencilStoreOperation = attachment.stencilStoreOperation;
-            scope.hasDepth = true;
+            scope.hasDepth = detail::formatHasDepth(format);
             scope.hasStencil = metalFormatHasStencil(format);
             pass.retained.push_back(view->owner);
             return {};
@@ -2643,7 +2643,7 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidState, "No rendering scope is active."));
         }
         auto* const scope = static_cast<MetalRenderingScope*>(state.renderingOwner.get());
-        if (!scope->hasDepth)
+        if ((!scope->hasDepth && !scope->hasStencil) || (clearDepth && !scope->hasDepth))
         {
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument, "Depth-stencil clears require an active depth-stencil attachment."));

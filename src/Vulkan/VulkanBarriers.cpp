@@ -491,7 +491,7 @@ namespace rachis::vulkan
             switch (aspect)
             {
             case TextureAspect::color:
-                return isDepthFormat(format) ? std::nullopt : std::optional{VK_IMAGE_ASPECT_COLOR_BIT};
+                return detail::formatIsDepthStencil(format) ? std::nullopt : std::optional{VK_IMAGE_ASPECT_COLOR_BIT};
             case TextureAspect::depth:
                 return isDepthFormat(format) ? std::optional{VK_IMAGE_ASPECT_DEPTH_BIT} : std::nullopt;
             case TextureAspect::stencil:
@@ -775,8 +775,10 @@ namespace rachis::vulkan
 
         [[nodiscard]] Result<NativeTextureRange> resolveWholeTextureRange(const TextureDesc& desc)
         {
-            auto range = resolveTextureRange(
-                desc, {.aspect = isDepthFormat(desc.format) ? TextureAspect::depth : TextureAspect::color});
+            auto range = resolveTextureRange(desc,
+                                             {.aspect = desc.format == Format::s8Uint ? TextureAspect::stencil
+                                                        : isDepthFormat(desc.format)  ? TextureAspect::depth
+                                                                                      : TextureAspect::color});
             if (range && isStencilFormat(desc.format))
             {
                 range->aspect |= VK_IMAGE_ASPECT_STENCIL_BIT;
