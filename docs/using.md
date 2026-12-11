@@ -460,6 +460,10 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
 
 ---
 
+## Resolving multisampled attachments
+
+Set the attachment’s `resolveView` to a single-sample attachment view with the same format, mip extent, and layer count. Transition both views to the appropriate attachment layout before beginning the pass. Choose a supported `resolveMode` from `queryFormatProperties`. For depth or stencil, select the aspect with `resolveAspect`. The resolved view contains the result after `endRendering`. Use `StoreOperation::discard` when the source samples are no longer needed, or `store` to preserve them.
+
 ## Reading multisampled attachments
 
 Create a single-mip 2D color or depth attachment with `TextureUsage::sampled` and the desired sample count. Bind a sampled `texture2D` or `texture2DArray` view and transition the corresponding aspect to `TextureLayout::shaderResource` before reading it. The shader selects a sample with `Texture2DMS.Load(pixel, sampleIndex)` or `Texture2DMSArray.Load(int3(pixel, layer), sampleIndex)`. Metal's native `read` takes unsigned coordinates. The [multisample load fixture](../tests/shaders/MultisampleLoad.hlsl) shows both paths for the pinned Slang compiler.

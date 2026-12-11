@@ -3019,12 +3019,19 @@ extern "C"
                 {
                     return invalidHandle(error);
                 }
+                const auto* resolve = value.resolve_view ? findView(device->tokens, value.resolve_view) : nullptr;
+                if (value.resolve_view && !resolve)
+                    return invalidHandle(error);
+                if (resolve && value.resolve_mode > RACHIS_RESOLVE_MAXIMUM)
+                    return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid resolve mode");
                 colors.push_back({
                     .view = rachis::TextureViewHandle{view->native},
                     .loadOperation = static_cast<rachis::LoadOperation>(value.load_op),
                     .storeOperation = static_cast<rachis::StoreOperation>(value.store_op),
                     .clearValue =
                         {value.clear_color[0], value.clear_color[1], value.clear_color[2], value.clear_color[3]},
+                    .resolveView = resolve ? rachis::TextureViewHandle{resolve->native} : rachis::TextureViewHandle{},
+                    .resolveMode = static_cast<rachis::ResolveMode>(value.resolve_mode),
                 });
             }
             std::optional<rachis::DepthStencilAttachment> depthStencil;
@@ -3041,6 +3048,13 @@ extern "C"
                 {
                     return invalidHandle(error);
                 }
+                const auto* resolve = value->resolve_view ? findView(device->tokens, value->resolve_view) : nullptr;
+                if (value->resolve_view && !resolve)
+                    return invalidHandle(error);
+                if (resolve &&
+                    (value->resolve_mode > RACHIS_RESOLVE_MAXIMUM || value->resolve_aspect < RACHIS_ASPECT_DEPTH ||
+                     value->resolve_aspect > RACHIS_ASPECT_STENCIL))
+                    return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid depth/stencil resolve mode or aspect");
                 depthStencil = rachis::DepthStencilAttachment{
                     .view = rachis::TextureViewHandle{view->native},
                     .depthLoadOperation = static_cast<rachis::LoadOperation>(value->depth_load_op),
@@ -3049,6 +3063,9 @@ extern "C"
                     .stencilLoadOperation = static_cast<rachis::LoadOperation>(value->stencil_load_op),
                     .stencilStoreOperation = static_cast<rachis::StoreOperation>(value->stencil_store_op),
                     .stencilClearValue = value->stencil_clear_value,
+                    .resolveView = resolve ? rachis::TextureViewHandle{resolve->native} : rachis::TextureViewHandle{},
+                    .resolveMode = static_cast<rachis::ResolveMode>(value->resolve_mode),
+                    .resolveAspect = static_cast<rachis::TextureAspect>(value->resolve_aspect),
                 };
             }
             std::optional<rachis::AttachmentlessRenderingDesc> attachmentless;

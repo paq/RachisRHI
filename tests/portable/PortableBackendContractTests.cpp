@@ -6196,3 +6196,93 @@ TEST_CASE("Portable upscaler reconstructs a known green frame", RACHIS_PORTABLE_
     CHECK(after.errors == before.errors);
     CHECK(after.corruptions == before.corruptions);
 }
+
+TEST_CASE("Portable rendering resolves a discarded multisample attachment into a single-sample mip",
+          RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    using namespace rachis;
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    auto device = createPortableDeviceOrSkip(spec);
+    if (!device)
+        SKIP("No graphics device is available.");
+    const bool depth = GENERATE(false, true);
+    CAPTURE(spec.name, depth);
+    const auto format = depth ? Format::d32Float : Format::rgba8Unorm;
+    const auto mode = depth ? ResolveMode::minimum : ResolveMode::average;
+    const auto properties = device->queryFormatProperties(format);
+    if (!supportsSampleCount(properties.sampleCounts, 4) ||
+        !supportsResolveMode(depth ? properties.depthResolveModes : properties.colorResolveModes, mode))
+        SKIP("The adapter does not expose the requested four-sample resolve.");
+    const auto usage = depth ? TextureUsage::depthStencil : TextureUsage::renderTarget;
+    const auto aspect = depth ? TextureAspect::depth : TextureAspect::color;
+    const auto viewUsage = depth ? TextureViewUsage::depthStencil : TextureViewUsage::renderTarget;
+    auto source = device->createTexture({.width = 4, .height = 4, .sampleCount = 4, .format = format, .usage = usage});
+    auto target = device->createTexture(
+        {.width = 8, .height = 8, .mipLevels = 2, .format = format, .usage = usage | TextureUsage::copySource});
+    REQUIRE(source);
+    REQUIRE(target);
+    auto src = device->createTextureView({.texture = *source, .usage = viewUsage, .aspect = aspect});
+    auto dst = device->createTextureView(
+        {.texture = *target, .usage = viewUsage, .aspect = aspect, .firstMipLevel = 1, .mipLevelCount = 1});
+    REQUIRE(src);
+    REQUIRE(dst);
+    auto cmd = rachis::test::acquireCommandBuffer(*device, QueueType::graphics);
+    REQUIRE(cmd);
+    const auto stage = depth ? PipelineStage::depthStencil : PipelineStage::renderTarget;
+    const auto access = depth ? Access::depthStencilWrite : Access::renderTarget;
+    const auto layout = depth ? TextureLayout::depthStencilWrite : TextureLayout::renderTarget;
+    for (auto texture : {*source, *target})
+        REQUIRE(device->textureBarrier(
+            *cmd,
+            {.texture = texture,
+             .stagesAfter = stage,
+             .accessAfter = access,
+             .layoutAfter = layout,
+             .subresources = {.firstMipLevel = texture == *target ? 1U : 0U, .mipLevelCount = 1, .aspect = aspect}}));
+    const std::array colors{ColorAttachment{.view = *src,
+                                            .loadOperation = LoadOperation::clear,
+                                            .storeOperation = StoreOperation::discard,
+                                            .clearValue = {1, 0, 1, 1},
+                                            .resolveView = *dst,
+                                            .resolveMode = mode}};
+    RenderingDesc rendering;
+    if (depth)
+        rendering.depthStencilAttachment = DepthStencilAttachment{.view = *src,
+                                                                  .depthLoadOperation = LoadOperation::clear,
+                                                                  .depthStoreOperation = StoreOperation::discard,
+                                                                  .depthClearValue = 0.25F,
+                                                                  .resolveView = *dst,
+                                                                  .resolveMode = mode};
+    else
+        rendering.colorAttachments = colors;
+    auto begun = device->beginRendering(*cmd, rendering);
+    INFO((begun ? std::string{} : begun.error().message));
+    REQUIRE(begun);
+    REQUIRE(device->endRendering(*cmd));
+    REQUIRE(device->textureBarrier(*cmd,
+                                   {.texture = *target,
+                                    .stagesBefore = stage,
+                                    .stagesAfter = PipelineStage::copy,
+                                    .accessBefore = access,
+                                    .accessAfter = Access::copySource,
+                                    .layoutBefore = layout,
+                                    .layoutAfter = TextureLayout::copySource,
+                                    .subresources = {.firstMipLevel = 1, .mipLevelCount = 1, .aspect = aspect}}));
+    BufferTextureCopyRegion copy{.textureSubresource = {.mipLevel = 1, .aspect = aspect}, .extent = {4, 4, 1}};
+    auto footprint = device->queryTextureTransferLayout(*target, copy);
+    REQUIRE(footprint);
+    auto readback = device->createBuffer({.size = footprint->requiredBufferSize,
+                                          .usage = BufferUsage::copyDestination,
+                                          .memoryType = MemoryType::readback});
+    REQUIRE(readback);
+    copy.bytesPerRow = footprint->bytesPerRow;
+    copy.rowsPerImage = footprint->rowsPerImage;
+    REQUIRE(device->copyTextureToBuffer(*cmd, *target, *readback, std::span{&copy, 1}));
+    auto point = device->submit(std::move(*cmd));
+    REQUIRE(point);
+    REQUIRE(device->wait(*point));
+    std::uint32_t pixel = 0;
+    REQUIRE(device->readBuffer(*readback, 3 * copy.bytesPerRow + 12, std::as_writable_bytes(std::span{&pixel, 1})));
+    CHECK(pixel == (depth ? std::bit_cast<std::uint32_t>(0.25F) : 0xffff00ffU));
+    checkNoDiagnosticsErrors(*device);
+}
