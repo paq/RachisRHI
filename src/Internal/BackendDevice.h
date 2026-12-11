@@ -45,7 +45,10 @@ namespace rachis::detail
         BackendDevice& operator=(BackendDevice&&) = delete;
 
         [[nodiscard]] virtual std::string_view backendName() const noexcept = 0;
-        [[nodiscard]] virtual std::uint64_t deviceToken() const noexcept = 0;
+        [[nodiscard]] std::uint64_t deviceToken() const noexcept
+        {
+            return deviceToken_;
+        }
         [[nodiscard]] virtual const AdapterInfo& adapterInfo() const noexcept = 0;
         [[nodiscard]] virtual const DeviceCapabilities& capabilities() const noexcept = 0;
         [[nodiscard]] virtual Result<UpscalerHandle> createUpscaler(const UpscalerDesc&)
@@ -779,7 +782,11 @@ namespace rachis::detail
         }
 
     protected:
-        BackendDevice() = default;
+        explicit BackendDevice(std::uint64_t token = 0) noexcept : deviceToken_(token)
+        {
+        }
+
+        std::uint64_t deviceToken_;
 
         [[nodiscard]] Error unsupportedOperation(std::string_view operation) const
         {

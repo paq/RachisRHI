@@ -665,9 +665,9 @@ namespace rachis::metal
                              std::vector<FormatProperties> formats,
                              QueueProperties graphicsQueue,
                              std::shared_ptr<MetalDeviceNative> native)
-        : adapter_(std::move(adapter)), capabilities_(capabilities), formats_(std::move(formats)),
-          graphicsQueue_(graphicsQueue), native_(std::move(native)),
-          deviceToken_(native_ != nullptr ? native_->deviceToken : 0)
+        : BackendDevice(native != nullptr ? native->deviceToken : 0), adapter_(std::move(adapter)),
+          capabilities_(capabilities), formats_(std::move(formats)), graphicsQueue_(graphicsQueue),
+          native_(std::move(native))
     {
     }
 

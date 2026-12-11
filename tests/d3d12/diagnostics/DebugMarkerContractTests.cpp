@@ -263,13 +263,12 @@ namespace
     class MarkerCommandBuffer final : public rachis::detail::BackendCommandBuffer
     {
     public:
+        MarkerCommandBuffer() : BackendCommandBuffer(rachis::detail::BackendCommandBufferKind::custom, 1)
+        {
+        }
         [[nodiscard]] rachis::QueueType queueType() const noexcept override
         {
             return rachis::QueueType::graphics;
-        }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return 1;
         }
     };
 

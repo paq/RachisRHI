@@ -1,6 +1,7 @@
 #include "Internal/VulkanLinuxProfile.h"
 #include "Internal/VulkanMacosProfile.h"
 #include "Internal/VulkanWindowsProfile.h"
+#include <catch2/generators/catch_generators.hpp>
 
 #include <catch2/catch_test_macros.hpp>
 
@@ -212,6 +213,7 @@ namespace
         std::uint32_t outOfRangeAcquires = 0;
         std::vector<std::uint64_t> presentedIds;
         std::vector<std::uint32_t> timingIds;
+        std::vector<std::uint64_t> extendedIds;
         std::vector<std::uint64_t> waitedPresentIds;
         std::vector<std::uint64_t> waitedTimeouts;
         std::vector<PresentLifecycleOp> ops;
@@ -442,10 +444,75 @@ namespace
                 const auto* times = reinterpret_cast<const VkPresentTimesInfoGOOGLE*>(cursor);
                 gPresentMock->timingIds.push_back(times->pTimes[0].presentID);
             }
+#ifdef VK_EXT_present_timing
+            if (cursor->sType == VK_STRUCTURE_TYPE_PRESENT_ID_2_KHR)
+                gPresentMock->extendedIds.push_back(reinterpret_cast<const VkPresentId2KHR*>(cursor)->pPresentIds[0]);
+            if (cursor->sType == VK_STRUCTURE_TYPE_PRESENT_TIMINGS_INFO_EXT)
+            {
+                const auto& info = reinterpret_cast<const VkPresentTimingsInfoEXT*>(cursor)->pTimingInfos[0];
+                CHECK(info.timeDomainId == 71);
+                CHECK(info.presentStageQueries == VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT);
+            }
+#endif
             cursor = cursor->pNext;
         }
         return VK_SUCCESS;
     }
+
+#ifdef VK_EXT_present_timing
+    VKAPI_ATTR VkResult VKAPI_CALL mockTimingSurface(VkPhysicalDevice,
+                                                     const VkPhysicalDeviceSurfaceInfo2KHR*,
+                                                     VkSurfaceCapabilities2KHR* caps)
+    {
+        auto* timing = static_cast<VkPresentTimingSurfaceCapabilitiesEXT*>(caps->pNext);
+        timing->presentTimingSupported = VK_TRUE;
+        timing->presentStageQueries = VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT;
+        static_cast<VkSurfaceCapabilitiesPresentId2KHR*>(timing->pNext)->presentId2Supported = VK_TRUE;
+        return VK_SUCCESS;
+    }
+    VKAPI_ATTR VkResult VKAPI_CALL mockTimingDomains(VkDevice,
+                                                     VkSwapchainKHR,
+                                                     VkSwapchainTimeDomainPropertiesEXT* properties,
+                                                     std::uint64_t* counter)
+    {
+        properties->timeDomainCount = 1;
+        properties->pTimeDomains[0] = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+        properties->pTimeDomainIds[0] = 71;
+        *counter = 1;
+        return VK_SUCCESS;
+    }
+    VKAPI_ATTR VkResult VKAPI_CALL mockTimingCapacity(VkDevice, VkSwapchainKHR, std::uint32_t size)
+    {
+        CHECK(size == rachis::detail::PresentTimingHistory::capacity);
+        return VK_SUCCESS;
+    }
+    VKAPI_ATTR VkResult VKAPI_CALL mockTimingProperties(VkDevice,
+                                                        VkSwapchainKHR,
+                                                        VkSwapchainTimingPropertiesEXT* props,
+                                                        std::uint64_t*)
+    {
+        props->refreshDuration = 16666667;
+        props->refreshInterval = 16666667;
+        return VK_SUCCESS;
+    }
+    VKAPI_ATTR VkResult VKAPI_CALL mockTimingReports(VkDevice,
+                                                     const VkPastPresentationTimingInfoEXT*,
+                                                     VkPastPresentationTimingPropertiesEXT* props)
+    {
+        props->presentationTimingCount = 0;
+        for (const auto id : gPresentMock->extendedIds)
+        {
+            auto& report = props->pPresentationTimings[props->presentationTimingCount++];
+            report.presentId = id;
+            report.timeDomain = VK_TIME_DOMAIN_CLOCK_MONOTONIC_KHR;
+            report.timeDomainId = 71;
+            report.reportComplete = VK_TRUE;
+            report.pPresentStages[0] = {VK_PRESENT_STAGE_IMAGE_FIRST_PIXEL_VISIBLE_BIT_EXT, id == 1 ? 0ULL : 12345ULL};
+        }
+        gPresentMock->extendedIds.clear();
+        return VK_SUCCESS;
+    }
+#endif
 
     VKAPI_ATTR VkResult VKAPI_CALL presentMockPastTiming(VkDevice,
                                                          VkSwapchainKHR,
@@ -525,7 +592,8 @@ namespace rachis::vulkan
         CommandPoolHandle pool{};
 
         explicit VulkanCapabilitiesSwapchainTestAccess(VulkanPresentCompletionStrategy strategy,
-                                                       bool displayTiming = false)
+                                                       bool displayTiming = false,
+                                                       bool extendedTiming = false)
         {
             instanceTable.vkGetDeviceProcAddr = &presentMockGetDeviceProcAddr;
             table.vkCreateSemaphore = &presentMockCreateSemaphore;
@@ -543,6 +611,13 @@ namespace rachis::vulkan
             table.vkQueueSubmit2 = &presentMockQueueSubmit2;
             table.vkAcquireNextImageKHR = &presentMockAcquireNextImage;
             table.vkQueuePresentKHR = &presentMockQueuePresent;
+#ifdef VK_EXT_present_timing
+            instanceTable.vkGetPhysicalDeviceSurfaceCapabilities2KHR = &mockTimingSurface;
+            table.vkGetSwapchainTimeDomainPropertiesEXT = &mockTimingDomains;
+            table.vkSetSwapchainPresentTimingQueueSizeEXT = &mockTimingCapacity;
+            table.vkGetSwapchainTimingPropertiesEXT = &mockTimingProperties;
+            table.vkGetPastPresentationTimingEXT = &mockTimingReports;
+#endif
             table.vkGetPastPresentationTimingGOOGLE = &presentMockPastTiming;
             table.vkGetRefreshCycleDurationGOOGLE = &presentMockRefresh;
             table.vkWaitForPresentKHR = &presentMockWaitForPresent;
@@ -581,7 +656,8 @@ namespace rachis::vulkan
                                false,
                                false,
                                false,
-                               displayTiming);
+                               displayTiming,
+                               extendedTiming);
 
             auto record = std::make_shared<VulkanSwapchainManager::SwapchainRecord>();
             record->surface = std::make_shared<VulkanSwapchainManager::SurfaceRecord>();
@@ -595,6 +671,9 @@ namespace rachis::vulkan
                 .format = Format::rgba8Unorm,
                 .usage = TextureUsage::renderTarget,
             };
+#ifdef VK_EXT_present_timing
+            manager.configureExtendedTiming(*record, manager.surfaceTimingStage(record->surface->surface));
+#endif
             record->images.resize(2);
             record->images[0].image = fakeVk<VkImage>(0x501);
             record->images[1].image = fakeVk<VkImage>(0x502);
@@ -679,11 +758,19 @@ TEST_CASE("Vulkan display timing maps tagged presents to monotonic nanoseconds",
     PresentMockState mock;
     gPresentMock = &mock;
     {
+#ifdef VK_EXT_present_timing
+        const bool extended = GENERATE(false, true);
+#else
+        const bool extended = false;
+#endif
         rachis::vulkan::VulkanCapabilitiesSwapchainTestAccess fixture(
-            rachis::VulkanPresentCompletionStrategy::presentWait, true);
+            rachis::VulkanPresentCompletionStrategy::presentWait, !extended, extended);
         fixture.presentFrame();
         fixture.presentFrame();
-        REQUIRE(mock.timingIds == std::vector<std::uint32_t>{1, 2});
+        if (extended)
+            REQUIRE(mock.extendedIds == std::vector<std::uint64_t>{1, 2});
+        else
+            REQUIRE(mock.timingIds == std::vector<std::uint32_t>{1, 2});
         REQUIRE(mock.presentedIds == std::vector<std::uint64_t>{1, 2});
         std::array<rachis::PresentTiming, 2> records{};
         const auto result =

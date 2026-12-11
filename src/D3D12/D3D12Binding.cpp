@@ -141,7 +141,6 @@ namespace rachis::d3d12
             std::uint32_t variableDescriptorCount = 0;
             std::uint32_t specialResourceCaptureCount = 0;
             bool hasSpecialResourceCaptures = false;
-            bool hasSamplerFeedback = false;
             std::string label;
         };
 
@@ -1517,7 +1516,7 @@ namespace rachis::d3d12
 
         struct PreparedResourceWrite final
         {
-            std::uint32_t descriptorOffset = 0;
+            std::uint32_t offset = 0;
             ResourceDescriptorSource source;
             std::shared_ptr<CpuDescriptorLease> staging;
             D3D12_CPU_DESCRIPTOR_HANDLE cpuHandle{};
@@ -1621,7 +1620,7 @@ namespace rachis::d3d12
                     return std::unexpected(std::move(handle.error()));
                 }
                 prepared.push_back(PreparedResourceWrite{
-                    .descriptorOffset = descriptorOffset,
+                    .offset = descriptorOffset,
                     .source = std::move(*source),
                     .staging = std::move(staging),
                     .cpuHandle = *handle,
@@ -2133,10 +2132,6 @@ namespace rachis::d3d12
             record.specialResourceCaptureCount =
                 static_cast<std::uint32_t>(std::ranges::count_if(record.resourceSources, needsSpecialResourceCapture));
             record.hasSpecialResourceCaptures = record.specialResourceCaptureCount != 0;
-            record.hasSamplerFeedback =
-                std::ranges::any_of(record.resourceSources, [](const ResourceDescriptorSource& source) {
-                    return std::holds_alternative<SamplerFeedbackDescriptorSource>(source);
-                });
             record.residencies = std::move(residencies);
             record.residencyRefCounts = std::move(residencyRefCounts);
             record.sourceEpochs = std::move(sourceEpochs);
@@ -2652,16 +2647,18 @@ namespace rachis::d3d12
             }
         }
 
+        template<typename Write>
         [[nodiscard]] const ResourceDescriptorSource& proposedSource(const BindingSetRecord& record,
-                                                                     std::span<const InPlaceWrite> writes,
+                                                                     std::span<Write> writes,
                                                                      std::size_t index) noexcept
         {
-            const auto found = std::ranges::lower_bound(writes, index, {}, &InPlaceWrite::offset);
+            const auto found = std::ranges::lower_bound(writes, index, {}, &Write::offset);
             return found != writes.end() && found->offset == index ? found->source : record.resourceSources[index];
         }
 
+        template<typename Write>
         [[nodiscard]] Status validateProposedSamplerFeedbackPairing(const BindingSetRecord& record,
-                                                                    std::span<const InPlaceWrite> writes)
+                                                                    std::span<Write> writes)
         {
             const auto count = record.resourceSources.size();
             for (std::size_t index = 0; index < count; ++index)
@@ -3063,7 +3060,7 @@ namespace rachis::d3d12
             }
             for (auto& item : delta)
             {
-                auto& previousSource = current->resourceSources[item.descriptorOffset];
+                auto& previousSource = current->resourceSources[item.offset];
                 const bool wasSpecial = needsSpecialResourceCapture(previousSource);
                 const bool isSpecial = needsSpecialResourceCapture(item.source);
                 if (isSpecial && !wasSpecial)
@@ -3079,11 +3076,11 @@ namespace rachis::d3d12
                                             descriptorResidency(previousSource),
                                             descriptorResidency(item.source));
                 previousSource = std::move(item.source);
-                current->resourceStagingDescriptors[item.descriptorOffset] = std::move(item.staging);
+                current->resourceStagingDescriptors[item.offset] = std::move(item.staging);
                 if (current->resources != nullptr)
                 {
                     device->CopyDescriptorsSimple(1,
-                                                  current->resources->cpuHandle(item.descriptorOffset),
+                                                  current->resources->cpuHandle(item.offset),
                                                   item.cpuHandle,
                                                   D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
                 }
@@ -3189,9 +3186,9 @@ namespace rachis::d3d12
                     });
                 }
             }
-            if (current->hasSamplerFeedback)
+            if (current->layout->hasSamplerFeedback)
             {
-                if (auto paired = validateProposedSamplerFeedbackPairing(*current, writes); !paired)
+                if (auto paired = validateProposedSamplerFeedbackPairing(*current, std::span(writes)); !paired)
                 {
                     return paired;
                 }
@@ -3688,44 +3685,29 @@ namespace rachis::d3d12
             const auto* entry = findEntry(*current->layout, write.binding);
             return entry != nullptr && entry->entry.type == BindingType::sampler;
         };
-        const bool ordinarySet = current->inPlace == nullptr;
-        const bool hasSamplerWrites = ordinarySet && std::ranges::any_of(writes, samplerWrite);
-        if (hasSamplerWrites)
+        if (current->inPlace == nullptr)
         {
-            SmallVector<BindingWrite, 8> resourceWrites;
+            SmallVector<BindingWrite, 8> splitResources;
             SmallVector<BindingWrite, 8> samplerWrites;
-            for (const auto& write : writes)
-                (samplerWrite(write) ? samplerWrites : resourceWrites).push_back(write);
-
-            if (resourceWrites.empty() || !current->layout->hasSamplerFeedback)
+            auto resourceWrites = writes;
+            if (std::ranges::any_of(writes, samplerWrite))
             {
-                auto delta = prepareResourceWriteDelta(*impl_->device,
-                                                       impl_->resourceStagingHeap,
-                                                       sourceManagers,
-                                                       *current->layout,
-                                                       *current,
-                                                       resourceWrites.span());
-                if (!delta)
-                    return std::unexpected(std::move(delta.error()));
-                auto published = impl_->tryPublishIdleWritesInPlace(
-                    set, current, delta->span(), sourceManagers, samplerWrites.span());
-                if (!published)
-                    return std::unexpected(std::move(published.error()));
-                if (*published)
-                    return {};
+                for (const auto& write : writes)
+                    (samplerWrite(write) ? samplerWrites : splitResources).push_back(write);
+                resourceWrites = splitResources.span();
             }
-        }
-        const bool resourceOnlyFastPathCandidate =
-            ordinarySet && !current->layout->hasSamplerFeedback && !hasSamplerWrites;
-        if (resourceOnlyFastPathCandidate)
-        {
             auto delta = prepareResourceWriteDelta(
-                *impl_->device, impl_->resourceStagingHeap, sourceManagers, *current->layout, *current, writes);
+                *impl_->device, impl_->resourceStagingHeap, sourceManagers, *current->layout, *current, resourceWrites);
             if (!delta)
-            {
                 return std::unexpected(std::move(delta.error()));
+            if (current->layout->hasSamplerFeedback && !delta->empty())
+            {
+                std::ranges::sort(delta->span(), {}, &PreparedResourceWrite::offset);
+                if (auto paired = validateProposedSamplerFeedbackPairing(*current, delta->span()); !paired)
+                    return paired;
             }
-            auto publishedInPlace = impl_->tryPublishIdleWritesInPlace(set, current, delta->span(), sourceManagers);
+            auto publishedInPlace =
+                impl_->tryPublishIdleWritesInPlace(set, current, delta->span(), sourceManagers, samplerWrites.span());
             if (!publishedInPlace)
             {
                 return std::unexpected(std::move(publishedInPlace.error()));
@@ -3745,9 +3727,16 @@ namespace rachis::d3d12
             };
             for (auto& item : *delta)
             {
-                candidate->resourceSources[item.descriptorOffset] = std::move(item.source);
-                candidate->resourceStagingDescriptors[item.descriptorOffset] = std::move(item.staging);
-                preparation.resources[item.descriptorOffset] = 1;
+                candidate->resourceSources[item.offset] = std::move(item.source);
+                candidate->resourceStagingDescriptors[item.offset] = std::move(item.staging);
+                preparation.resources[item.offset] = 1;
+            }
+            if (!samplerWrites.empty())
+            {
+                if (auto applied = applyBindingWrites(
+                        sourceManagers, *current->layout, samplerWrites.span(), *candidate, &preparation);
+                    !applied)
+                    return applied;
             }
             auto staged = impl_->stageDescriptors(*candidate, &preparation);
             if (!staged)

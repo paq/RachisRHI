@@ -137,7 +137,7 @@ namespace
         explicit TrackingCommandBuffer(std::uint64_t token,
                                        QueueType queueType = QueueType::graphics,
                                        BackendCommandBufferKind kind = BackendCommandBufferKind::custom) noexcept
-            : BackendCommandBuffer(kind), queueType_(queueType), token_(token)
+            : BackendCommandBuffer(kind, token), queueType_(queueType)
         {
         }
 
@@ -145,21 +145,19 @@ namespace
         {
             return queueType_;
         }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return token_;
-        }
 
     private:
         QueueType queueType_ = QueueType::graphics;
-        std::uint64_t token_ = 0;
     };
 
     class TrackingBackendDevice final : public rachis::detail::BackendDevice
     {
     public:
         std::string name = "Tracking";
-        std::uint64_t token = 1001;
+        void clearToken() noexcept
+        {
+            deviceToken_ = 0;
+        }
         DeviceOperationalState state = DeviceOperationalState::active;
         std::optional<Error> lossError = Error{
             ErrorCode::deviceLost,
@@ -171,7 +169,7 @@ namespace
         std::optional<rachis::ShaderWorkgroupSize> moduleWorkgroupSize{};
         std::size_t backendInvocations = 0;
 
-        TrackingBackendDevice()
+        TrackingBackendDevice() : BackendDevice(1001)
         {
             caps.debugMarkers = true;
             caps.limits.maxViewports = 4;
@@ -181,10 +179,6 @@ namespace
         [[nodiscard]] std::string_view backendName() const noexcept override
         {
             return name;
-        }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return token;
         }
         [[nodiscard]] const AdapterInfo& adapterInfo() const noexcept override
         {
@@ -258,7 +252,7 @@ namespace
         [[nodiscard]] Result<std::unique_ptr<BackendCommandBuffer>> acquireCommandBuffer(CommandPoolHandle) override
         {
             ++backendInvocations;
-            return std::make_unique<TrackingCommandBuffer>(token);
+            return std::make_unique<TrackingCommandBuffer>(deviceToken());
         }
         [[nodiscard]] Status resetCommandBuffer(BackendCommandBuffer& cb) override
         {
@@ -905,17 +899,13 @@ namespace
     {
     public:
         LockedStateCommandBuffer(std::uint64_t token, RecordingStateLockProbe& probe) noexcept
-            : token_(token), probe_(&probe)
+            : BackendCommandBuffer(rachis::detail::BackendCommandBufferKind::custom, token), probe_(&probe)
         {
         }
 
         [[nodiscard]] QueueType queueType() const noexcept override
         {
             return QueueType::graphics;
-        }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return token_;
         }
         [[nodiscard]] rachis::detail::RecordingStateLock lockRecordingState() const override
         {
@@ -925,7 +915,6 @@ namespace
         }
 
     private:
-        std::uint64_t token_ = 0;
         RecordingStateLockProbe* probe_ = nullptr;
     };
 
@@ -937,8 +926,8 @@ namespace
         auto* raw = backend.get();
         auto device = rachis::detail::DeviceAccess::make(std::move(backend));
         RecordingStateLockProbe probe;
-        auto cb =
-            rachis::detail::CommandBufferAccess::make(std::make_unique<LockedStateCommandBuffer>(raw->token, probe));
+        auto cb = rachis::detail::CommandBufferAccess::make(
+            std::make_unique<LockedStateCommandBuffer>(raw->deviceToken(), probe));
         auto* nativeCb = rachis::detail::CommandBufferAccess::get(cb);
         REQUIRE(nativeCb != nullptr);
 
@@ -985,7 +974,7 @@ TEST_CASE("Device frontend rejects foreign and zero-token command buffers before
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
 
-    auto foreignCb = makeCommandBuffer(raw->token + 1);
+    auto foreignCb = makeCommandBuffer(raw->deviceToken() + 1);
     auto* foreignNative = rachis::detail::CommandBufferAccess::get(foreignCb);
     REQUIRE(foreignNative != nullptr);
     foreignNative->graphicsState().renderingOwner = std::make_shared<int>(42);
@@ -999,7 +988,7 @@ TEST_CASE("Device frontend rejects foreign and zero-token command buffers before
     CHECK(foreignCb.isValid());
     CHECK(raw->backendInvocations == 0);
 
-    auto ownedOpenScopeCb = makeCommandBuffer(raw->token);
+    auto ownedOpenScopeCb = makeCommandBuffer(raw->deviceToken());
     rachis::detail::CommandBufferAccess::get(ownedOpenScopeCb)->graphicsState().renderingOwner =
         std::make_shared<int>(7);
     std::array batch{std::move(ownedOpenScopeCb), std::move(foreignCb)};
@@ -1030,7 +1019,7 @@ TEST_CASE("Device frontend rejects foreign and zero-token command buffers before
     CHECK(device.dispatch(foreignCb, 1, 1, 1).error().code == ErrorCode::invalidArgument);
 
     auto zeroTokenCb = makeCommandBuffer(0);
-    raw->token = 0;
+    raw->clearToken();
     CHECK(device.draw(zeroTokenCb, 3).error().code == ErrorCode::invalidArgument);
     CHECK(raw->backendInvocations == 0);
 }
@@ -1041,7 +1030,7 @@ TEST_CASE("Device frontend keeps a rendering scope open while a query that began
     auto backend = std::make_unique<TrackingBackendDevice>();
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
-    auto cb = makeCommandBuffer(raw->token);
+    auto cb = makeCommandBuffer(raw->deviceToken());
     auto* native = rachis::detail::CommandBufferAccess::get(cb);
     REQUIRE(native != nullptr);
     native->graphicsState().renderingOwner = std::make_shared<int>(1);
@@ -1087,7 +1076,7 @@ TEST_CASE("Device frontend allows only draws, dispatches, and state commands ins
     auto backend = std::make_unique<TrackingBackendDevice>();
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
-    auto cb = makeCommandBuffer(raw->token);
+    auto cb = makeCommandBuffer(raw->deviceToken());
     auto* native = rachis::detail::CommandBufferAccess::get(cb);
     REQUIRE(native != nullptr);
     native->queryState().activeConditionalExecution =
@@ -1178,9 +1167,9 @@ TEST_CASE("DeviceOperationalState::lost takes precedence over frontend invalidAr
     raw->state = DeviceOperationalState::lost;
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
 
-    auto ownedCb = makeCommandBuffer(raw->token);
+    auto ownedCb = makeCommandBuffer(raw->deviceToken());
     rachis::detail::CommandBufferAccess::get(ownedCb)->graphicsState().renderingOwner = std::make_shared<int>(1);
-    auto foreignCb = makeCommandBuffer(raw->token + 99);
+    auto foreignCb = makeCommandBuffer(raw->deviceToken() + 99);
 
     const auto expectLost = [&](const Error& err) {
         CHECK(err.code == ErrorCode::deviceLost);
@@ -1222,7 +1211,7 @@ TEST_CASE("Device frontend validates TLAS instance-buffer ranges and references 
     auto backend = std::make_unique<TrackingBackendDevice>();
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
-    auto cb = makeCommandBuffer(raw->token, QueueType::compute);
+    auto cb = makeCommandBuffer(raw->deviceToken(), QueueType::compute);
     const BufferHandle records{.identity = 1};
     const rachis::AccelerationStructureHandle source{.identity = 2};
     const rachis::AccelerationStructureHandle destination{.identity = 3};
@@ -1280,7 +1269,7 @@ TEST_CASE("Device frontend validates TLAS instance-buffer ranges and references 
                                                                                    .instanceCount = 0,
                                                                                }));
 
-    auto foreignCb = makeCommandBuffer(raw->token + 1, QueueType::compute);
+    auto foreignCb = makeCommandBuffer(raw->deviceToken() + 1, QueueType::compute);
     expectRejected(device.buildTopLevelAccelerationStructureFromBuffer(foreignCb, build));
 
     const auto nullReference = device.queryAccelerationStructureReference({});
@@ -1327,7 +1316,7 @@ TEST_CASE("Device frontend validates debug markers, debug group stack, thread af
     auto backend = std::make_unique<TrackingBackendDevice>();
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
-    auto cb = makeCommandBuffer(raw->token);
+    auto cb = makeCommandBuffer(raw->deviceToken());
 
     const std::string oversizedLabel(rachis::maxDebugLabelBytes + 1U, 'a');
     const char embeddedNulChars[] = {'a', '\0', 'b'};
@@ -1497,7 +1486,7 @@ TEST_CASE("Device frontend validates viewports, scissors, blend constants, push 
     auto* raw = backend.get();
     raw->caps.limits.maxViewports = 2;
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
-    auto cb = makeCommandBuffer(raw->token);
+    auto cb = makeCommandBuffer(raw->deviceToken());
     auto* nativeCb = rachis::detail::CommandBufferAccess::get(cb);
     REQUIRE(nativeCb != nullptr);
 
@@ -1626,11 +1615,11 @@ TEST_CASE("Device frontend restricts buffer fills and storage-texture clears to 
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
     const StorageTextureClearValue uintValue{.type = StorageTextureClearType::uint32, .uint32 = {1, 2, 3, 4}};
 
-    auto copyCb = makeCommandBuffer(raw->token, QueueType::copy);
+    auto copyCb = makeCommandBuffer(raw->deviceToken(), QueueType::copy);
     CHECK(device.fillBuffer(copyCb, {}, 0, 16, 0).error().code == ErrorCode::invalidState);
     CHECK(device.clearStorageTexture(copyCb, {}, uintValue).error().code == ErrorCode::invalidState);
 
-    auto cb = makeCommandBuffer(raw->token);
+    auto cb = makeCommandBuffer(raw->deviceToken());
     auto* nativeCb = rachis::detail::CommandBufferAccess::get(cb);
     REQUIRE(nativeCb != nullptr);
     nativeCb->graphicsState().renderingOwner = std::make_shared<int>(1);
@@ -1659,7 +1648,7 @@ TEST_CASE("Device frontend restricts buffer fills and storage-texture clears to 
     CHECK(device.clearStorageTexture(cb, {}, notFiniteGreen).has_value());
     CHECK(device.fillBuffer(cb, {}, 4, rachis::wholeResource, 0xFFFFFFFFU).has_value());
     CHECK(device.fillBuffer(cb, {}, std::numeric_limits<std::uint64_t>::max() - 7U, 4, 0).has_value());
-    auto computeCb = makeCommandBuffer(raw->token, QueueType::compute);
+    auto computeCb = makeCommandBuffer(raw->deviceToken(), QueueType::compute);
     CHECK(device.fillBuffer(computeCb, {}, 0, 4, 0).has_value());
     CHECK(device.clearStorageTexture(computeCb, {}, uintValue).has_value());
     CHECK(raw->backendInvocations == 6);
@@ -2061,7 +2050,7 @@ TEST_CASE("Device frontend gates the draw index on shaderDrawIndex and on stages
     auto backend = std::make_unique<TrackingBackendDevice>();
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
-    auto cb = makeCommandBuffer(raw->token);
+    auto cb = makeCommandBuffer(raw->deviceToken());
 
     const auto moduleReadingDrawIndex = [](ShaderStage stage) {
         return ShaderModuleDesc{
