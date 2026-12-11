@@ -538,7 +538,8 @@ namespace rachis::vulkan
                                    record_.report.khrSwapchainMaintenance1,
                                    queues_.presentWaitEnabled,
                                    capabilities_.swapchainViewFormats,
-                                   record_.report.googleDisplayTiming && record_.calibratedTimestamps);
+                                   record_.report.googleDisplayTiming && record_.calibratedTimestamps,
+                                   queues_.extPresentTiming);
         }
         return initialized;
     }
