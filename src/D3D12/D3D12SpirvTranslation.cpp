@@ -118,13 +118,13 @@ namespace rachis::d3d12
                     ErrorCode::invalidArgument,
                     "Combined image samplers are not supported; declare a separate texture and sampler."));
             }
-            if (!resources.subpass_inputs.empty() || !resources.atomic_counters.empty() ||
-                !resources.acceleration_structures.empty() || !resources.shader_record_buffers.empty() ||
-                !resources.gl_plain_uniforms.empty() || !resources.tensors.empty())
+            if (!resources.atomic_counters.empty() || !resources.acceleration_structures.empty() ||
+                !resources.shader_record_buffers.empty() || !resources.gl_plain_uniforms.empty() ||
+                !resources.tensors.empty())
             {
                 return std::unexpected(translationError(
                     ErrorCode::unsupported,
-                    "The SPIR-V module uses a resource kind that Direct3D 12 does not translate (subpass inputs, "
+                    "The SPIR-V module uses a resource kind that Direct3D 12 does not translate ("
                     "atomic counters, acceleration structures, shader records, plain uniforms, or tensors)."));
             }
             for (const auto& builtin : resources.builtin_inputs)
@@ -200,13 +200,17 @@ namespace rachis::d3d12
                     return std::unexpected(translationError(ErrorCode::unsupported,
                                                             "Direct3D 12 does not translate SPIR-V texel buffers."));
                 }
-                if (base.image.dim == spv::DimSubpassData)
-                {
-                    return std::unexpected(translationError(ErrorCode::unsupported,
-                                                            "Direct3D 12 does not translate SPIR-V subpass inputs."));
-                }
                 return type;
             };
+            if (auto status =
+                    appendBindings(compiler,
+                                   resources.subpass_inputs,
+                                   bindings,
+                                   [](const sc::Resource&, const sc::SPIRType&) -> Result<ShaderResourceType> {
+                                       return ShaderResourceType::sampledTexture;
+                                   });
+                !status)
+                return std::unexpected(std::move(status.error()));
             if (auto status = appendBindings(compiler,
                                              resources.separate_images,
                                              bindings,

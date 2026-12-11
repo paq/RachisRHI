@@ -2626,6 +2626,14 @@ namespace rachis
                     "Cannot create a shader module on an invalid device.",
                 });
             }
+            if (desc.metalFramebufferFetch &&
+                (desc.stage != ShaderStage::pixel || desc.codeFormat != ShaderCodeFormat::spirv ||
+                 backend_->adapterInfo().backend != Backend::metal))
+                return std::unexpected(detail::preferDeviceLossError(
+                    *backend_,
+                    Error{ErrorCode::invalidArgument,
+                          0,
+                          "Framebuffer fetch requires a Metal pixel module in SPIR-V format."}));
             if (desc.flipMetalSpirvVertexY &&
                 (desc.stage != ShaderStage::vertex || desc.codeFormat != ShaderCodeFormat::spirv ||
                  backend_->adapterInfo().backend != Backend::metal))

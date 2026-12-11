@@ -49,6 +49,7 @@ namespace rachis::metal
         std::string_view entryPoint,
         ShaderStage stage,
         std::span<const SpecializationConstant> moduleDefaults,
-        bool flipVertexY);
+        bool flipVertexY,
+        bool framebufferFetch);
 
 } // namespace rachis::metal
