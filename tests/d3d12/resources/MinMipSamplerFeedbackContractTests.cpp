@@ -105,9 +105,14 @@ namespace
         const std::array mismatchedUpdate{
             rachis::BindingWrite{.binding = 0, .resource = *mismatchedView},
         };
+        const auto copies = rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed);
         auto rejectedUpdate = device.updateBindingSet(bindingSet, mismatchedUpdate);
         REQUIRE_FALSE(rejectedUpdate.has_value());
         CHECK(rejectedUpdate.error().code == rachis::ErrorCode::invalidArgument);
+        const std::array validUpdate{rachis::BindingWrite{.binding = 1, .resource = feedbackMap},
+                                     rachis::BindingWrite{.binding = 2, .resource = sampler}};
+        REQUIRE(device.updateBindingSet(bindingSet, validUpdate));
+        CHECK(rachis::d3d12::test::bindingSetVersionCopyCount().load(std::memory_order_relaxed) == copies);
         REQUIRE(device.destroyTextureView(*mismatchedView).has_value());
         REQUIRE(device.destroyTexture(*mismatchedTexture).has_value());
     }

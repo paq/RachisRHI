@@ -215,9 +215,9 @@ namespace rachis::vulkan
                                DeviceCapabilities capabilities,
                                std::uint64_t deviceToken,
                                std::shared_ptr<VulkanInstanceInfo> sharedInstance) noexcept
-        : sharedInstance_(std::move(sharedInstance)), instance_(sharedInstance_ ? *sharedInstance_ : localInstance_),
-          record_(std::move(record)), device_(device), table_(table), queues_(queues), capabilities_(capabilities),
-          deviceToken_(deviceToken)
+        : BackendDevice(deviceToken), sharedInstance_(std::move(sharedInstance)),
+          instance_(sharedInstance_ ? *sharedInstance_ : localInstance_), record_(std::move(record)), device_(device),
+          table_(table), queues_(queues), capabilities_(capabilities)
     {
         record_.report.deviceName = record_.deviceName;
         record_.report.driverId = record_.driverId;
@@ -538,7 +538,8 @@ namespace rachis::vulkan
                                    record_.report.khrSwapchainMaintenance1,
                                    queues_.presentWaitEnabled,
                                    capabilities_.swapchainViewFormats,
-                                   record_.report.googleDisplayTiming && record_.calibratedTimestamps);
+                                   record_.report.googleDisplayTiming && record_.calibratedTimestamps,
+                                   queues_.extPresentTiming);
         }
         return initialized;
     }
