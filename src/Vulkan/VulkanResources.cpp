@@ -1008,7 +1008,9 @@ namespace rachis::vulkan
             record.placement.reset();
         });
         textures_.clear();
-        buffers_.forEach([&](BufferHandle, BufferRecord& record) {
+        buffers_.forEach([&](BufferHandle, const std::shared_ptr<BufferRecord>& owner) {
+            auto& record = *owner;
+            const std::scoped_lock hostLock(record.hostMutex);
             if (record.mapped && record.mappedViaVma && allocator_ != VK_NULL_HANDLE &&
                 record.allocation != VK_NULL_HANDLE)
             {
@@ -1037,15 +1039,6 @@ namespace rachis::vulkan
     {
         const std::scoped_lock lock(mutex_);
         formatCache_.reset();
-        commandLayouts_.clear();
-        for (const auto& recorded : recordedSwapchainImages_)
-        {
-            for (const auto& lease : recorded.second)
-            {
-                lease->releaseRecordedReference();
-            }
-        }
-        recordedSwapchainImages_.clear();
         discardAllRecordsLocked();
         releaseKeepAlivesViewsFirst(nativeKeepAlives_);
         nativeKeepAlives_.clear();
@@ -1183,7 +1176,8 @@ namespace rachis::vulkan
                 snapshot.retainedAllocationCount += 1;
             }
         };
-        buffers_.forEach([&](BufferHandle, const BufferRecord& record) {
+        buffers_.forEach([&](BufferHandle, const std::shared_ptr<BufferRecord>& owner) {
+            const auto& record = *owner;
             if (record.imported)
             {
                 return;
@@ -1443,7 +1437,8 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(valid.error()));
         }
-        BufferRecord record{};
+        auto bufferOwner = std::make_shared<BufferRecord>();
+        auto& record = *bufferOwner;
         auto createInfo = bufferCreateInfo(desc, record.sharingFamilies);
         if (!createInfo)
         {
@@ -1487,7 +1482,7 @@ namespace rachis::vulkan
         }
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
-        return emplaceRecordLocked(buffers_, std::move(record));
+        return emplaceBufferLocked(std::move(bufferOwner));
     }
 
     namespace
@@ -1689,7 +1684,8 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(creatable.error()));
         }
-        BufferRecord record{};
+        auto bufferOwner = std::make_shared<BufferRecord>();
+        auto& record = *bufferOwner;
         record.desc = desc;
         record.label = std::string(desc.label);
         record.shared = true;
@@ -1737,7 +1733,7 @@ namespace rachis::vulkan
         }
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
-        return emplaceRecordLocked(buffers_, std::move(record));
+        return emplaceBufferLocked(std::move(bufferOwner));
     }
 
 #ifdef _WIN32
@@ -2036,7 +2032,8 @@ namespace rachis::vulkan
             return std::unexpected(std::move(localExportLayout.error()));
         }
 
-        BufferRecord record{};
+        auto bufferOwner = std::make_shared<BufferRecord>();
+        auto& record = *bufferOwner;
         record.desc = desc;
         record.label = std::string(desc.label);
         record.shared = true;
@@ -2092,14 +2089,15 @@ namespace rachis::vulkan
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
         return publishImportIdentity(
-            [&] { return emplaceRecordLocked(buffers_, std::move(record)); }, std::move(entry), identityOwner);
+            [&] { return emplaceBufferLocked(std::move(bufferOwner)); }, std::move(entry), identityOwner);
 #endif
     }
 
     Status VulkanResourceAllocator::destroyBuffer(BufferHandle buffer)
     {
         const std::scoped_lock lock(mutex_);
-        auto* record = buffers_.find(buffer);
+        auto* owner = buffers_.find(buffer);
+        auto record = owner ? *owner : nullptr;
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2108,6 +2106,7 @@ namespace rachis::vulkan
                 "destroyBuffer received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         if (record->mapped)
         {
             return std::unexpected(Error{
@@ -2176,8 +2175,7 @@ namespace rachis::vulkan
                                                             std::uint64_t offset,
                                                             std::uint64_t size)
     {
-        const std::scoped_lock lock(mutex_);
-        auto* record = findBuffer(buffer);
+        auto record = acquireHostBuffer(buffer);
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2186,6 +2184,7 @@ namespace rachis::vulkan
                 "mapBuffer received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         if (record->desc.memoryType == MemoryType::deviceLocal || !record->hostVisible)
         {
             return std::unexpected(Error{
@@ -2238,8 +2237,7 @@ namespace rachis::vulkan
                                                 std::uint64_t size,
                                                 bool flushWrites)
     {
-        const std::scoped_lock lock(mutex_);
-        auto* record = findBuffer(buffer);
+        auto record = acquireHostBuffer(buffer);
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2248,6 +2246,7 @@ namespace rachis::vulkan
                 "unmapBuffer received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         if (!validRange(record->desc.size, offset, size))
         {
             return std::unexpected(Error{
@@ -2302,8 +2301,7 @@ namespace rachis::vulkan
     Status VulkanResourceAllocator::flushMappedMemoryRanges(BufferHandle buffer,
                                                             std::span<const MappedMemoryRange> ranges)
     {
-        const std::scoped_lock lock(mutex_);
-        auto* record = findBuffer(buffer);
+        auto record = acquireHostBuffer(buffer);
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2312,14 +2310,14 @@ namespace rachis::vulkan
                 "flushMappedMemoryRanges received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         return synchronizeMappedMemoryRanges(*record, ranges, MemoryType::upload, true);
     }
 
     Status VulkanResourceAllocator::invalidateMappedMemoryRanges(BufferHandle buffer,
                                                                  std::span<const MappedMemoryRange> ranges)
     {
-        const std::scoped_lock lock(mutex_);
-        auto* record = findBuffer(buffer);
+        auto record = acquireHostBuffer(buffer);
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2328,6 +2326,7 @@ namespace rachis::vulkan
                 "invalidateMappedMemoryRanges received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         return synchronizeMappedMemoryRanges(*record, ranges, MemoryType::readback, false);
     }
 
@@ -2335,8 +2334,7 @@ namespace rachis::vulkan
                                                 std::uint64_t offset,
                                                 std::span<const std::byte> data)
     {
-        const std::scoped_lock lock(mutex_);
-        auto* record = findBuffer(buffer);
+        auto record = acquireHostBuffer(buffer);
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2345,6 +2343,7 @@ namespace rachis::vulkan
                 "writeBuffer received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         if (!validHostRange(record->desc.size, offset, data.size()))
         {
             return std::unexpected(Error{
@@ -2401,8 +2400,7 @@ namespace rachis::vulkan
                                                std::uint64_t offset,
                                                std::span<std::byte> destination)
     {
-        const std::scoped_lock lock(mutex_);
-        auto* record = findBuffer(buffer);
+        auto record = acquireHostBuffer(buffer);
         if (record == nullptr)
         {
             return std::unexpected(Error{
@@ -2411,6 +2409,7 @@ namespace rachis::vulkan
                 "readBuffer received a stale or foreign buffer handle.",
             });
         }
+        const std::scoped_lock hostLock(record->hostMutex);
         if (!validHostRange(record->desc.size, offset, destination.size()))
         {
             return std::unexpected(Error{
@@ -2608,7 +2607,7 @@ namespace rachis::vulkan
             });
         }
         const std::scoped_lock lock(mutex_);
-        const auto* record = buffers_.find(buffer);
+        const auto* record = findBuffer(buffer);
         if (record == nullptr || !record->alive || record->buffer == VK_NULL_HANDLE)
         {
             return std::unexpected(Error{
@@ -3212,14 +3211,30 @@ namespace rachis::vulkan
         return {};
     }
 
+    Result<BufferHandle> VulkanResourceAllocator::emplaceBufferLocked(std::shared_ptr<BufferRecord> record)
+    {
+        record->desc.label = record->label;
+        return buffers_.emplace(std::move(record));
+    }
+
+    std::shared_ptr<VulkanResourceAllocator::BufferRecord> VulkanResourceAllocator::acquireHostBuffer(
+        BufferHandle buffer) const
+    {
+        const std::shared_lock lock(mutex_);
+        const auto* owner = buffers_.find(buffer);
+        return owner ? *owner : nullptr;
+    }
+
     VulkanResourceAllocator::BufferRecord* VulkanResourceAllocator::findBuffer(BufferHandle buffer) noexcept
     {
-        return buffers_.find(buffer);
+        const auto* owner = buffers_.find(buffer);
+        return owner ? owner->get() : nullptr;
     }
 
     const VulkanResourceAllocator::BufferRecord* VulkanResourceAllocator::findBuffer(BufferHandle buffer) const noexcept
     {
-        return buffers_.find(buffer);
+        const auto* owner = buffers_.find(buffer);
+        return owner ? owner->get() : nullptr;
     }
 
     namespace
@@ -5451,13 +5466,14 @@ namespace rachis::vulkan
             trackKeepAliveLocked(view);
             record.shadingRateView = std::move(view);
         }
+        ensureTrackedLayouts(record);
         return emplaceRecordLocked(textures_, std::move(record));
     }
 
     Result<VulkanResourceAllocator::ResolvedTexture> VulkanResourceAllocator::resolveTexture(
         TextureHandle texture) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = textures_.find(texture);
         if (record == nullptr || !record->alive)
         {
@@ -5478,8 +5494,8 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedBindingBuffer> VulkanResourceAllocator::resolveBindingBuffer(
         BufferHandle buffer) const
     {
-        const std::scoped_lock lock(mutex_);
-        const auto* record = buffers_.find(buffer);
+        const std::shared_lock lock(mutex_);
+        const auto* record = findBuffer(buffer);
         if (record == nullptr || !record->alive)
         {
             return std::unexpected(Error{
@@ -5499,7 +5515,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedBindingTextureView> VulkanResourceAllocator::resolveBindingTextureView(
         TextureViewHandle view) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = views_.find(view);
         if (record == nullptr || !record->alive)
         {
@@ -5521,7 +5537,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedBindingSampler> VulkanResourceAllocator::resolveBindingSampler(
         SamplerHandle sampler) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = samplers_.find(sampler);
         if (record == nullptr || !record->alive)
         {
@@ -5540,7 +5556,7 @@ namespace rachis::vulkan
     Result<VulkanResourceAllocator::ResolvedRenderAttachment> VulkanResourceAllocator::resolveRenderAttachment(
         TextureViewHandle view) const
     {
-        const std::scoped_lock lock(mutex_);
+        const std::shared_lock lock(mutex_);
         const auto* record = views_.find(view);
         if (record == nullptr || !record->alive)
         {
@@ -5740,15 +5756,14 @@ namespace rachis::vulkan
         }
 
         const auto aspect = nativeAspect(TextureAspect::color, textureRecord->desc.format);
-        const auto toDestination =
-            imageLayoutBarrier(textureRecord->image,
-                               recordedLayout(VK_NULL_HANDLE, *textureRecord, {mipLevel, arrayLayer}),
-                               VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                               VK_ACCESS_2_NONE,
-                               VK_ACCESS_2_TRANSFER_WRITE_BIT,
-                               aspect,
-                               mipLevel,
-                               arrayLayer);
+        const auto toDestination = imageLayoutBarrier(textureRecord->image,
+                                                      recordedLayout({}, *textureRecord, {mipLevel, arrayLayer}),
+                                                      VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                                      VK_ACCESS_2_NONE,
+                                                      VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                                                      aspect,
+                                                      mipLevel,
+                                                      arrayLayer);
         recordImageBarrier(*table_, *command, toDestination);
         const auto region = subresourceCopyRegion(aspect, mipLevel, arrayLayer, footprint);
         table_->vkCmdCopyBufferToImage(
@@ -5827,7 +5842,7 @@ namespace rachis::vulkan
         }
 
         const auto aspect = nativeAspect(TextureAspect::color, textureRecord->desc.format);
-        const auto previousLayout = recordedLayout(VK_NULL_HANDLE, *textureRecord, {mipLevel, arrayLayer});
+        const auto previousLayout = recordedLayout({}, *textureRecord, {mipLevel, arrayLayer});
         std::vector<LayoutWrite> writes;
         if (previousLayout != VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL)
         {
