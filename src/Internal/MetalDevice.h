@@ -115,6 +115,10 @@ namespace rachis::metal
         [[nodiscard]] Result<AccelerationStructureHandle> createAccelerationStructure(
             const AccelerationStructureDesc& desc) override;
         [[nodiscard]] Status destroyAccelerationStructure(AccelerationStructureHandle handle) override;
+        [[nodiscard]] Status buildBottomLevelAccelerationStructure(
+            detail::BackendCommandBuffer& command, const BottomLevelAccelerationStructureBuildDesc& desc) override;
+        [[nodiscard]] Status buildTopLevelAccelerationStructure(
+            detail::BackendCommandBuffer& command, const TopLevelAccelerationStructureBuildDesc& desc) override;
         [[nodiscard]] Result<ResourceMemoryRequirements> queryBufferMemoryRequirements(
             const BufferDesc& desc) const override;
         [[nodiscard]] Result<ResourceHeapHandle> createResourceHeap(const ResourceHeapDesc& desc) override;

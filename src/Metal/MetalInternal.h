@@ -294,6 +294,22 @@ namespace rachis::metal
     };
 
     struct MetalAccelerationRecord;
+    inline constexpr RayTracingCapabilities metalRayQueryLimits{
+        .maxGeometriesPerBottomLevel = 1U << 24U,
+        .maxInstancesPerTopLevel = 1U << 24U,
+        .maxPrimitivesPerBottomLevel = 1U << 28U,
+    };
+    enum class MetalBuildStatus
+    {
+        recorded,
+        submitted,
+        abandoned
+    };
+    struct MetalAccelerationBuild final
+    {
+        std::atomic<MetalBuildStatus> status{MetalBuildStatus::recorded};
+        std::vector<std::shared_ptr<MetalAccelerationRecord>> bottomLevels;
+    };
 
     struct MetalBufferOwner final
     {
@@ -310,6 +326,8 @@ namespace rachis::metal
         AccelerationStructureType type;
         std::uint64_t offset;
         std::uint64_t reservedSize;
+        std::uint64_t size;
+        std::shared_ptr<MetalAccelerationBuild> build;
     };
 
     struct MetalTextureOwner final
@@ -492,6 +510,8 @@ namespace rachis::metal
         BindingType type = BindingType::uniformBuffer;
         BindingResource resource{};
         std::shared_ptr<void> keepAlive{};
+        std::shared_ptr<MetalAccelerationBuild> accelerationBuild;
+        __strong id<MTLAccelerationStructure> acceleration = nil;
         __strong id<MTLBuffer> buffer = nil;
         __strong id<MTLTexture> texture = nil;
         __strong id<MTLSamplerState> sampler = nil;
@@ -536,6 +556,7 @@ namespace rachis::metal
 
     struct MetalBindingSetVersion final
     {
+        std::vector<std::shared_ptr<MetalAccelerationBuild>> pendingSceneBuilds;
         std::shared_ptr<MetalBindingLayoutRecord> layout;
         std::shared_ptr<MetalBindingPoolState> pool;
         std::shared_ptr<MetalBindingPoolVersionLease> versionLease;
@@ -804,6 +825,8 @@ namespace rachis::metal
 
     struct MetalCommandEntry final
     {
+        std::vector<std::shared_ptr<MetalAccelerationBuild>> accelerationBuilds;
+        std::vector<std::shared_ptr<MetalAccelerationBuild>> accelerationReads;
         __strong id<MTL4CommandAllocator> allocator;
         __strong id<MTL4CommandBuffer> command;
         __strong id<MTL4ComputeCommandEncoder> computeEncoder;
@@ -1573,7 +1596,7 @@ namespace rachis::metal
 
     [[nodiscard]] constexpr std::uint32_t metalArgumentLimit(BindingType type) noexcept
     {
-        if (metalIsBufferType(type))
+        if (metalIsBufferType(type) || type == BindingType::accelerationStructure)
         {
             return metalMaxBufferArguments;
         }
@@ -1619,7 +1642,7 @@ namespace rachis::metal
 
     [[nodiscard]] constexpr std::size_t metalRangeClassIndex(BindingType type) noexcept
     {
-        if (metalIsBufferType(type))
+        if (metalIsBufferType(type) || type == BindingType::accelerationStructure)
         {
             return 0;
         }
@@ -1899,6 +1922,9 @@ namespace rachis::metal
                                               std::uint32_t queryIndex,
                                               MTLRenderStages renderStage);
 
+    [[nodiscard]] Status metalValidateLayoutStageSlots(std::span<const std::shared_ptr<MetalBindingLayoutRecord>> sets,
+                                                       const DeviceCapabilities& capabilities,
+                                                       const MetalPipelineLayoutRecord* pipeline);
     [[nodiscard]] Result<std::uint32_t> metalValidatePushConstantRanges(std::span<const PushConstantRange> ranges);
     [[nodiscard]] Status metalCaptureDynamicOffsets(std::span<const std::shared_ptr<MetalBindingSetVersion>> versions,
                                                     std::span<const std::uint32_t> offsets,

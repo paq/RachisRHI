@@ -1,3 +1,4 @@
+#include "Common/VectorReserve.h"
 #include "Internal/TransientAttachment.h"
 #include "Metal/MetalInternal.h"
 
@@ -51,6 +52,10 @@ namespace rachis::metal
         {
             try
             {
+                std::size_t pendingBuildCount = 0;
+                for (const auto& version : versions)
+                    pendingBuildCount += version->pendingSceneBuilds.size();
+                detail::reserveAdditional(entry.accelerationReads, pendingBuildCount);
                 if (bound.size() < firstSet + versions.size())
                 {
                     bound.resize(firstSet + versions.size());
@@ -63,6 +68,15 @@ namespace rachis::metal
             }
             for (const auto& version : versions)
             {
+                for (const auto& build : version->pendingSceneBuilds)
+                {
+                    const auto status = build->status.load();
+                    if (status == MetalBuildStatus::abandoned)
+                        return std::unexpected(metalSelectionError(
+                            ErrorCode::invalidState, "The bound acceleration structure build was abandoned."));
+                    if (status != MetalBuildStatus::submitted)
+                        entry.accelerationReads.push_back(build);
+                }
                 if (auto kept = retainMetalApplicationResource(native, std::static_pointer_cast<void>(version)); !kept)
                 {
                     return kept;
@@ -89,10 +103,12 @@ namespace rachis::metal
         {
             auto& retained = native.retained();
             const auto mark = retained.size();
+            const auto readMark = entry.accelerationReads.size();
             auto status = metalRetainBoundBindingSetsOrFail(native, entry, versions, retentions, bound, firstSet);
             if (!status)
             {
                 retained.erase(retained.begin() + static_cast<std::ptrdiff_t>(mark), retained.end());
+                entry.accelerationReads.resize(readMark);
             }
             return status;
         }
@@ -149,7 +165,7 @@ namespace rachis::metal
 
         void metalIncludeBindingSlot(MetalArgumentTableCapacity& capacity, BindingType type, std::uint32_t endIndex)
         {
-            if (metalIsBufferType(type))
+            if (metalIsBufferType(type) || type == BindingType::accelerationStructure)
             {
                 capacity.anyBuffer = true;
                 capacity.maxBuffer = (std::max)(capacity.maxBuffer, endIndex);
@@ -287,7 +303,11 @@ namespace rachis::metal
                                    std::uint32_t targetIndex,
                                    std::uint32_t dynamicOffset)
         {
-            if (metalIsBufferType(slot.type) && slot.buffer != nil)
+            if (slot.type == BindingType::accelerationStructure)
+            {
+                [table setResource:slot.acceleration.gpuResourceID atBufferIndex:targetIndex];
+            }
+            else if (metalIsBufferType(slot.type) && slot.buffer != nil)
             {
                 [table setAddress:(slot.gpuAddress + slot.offset + dynamicOffset) atIndex:targetIndex];
             }

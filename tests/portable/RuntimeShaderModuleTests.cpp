@@ -4,6 +4,7 @@
 #include "RuntimeSpirvShaders.h"
 
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 
 #include <algorithm>
 #include <array>
@@ -95,7 +96,8 @@ namespace
     };
 
     [[nodiscard]] RuntimeLayout createDerivedLayout(rachis::Device& device,
-                                                    std::span<const rachis::ShaderModuleHandle> modules)
+                                                    std::span<const rachis::ShaderModuleHandle> modules,
+                                                    std::uint32_t variableCount = 0)
     {
         std::vector<rachis::ShaderInterfaceSnapshot> snapshots;
         for (const auto module : modules)
@@ -116,10 +118,11 @@ namespace
             for (const auto& entry : entries)
             {
                 auto size = std::ranges::find(sizes, entry.type, &rachis::BindingPoolSize::type);
+                const auto count = entry.count == rachis::unboundedBindingCount ? variableCount : entry.count;
                 if (size == sizes.end())
-                    sizes.push_back({.type = entry.type, .descriptorCount = entry.count});
+                    sizes.push_back({.type = entry.type, .descriptorCount = count});
                 else
-                    size->descriptorCount += entry.count;
+                    size->descriptorCount += count;
             }
         }
         auto pipelineLayout = device.createPipelineLayout({
@@ -168,12 +171,15 @@ namespace
     [[nodiscard]] BoundSet createSet(rachis::Device& device,
                                      const RuntimeLayout& layout,
                                      std::uint32_t setIndex,
-                                     std::span<const rachis::BindingWrite> writes)
+                                     std::span<const rachis::BindingWrite> writes,
+                                     std::uint32_t variableCount = 0)
     {
         auto pool = device.createBindingPool({.maxBindingSets = 1, .sizes = layout.poolSizes[setIndex]});
         REQUIRE(pool.has_value());
-        auto set =
-            device.createBindingSet({.layout = layout.bindingLayouts[setIndex], .writes = writes, .pool = *pool});
+        auto set = device.createBindingSet({.layout = layout.bindingLayouts[setIndex],
+                                            .writes = writes,
+                                            .variableDescriptorCount = variableCount,
+                                            .pool = *pool});
         if (!set)
         {
             FAIL(set.error().message);
@@ -665,6 +671,135 @@ TEST_CASE("Metal compiles a runtime SPIR-V ray query and reflects its accelerati
                binding.count == 1;
     }));
     REQUIRE(device.destroyShaderModule(*shader));
+}
+
+TEST_CASE("Metal runtime SPIR-V ray queries distinguish hit and translated miss after building a scene",
+          RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    auto created = createDevice(DeviceDesc{.backend = Backend::metal, .validation = ValidationLevel::standard});
+    REQUIRE(created);
+    auto& device = *created;
+    REQUIRE(device.capabilities());
+    if (!device.capabilities()->rayQuery)
+        SKIP("The selected Metal adapter lacks inline ray queries.");
+    const bool array = GENERATE(false, true);
+    CAPTURE(array);
+    const auto count = array ? 2U : 1U;
+    const auto bytes = count * sizeof(std::uint32_t);
+    const auto code = array ? spirvBytes(spirv::rayArrayCompute) : spirvBytes(spirv::rayQueryCompute);
+    auto shader = device.createShaderModule(spirvModule(ShaderStage::compute, code, "Query scene"));
+    REQUIRE(shader);
+    const std::array modules{*shader};
+    auto layout = createDerivedLayout(device, modules, array ? count : 0U);
+    auto pipeline = device.createComputePipeline({.layout = layout.pipelineLayout, .computeShader = *shader});
+    REQUIRE(pipeline);
+    const std::array vertices{-1.f, -1.f, 0.f, 1.f, -1.f, 0.f, 0.f, 1.f, 0.f};
+    auto vertex = device.createBuffer({.size = sizeof(vertices),
+                                       .usage = BufferUsage::accelerationStructureBuildInput,
+                                       .memoryType = MemoryType::upload});
+    REQUIRE(vertex);
+    REQUIRE(device.writeBuffer(*vertex, 0, std::as_bytes(std::span(vertices))));
+    const std::array geometry{AccelerationStructureGeometry{
+        .data = AccelerationStructureTriangleGeometry{.vertexBuffer = *vertex, .vertexCount = 3, .vertexStride = 12},
+        .flags = AccelerationStructureGeometryFlag::opaque}};
+    const BottomLevelAccelerationStructureBuildInput bottomInput{.geometries = geometry};
+    const auto bottomSize = device.queryBottomLevelAccelerationStructureBuildSizes(bottomInput);
+    const auto topSize = device.queryTopLevelAccelerationStructureBuildSizes({.instanceCount = 1});
+    REQUIRE(bottomSize);
+    REQUIRE(topSize);
+    auto scratch = device.createBuffer({.size = std::max(bottomSize->buildScratchSize, topSize->buildScratchSize),
+                                        .usage = BufferUsage::accelerationStructureScratch});
+    auto storage = device.createBuffer(
+        {.size = bottomSize->accelerationStructureSize, .usage = BufferUsage::accelerationStructureStorage});
+    REQUIRE(scratch);
+    REQUIRE(storage);
+    auto blas = device.createAccelerationStructure({.storage = *storage});
+    REQUIRE(blas);
+    const BottomLevelAccelerationStructureBuildDesc build{
+        .destination = *blas, .input = bottomInput, .scratch = *scratch};
+    {
+        auto abandoned = rachis::test::acquireCommandBuffer(device, QueueType::compute);
+        REQUIRE(abandoned);
+        REQUIRE(device.buildBottomLevelAccelerationStructure(*abandoned, build));
+    }
+    auto producer = rachis::test::acquireCommandBuffer(device, QueueType::compute);
+    REQUIRE(producer);
+    REQUIRE(device.buildBottomLevelAccelerationStructure(*producer, build));
+    CHECK_FALSE(device.buildBottomLevelAccelerationStructure(*producer, build));
+    REQUIRE(device.destroyBuffer(*vertex));
+    REQUIRE(device.destroyBuffer(*storage));
+
+    for (const float translateX : {0.f, 4.f})
+    {
+        CAPTURE(translateX);
+        auto command = rachis::test::acquireCommandBuffer(device, QueueType::compute);
+        REQUIRE(command);
+        std::vector<AccelerationStructureHandle> scenes;
+        std::vector<BindingWrite> writes;
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            auto sceneStorage = device.createBuffer(
+                {.size = topSize->accelerationStructureSize, .usage = BufferUsage::accelerationStructureStorage});
+            REQUIRE(sceneStorage);
+            auto scene = device.createAccelerationStructure(
+                {.type = AccelerationStructureType::topLevel, .storage = *sceneStorage});
+            REQUIRE(scene);
+            REQUIRE(device.destroyBuffer(*sceneStorage));
+            AccelerationStructureInstance instance{.bottomLevel = *blas};
+            instance.transform[3] = i == 0 ? translateX : 4.f - translateX;
+            REQUIRE(device.buildTopLevelAccelerationStructure(
+                *command, {.destination = *scene, .instances = std::span(&instance, 1), .scratch = *scratch}));
+            scenes.push_back(*scene);
+            writes.push_back({.binding = array ? 8U : 4U, .arrayElement = i, .resource = *scene});
+        }
+        auto output = device.createBuffer({.size = bytes, .usage = BufferUsage::storage | BufferUsage::copySource});
+        auto readback = device.createBuffer(
+            {.size = bytes, .usage = BufferUsage::copyDestination, .memoryType = MemoryType::readback});
+        REQUIRE(output);
+        REQUIRE(readback);
+        writes.push_back(
+            {.binding = 7, .resource = BufferBinding{.buffer = *output, .size = bytes, .structureByteStride = 4}});
+        auto bound = createSet(device, layout, 0, writes, array ? count : 0U);
+        REQUIRE(device.bindComputePipeline(*command, *pipeline));
+        REQUIRE(device.bindComputeBindingSet(*command, 0, bound.set));
+        REQUIRE(device.dispatch(*command, count));
+        REQUIRE(device.bufferBarrier(*command,
+                                     {.buffer = *output,
+                                      .stagesBefore = PipelineStage::computeShader,
+                                      .stagesAfter = PipelineStage::copy,
+                                      .accessBefore = Access::unorderedAccess,
+                                      .accessAfter = Access::copySource}));
+        REQUIRE(device.copyBuffer(*command, {.source = *output, .destination = *readback, .size = bytes}));
+        destroySet(device, bound);
+        for (auto scene : scenes)
+            REQUIRE(device.destroyAccelerationStructure(scene));
+        REQUIRE(device.destroyBuffer(*output));
+        if (translateX == 0.f)
+        {
+            auto unordered = device.submit(std::move(*command));
+            REQUIRE_FALSE(unordered);
+            CHECK(unordered.error().code == ErrorCode::invalidState);
+            auto built = device.submit(std::move(*producer));
+            REQUIRE(built);
+        }
+        else
+            REQUIRE(device.destroyAccelerationStructure(*blas));
+        auto submitted = device.submit(std::move(*command));
+        REQUIRE(submitted);
+        REQUIRE(device.wait(*submitted));
+        std::array<std::uint32_t, 2> hits{9, 9};
+        REQUIRE(device.readBuffer(*readback, 0, std::as_writable_bytes(std::span(hits).first(count))));
+        CHECK(hits[0] == (translateX == 0.f ? 1U : 0U));
+        if (array)
+            CHECK(hits[1] == (translateX == 0.f ? 0U : 1U));
+        REQUIRE(device.destroyBuffer(*readback));
+    }
+    REQUIRE(device.destroyBuffer(*scratch));
+    REQUIRE(device.destroyPipeline(*pipeline));
+    destroyLayout(device, layout);
+    REQUIRE(device.destroyShaderModule(*shader));
+    CHECK(device.diagnosticCounts().errors == 0);
 }
 
 #endif

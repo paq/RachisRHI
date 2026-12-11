@@ -1,4 +1,7 @@
+#include "Common/VectorReserve.h"
 #include "Metal/MetalInternal.h"
+
+#include <unordered_set>
 
 namespace rachis::metal
 {
@@ -142,17 +145,23 @@ namespace rachis::metal
             auto usage = buildUsage(input.flags);
             if (!usage)
                 return std::unexpected(std::move(usage.error()));
-            if (input.geometries.empty())
+            if (input.geometries.empty() || input.geometries.size() > metalRayQueryLimits.maxGeometriesPerBottomLevel)
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidArgument, "A bottom-level build requires geometry."));
             auto* geometries = [NSMutableArray<MTL4AccelerationStructureGeometryDescriptor*>
                 arrayWithCapacity:input.geometries.size()];
+            std::uint64_t primitiveCount = 0;
             for (const auto& item : input.geometries)
             {
                 using Flag = AccelerationStructureGeometryFlag;
                 if ((item.flags & (Flag::opaque | Flag::noDuplicateAnyHitInvocation)) != item.flags)
                     return std::unexpected(metalSelectionError(ErrorCode::invalidArgument, "Invalid geometry flags."));
                 const auto* triangle = std::get_if<AccelerationStructureTriangleGeometry>(&item.data);
+                primitiveCount += triangle ? (triangle->indexBuffer ? triangle->indexCount : triangle->vertexCount) / 3
+                                           : std::get<AccelerationStructureAabbGeometry>(item.data).count;
+                if (primitiveCount > metalRayQueryLimits.maxPrimitivesPerBottomLevel)
+                    return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                               "The BLAS primitive count exceeds the Metal limit."));
                 auto geometry = triangle
                                     ? triangleDescriptor(native, *triangle)
                                     : boundsDescriptor(native, std::get<AccelerationStructureAabbGeometry>(item.data));
@@ -175,12 +184,13 @@ namespace rachis::metal
             auto usage = buildUsage(input.flags);
             if (!usage)
                 return std::unexpected(std::move(usage.error()));
-            if (!input.instanceCount)
+            if (!input.instanceCount || input.instanceCount > metalRayQueryLimits.maxInstancesPerTopLevel)
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidArgument, "A top-level build requires instances."));
             auto* desc = [MTL4InstanceAccelerationStructureDescriptor new];
             desc.usage = *usage;
             desc.instanceCount = input.instanceCount;
+            desc.instanceTransformationMatrixLayout = MTLMatrixLayoutRowMajor;
             desc.instanceDescriptorStride = sizeof(MTLIndirectAccelerationStructureInstanceDescriptor);
             return desc;
         }
@@ -191,6 +201,95 @@ namespace rachis::metal
             const auto sizes = [device accelerationStructureSizesWithDescriptor:descriptor];
             return {sizes.accelerationStructureSize, sizes.buildScratchBufferSize, sizes.refitScratchBufferSize};
         }
+
+        Status recordBuild(MetalDeviceNative& native,
+                           detail::BackendCommandBuffer& command,
+                           AccelerationStructureHandle destination,
+                           AccelerationStructureType type,
+                           MTL4AccelerationStructureDescriptor* descriptor,
+                           BufferHandle scratchHandle,
+                           std::uint64_t scratchOffset,
+                           std::span<const std::shared_ptr<MetalBufferOwner>> inputs,
+                           const std::shared_ptr<MetalBufferOwner>& instanceBuffer,
+                           const std::shared_ptr<MetalAccelerationBuild>& build)
+        {
+            auto* target = native.accelerationStructures.find(destination);
+            const auto* scratch = native.buffers.find(scratchHandle);
+            if (!target || (*target)->type != type || !scratch ||
+                scratch->desc.usage != BufferUsage::accelerationStructureScratch ||
+                scratchOffset >= scratch->desc.size || scratchOffset % 256 != 0)
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "Invalid acceleration structure destination or scratch range."));
+            if ((*target)->build && (*target)->build->status.load() != MetalBuildStatus::abandoned)
+                return std::unexpected(metalSelectionError(ErrorCode::invalidState,
+                                                           "The acceleration structure already has a recorded build."));
+            const auto sizes = buildSizes(native.device, descriptor);
+            if (sizes.accelerationStructureSize > (*target)->size ||
+                sizes.buildScratchSize > scratch->desc.size - scratchOffset)
+                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
+                                                           "Insufficient acceleration structure or scratch storage."));
+            auto* cb = asMetalCommand(command, native.deviceToken);
+            if (!cb || cb->queueType() == QueueType::copy)
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "An acceleration structure build requires a graphics or compute command buffer from this device."));
+            auto recording = metalRecordingPool(*cb);
+            if (!recording)
+                return std::unexpected(std::move(recording.error()));
+            const std::scoped_lock poolLock((*recording)->mutex);
+            if (auto ready = metalRecordingReady(*cb); !ready)
+                return ready;
+            auto& entry = *cb->entry();
+            detail::reserveAdditional(entry.accelerationBuilds, 1);
+            detail::reserveAdditional(entry.accelerationReads, build->bottomLevels.size());
+            if (auto kept = retainMetalApplicationResource(*cb, *target); !kept)
+                return kept;
+            if (auto kept = retainMetalApplicationResource(*cb, scratch->owner); !kept)
+                return kept;
+            for (const auto& input : inputs)
+                if (auto kept = retainMetalApplicationResource(*cb, input); !kept)
+                    return kept;
+            if (instanceBuffer)
+                if (auto kept = retainMetalUtilityResource(*cb, instanceBuffer); !kept)
+                    return kept;
+            if (auto ready = cb->ensureComputeEncoder(); !ready)
+                return ready;
+            metalRetainResidency(entry, (*target)->acceleration);
+            metalRetainResidency(entry, scratch->buffer);
+            for (const auto& input : inputs)
+                metalRetainResidency(entry, input->buffer);
+            if (instanceBuffer)
+                metalRetainResidency(entry, instanceBuffer->buffer);
+            for (const auto& child : build->bottomLevels)
+            {
+                entry.accelerationReads.push_back(child->build);
+                metalRetainResidency(entry, child->acceleration);
+            }
+            [entry.computeEncoder
+                buildAccelerationStructure:(*target)->acceleration
+                                descriptor:descriptor
+                             scratchBuffer:MTL4BufferRangeMake(scratch->buffer.gpuAddress + scratchOffset,
+                                                               sizes.buildScratchSize)];
+            entry.accelerationBuilds.push_back(build);
+            (*target)->build = build;
+            return cb->encodeStageBarrier(MTLStageAccelerationStructure, MTLStageAll);
+        }
+
+        bool validInstance(const AccelerationStructureInstance& instance) noexcept
+        {
+            using Flag = AccelerationStructureInstanceFlag;
+            constexpr auto allowed = Flag::triangleCullDisable | Flag::triangleFrontCounterClockwise |
+                                     Flag::forceOpaque | Flag::forceNonOpaque;
+            const auto& m = instance.transform;
+            const auto at = [&](std::size_t row, std::size_t col) { return double(m[4 * row + col]); };
+            const double determinant = at(0, 0) * (at(1, 1) * at(2, 2) - at(1, 2) * at(2, 1)) -
+                                       at(0, 1) * (at(1, 0) * at(2, 2) - at(1, 2) * at(2, 0)) +
+                                       at(0, 2) * (at(1, 0) * at(2, 1) - at(1, 1) * at(2, 0));
+            return instance.instanceMask <= 0xff && instance.instanceId <= 0xffffff &&
+                   instance.hitGroupOffset <= 0xffffff && (instance.flags & allowed) == instance.flags &&
+                   !(hasAny(instance.flags, Flag::forceOpaque) && hasAny(instance.flags, Flag::forceNonOpaque)) &&
+                   std::ranges::all_of(m, [](float value) { return std::isfinite(value); }) && determinant != 0;
+        }
     } // namespace
 
     Result<AccelerationStructureBuildSizes> MetalDevice::queryBottomLevelAccelerationStructureBuildSizes(
@@ -198,7 +297,7 @@ namespace rachis::metal
     {
         const MetalAutoreleasePool pool;
         const std::scoped_lock lock(mutex_);
-        if (!native_ || !native_->device.supportsRaytracing)
+        if (!native_ || !capabilities_.rayQuery)
             return std::unexpected(
                 metalSelectionError(ErrorCode::unsupported, "Metal acceleration structure builds are unavailable."));
         auto descriptor = bottomDescriptor(*native_, input);
@@ -212,7 +311,7 @@ namespace rachis::metal
     {
         const MetalAutoreleasePool pool;
         const std::scoped_lock lock(mutex_);
-        if (!native_ || !native_->device.supportsRaytracing)
+        if (!native_ || !capabilities_.rayQuery)
             return std::unexpected(
                 metalSelectionError(ErrorCode::unsupported, "Metal acceleration structure builds are unavailable."));
         auto descriptor = topDescriptor(input);
@@ -226,7 +325,7 @@ namespace rachis::metal
         if (auto active = requireActive(); !active)
             return std::unexpected(std::move(active.error()));
         const std::scoped_lock lock(mutex_);
-        if (!native_ || !native_->device.supportsRaytracing)
+        if (!native_ || !capabilities_.rayQuery)
             return std::unexpected(
                 metalSelectionError(ErrorCode::unsupported, "Metal acceleration structures are unavailable."));
         const auto* storage = native_->buffers.find(desc.storage);
@@ -263,6 +362,7 @@ namespace rachis::metal
         record->storage = owner;
         record->offset = desc.offset;
         record->reservedSize = requirements.size;
+        record->size = size;
         record->type = desc.type;
         record->acceleration = [storage->buffer.heap newAccelerationStructureWithSize:size offset:heapOffset];
         if (!record->acceleration)
@@ -281,5 +381,102 @@ namespace rachis::metal
             return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                        "The Metal acceleration structure handle is invalid or stale."));
         return {};
+    }
+    Status MetalDevice::buildBottomLevelAccelerationStructure(detail::BackendCommandBuffer& command,
+                                                              const BottomLevelAccelerationStructureBuildDesc& desc)
+    {
+        const MetalAutoreleasePool pool;
+        if (auto active = requireActive(); !active)
+            return active;
+        const std::scoped_lock lock(mutex_);
+        if (!native_ || !capabilities_.rayQuery)
+            return std::unexpected(
+                metalSelectionError(ErrorCode::unsupported, "Metal acceleration structure builds are unavailable."));
+        auto descriptor = bottomDescriptor(*native_, desc.input);
+        if (!descriptor)
+            return std::unexpected(std::move(descriptor.error()));
+        std::vector<std::shared_ptr<MetalBufferOwner>> inputs;
+        for (const auto& geometry : desc.input.geometries)
+        {
+            if (const auto* triangles = std::get_if<AccelerationStructureTriangleGeometry>(&geometry.data))
+            {
+                for (auto handle : {triangles->vertexBuffer, triangles->indexBuffer, triangles->transformBuffer})
+                    if (handle)
+                        inputs.push_back(native_->buffers.find(handle)->owner);
+            }
+            else
+                inputs.push_back(
+                    native_->buffers.find(std::get<AccelerationStructureAabbGeometry>(geometry.data).buffer)->owner);
+        }
+        return recordBuild(*native_,
+                           command,
+                           desc.destination,
+                           AccelerationStructureType::bottomLevel,
+                           *descriptor,
+                           desc.scratch,
+                           desc.scratchOffset,
+                           inputs,
+                           {},
+                           std::make_shared<MetalAccelerationBuild>());
+    }
+
+    Status MetalDevice::buildTopLevelAccelerationStructure(detail::BackendCommandBuffer& command,
+                                                           const TopLevelAccelerationStructureBuildDesc& desc)
+    {
+        const MetalAutoreleasePool pool;
+        if (auto active = requireActive(); !active)
+            return active;
+        const std::scoped_lock lock(mutex_);
+        if (!native_ || !capabilities_.rayQuery)
+            return std::unexpected(
+                metalSelectionError(ErrorCode::unsupported, "Metal acceleration structure builds are unavailable."));
+        if (desc.instances.size() > std::numeric_limits<std::uint32_t>::max())
+            return std::unexpected(
+                metalSelectionError(ErrorCode::invalidArgument, "Too many acceleration structure instances."));
+        auto descriptor =
+            topDescriptor({.instanceCount = static_cast<std::uint32_t>(desc.instances.size()), .flags = desc.flags});
+        if (!descriptor)
+            return std::unexpected(std::move(descriptor.error()));
+        auto build = std::make_shared<MetalAccelerationBuild>();
+        std::unordered_set<const MetalAccelerationRecord*> uniqueBottomLevels;
+        std::vector<MTLIndirectAccelerationStructureInstanceDescriptor> instances;
+        instances.reserve(desc.instances.size());
+        for (const auto& instance : desc.instances)
+        {
+            const auto* child = native_->accelerationStructures.find(instance.bottomLevel);
+            if (!validInstance(instance) || !child || (*child)->type != AccelerationStructureType::bottomLevel ||
+                !(*child)->build || (*child)->build->status.load() == MetalBuildStatus::abandoned)
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument, "A TLAS instance requires valid instance data and a built BLAS."));
+            auto& item = instances.emplace_back();
+            static_assert(sizeof(item.transformationMatrix) == sizeof(instance.transform));
+            std::memcpy(&item.transformationMatrix, instance.transform.data(), sizeof(item.transformationMatrix));
+            item.mask = instance.instanceMask;
+            item.userID = instance.instanceId;
+            item.intersectionFunctionTableOffset = instance.hitGroupOffset;
+            item.options = static_cast<MTLAccelerationStructureInstanceOptions>(instance.flags);
+            item.accelerationStructureID = (*child)->acceleration.gpuResourceID;
+            if (uniqueBottomLevels.insert(child->get()).second)
+                build->bottomLevels.push_back(*child);
+        }
+        const auto bytes = std::as_bytes(std::span(instances));
+        auto upload = std::make_shared<MetalBufferOwner>();
+        upload->buffer = [native_->device newBufferWithBytes:bytes.data()
+                                                      length:bytes.size()
+                                                     options:MTLResourceStorageModeShared];
+        if (!upload->buffer)
+            return std::unexpected(
+                metalSelectionError(ErrorCode::outOfMemory, "Could not allocate Metal instance descriptors."));
+        (*descriptor).instanceDescriptorBuffer = MTL4BufferRangeMake(upload->buffer.gpuAddress, bytes.size());
+        return recordBuild(*native_,
+                           command,
+                           desc.destination,
+                           AccelerationStructureType::topLevel,
+                           *descriptor,
+                           desc.scratch,
+                           desc.scratchOffset,
+                           {},
+                           upload,
+                           build);
     }
 } // namespace rachis::metal

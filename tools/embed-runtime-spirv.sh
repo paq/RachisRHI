@@ -17,7 +17,7 @@ tmp="$work/RuntimeSpirvShaders.h"
     echo "namespace rachis::test::runtime_spirv"
     echo "{"
 } >"$tmp"
-for fixture in vert frag comp subpass.frag subpass.vert stored-input.frag workgroup.comp drawindex.vert runtimearray.comp texel.comp combined.comp rayquery.comp task mesh; do
+for fixture in vert frag comp subpass.frag subpass.vert stored-input.frag workgroup.comp drawindex.vert runtimearray.comp texel.comp combined.comp rayquery.comp rayarray.comp task mesh; do
     stage="${fixture##*.}"
     case "$fixture" in
         vert) symbol=vertex ;;
@@ -27,6 +27,7 @@ for fixture in vert frag comp subpass.frag subpass.vert stored-input.frag workgr
         mesh) symbol=mesh ;;
         combined.comp) symbol=combinedCompute ;;
         rayquery.comp) symbol=rayQueryCompute ;;
+        rayarray.comp) symbol=rayArrayCompute ;;
         texel.comp) symbol=texelCompute ;;
         runtimearray.comp) symbol=runtimeArrayCompute ;;
         drawindex.vert) symbol=drawIndexVertex ;;

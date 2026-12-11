@@ -307,8 +307,17 @@ TEST_CASE("Metal binding layouts, pools, and immutable sets reject malformed sta
         rachis::BindingLayoutEntry{0, rachis::BindingType::accelerationStructure, rachis::ShaderStage::compute, 1},
     };
     auto accelerationLayout = device.createBindingLayout({.entries = acceleration});
-    REQUIRE_FALSE(accelerationLayout);
-    CHECK(accelerationLayout.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(device.capabilities());
+    if (device.capabilities()->rayQuery)
+    {
+        REQUIRE(accelerationLayout);
+        REQUIRE(device.destroyBindingLayout(*accelerationLayout));
+    }
+    else
+    {
+        REQUIRE_FALSE(accelerationLayout);
+        CHECK(accelerationLayout.error().code == rachis::ErrorCode::unsupported);
+    }
     const std::array feedback{
         rachis::BindingLayoutEntry{0, rachis::BindingType::minMipFeedback, rachis::ShaderStage::pixel, 1},
     };

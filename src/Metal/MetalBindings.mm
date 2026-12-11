@@ -357,6 +357,8 @@ namespace rachis::metal
             }
             slot.resource = std::monostate{};
             slot.keepAlive.reset();
+            slot.accelerationBuild.reset();
+            slot.acceleration = nil;
             slot.buffer = nil;
             slot.texture = nil;
             slot.sampler = nil;
@@ -524,6 +526,23 @@ namespace rachis::metal
             {
                 return metalClearSlot(entries, write, slot);
             }
+            if (slot.type == BindingType::accelerationStructure)
+            {
+                const auto* handle = std::get_if<AccelerationStructureHandle>(&write.resource);
+                const auto* record = handle ? native.accelerationStructures.find(*handle) : nullptr;
+                if (!record || (*record)->type != AccelerationStructureType::topLevel)
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::invalidArgument,
+                                            "A Metal ray query requires a live top-level acceleration structure."));
+                if (!(*record)->build || (*record)->build->status.load() == MetalBuildStatus::abandoned)
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidState, "The top-level acceleration structure requires a recorded build."));
+                slot.resource = *handle;
+                slot.keepAlive = *record;
+                slot.acceleration = (*record)->acceleration;
+                slot.accelerationBuild = (*record)->build;
+                return {};
+            }
             if (metalIsBufferType(slot.type) || isTexelBufferBinding(slot.type))
             {
                 return metalWriteBufferSlot(native, write, slot);
@@ -647,6 +666,8 @@ namespace rachis::metal
             {
                 return nil;
             }
+            if (slot.type == BindingType::accelerationStructure)
+                return slot.acceleration;
             if (metalIsBufferType(slot.type))
             {
                 return slot.buffer;
@@ -666,7 +687,12 @@ namespace rachis::metal
             {
                 return word;
             }
-            if (metalIsBufferType(slot.type) && slot.buffer != nil)
+            if (slot.acceleration != nil)
+            {
+                const MTLResourceID identifier = slot.acceleration.gpuResourceID;
+                std::memcpy(&word, &identifier, sizeof(word));
+            }
+            else if (metalIsBufferType(slot.type) && slot.buffer != nil)
             {
                 word = slot.gpuAddress + slot.offset;
             }
@@ -691,6 +717,10 @@ namespace rachis::metal
         {
             version.argumentNative = nullptr;
             version.argumentContents = nullptr;
+            version.pendingSceneBuilds.clear();
+            for (const auto& slot : version.slots)
+                if (slot.accelerationBuild && slot.accelerationBuild->status.load() != MetalBuildStatus::submitted)
+                    version.pendingSceneBuilds.push_back(slot.accelerationBuild);
             if (version.layout == nullptr || !version.layout->variableBinding.has_value())
             {
                 return {};
@@ -731,6 +761,16 @@ namespace rachis::metal
                 }
                 words[slot.arrayElement] = metalArgumentWord(slot);
                 id<MTLAllocation> const allocation = metalArgumentElementAllocation(slot);
+                if (slot.accelerationBuild)
+                {
+                    if (slot.accelerationBuild->status.load() != MetalBuildStatus::submitted)
+                        version.pendingSceneBuilds.push_back(slot.accelerationBuild);
+                    for (const auto& child : slot.accelerationBuild->bottomLevels)
+                    {
+                        if (contents->residentElements[(__bridge const void*)child->acceleration]++ == 0)
+                            [residency addAllocation:child->acceleration];
+                    }
+                }
                 if (allocation != nil && contents->residentElements[(__bridge const void*)allocation]++ == 0)
                 {
                     [residency addAllocation:allocation];
@@ -768,10 +808,12 @@ namespace rachis::metal
                     ErrorCode::invalidArgument,
                     "An unbounded binding count and the variable-descriptor-count flag must be specified together."));
             }
-            if (entry.type == BindingType::accelerationStructure || metalIsSamplerFeedback(entry.type))
+            if ((entry.type == BindingType::accelerationStructure &&
+                 hasAny(entry.flags, BindingFlag::updateAfterBind)) ||
+                metalIsSamplerFeedback(entry.type))
             {
                 return std::unexpected(detail::unsupportedBackendOperation(
-                    "Metal", "acceleration-structure and sampler-feedback bindings"));
+                    "Metal", "in-place acceleration structure descriptor updates and sampler-feedback bindings"));
             }
             if (hasAny(entry.flags, BindingFlag::updateAfterBind) && !variable)
             {
@@ -863,52 +905,6 @@ namespace rachis::metal
             return {};
         }
 
-        [[nodiscard]] Status metalValidateLayoutStageSlots(const MetalBindingLayoutRecord& record,
-                                                           const DeviceCapabilities& capabilities)
-        {
-            constexpr std::array<ShaderStage, 5> stages{
-                ShaderStage::compute,
-                ShaderStage::vertex,
-                ShaderStage::pixel,
-                ShaderStage::task,
-                ShaderStage::mesh,
-            };
-            constexpr std::array<std::uint64_t, 3> limits{
-                metalMaxBufferArguments,
-                metalMaxTextureArguments,
-                metalMaxSamplerArguments,
-            };
-            for (const ShaderStage stage : stages)
-            {
-                if ((stage == ShaderStage::task && !capabilities.taskShaders) ||
-                    (stage == ShaderStage::mesh && !capabilities.meshShaders))
-                {
-                    continue;
-                }
-                std::array<std::uint64_t, 3> slots{};
-                for (const auto& entry : record.entries)
-                {
-                    if (!hasAny(entry.visibility, stage))
-                    {
-                        continue;
-                    }
-                    const bool unbounded = entry.count == unboundedBindingCount;
-                    slots[unbounded ? 0U : metalRangeClassIndex(entry.type)] += unbounded ? 1U : entry.count;
-                }
-                for (std::size_t kind = 0; kind < slots.size(); ++kind)
-                {
-                    if (slots[kind] > limits[kind])
-                    {
-                        return std::unexpected(metalSelectionError(
-                            ErrorCode::invalidArgument,
-                            "The binding layout exceeds Metal's per-stage argument-table capacity; a variable-count "
-                            "array takes one buffer slot."));
-                    }
-                }
-            }
-            return {};
-        }
-
         [[nodiscard]] Result<std::shared_ptr<MetalBindingLayoutRecord>> metalBuildLayout(
             const BindingLayoutDesc& desc, const DeviceCapabilities& capabilities, std::uint32_t largestBinding)
         {
@@ -921,6 +917,9 @@ namespace rachis::metal
                 {
                     return std::unexpected(std::move(valid.error()));
                 }
+                if (entry.type == BindingType::accelerationStructure && !capabilities.rayQuery)
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::unsupported, "Metal ray queries are unavailable."));
                 record->entries.push_back(entry);
             }
 
@@ -933,7 +932,7 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(ranges.error()));
             }
-            if (auto slots = metalValidateLayoutStageSlots(*record, capabilities); !slots)
+            if (auto slots = metalValidateLayoutStageSlots(std::span(&record, 1), capabilities, nullptr); !slots)
             {
                 return std::unexpected(std::move(slots.error()));
             }
@@ -1078,6 +1077,63 @@ namespace rachis::metal
         }
 
     } // namespace
+
+    [[nodiscard]] Status metalValidateLayoutStageSlots(std::span<const std::shared_ptr<MetalBindingLayoutRecord>> sets,
+                                                       const DeviceCapabilities& capabilities,
+                                                       const MetalPipelineLayoutRecord* pipeline)
+    {
+        constexpr std::array<ShaderStage, 5> stages{
+            ShaderStage::compute,
+            ShaderStage::vertex,
+            ShaderStage::pixel,
+            ShaderStage::task,
+            ShaderStage::mesh,
+        };
+        constexpr std::array<std::uint64_t, 3> limits{
+            metalMaxBufferArguments,
+            metalMaxTextureArguments,
+            metalMaxSamplerArguments,
+        };
+        for (const ShaderStage stage : stages)
+        {
+            if ((stage == ShaderStage::task && !capabilities.taskShaders) ||
+                (stage == ShaderStage::mesh && !capabilities.meshShaders))
+            {
+                continue;
+            }
+            std::array<std::uint64_t, 3> slots{};
+            if (pipeline)
+            {
+                slots[0] +=
+                    pipeline->drawIndex && hasAny(stage, ShaderStage::vertex | ShaderStage::task | ShaderStage::mesh);
+                slots[0] += std::ranges::any_of(pipeline->pushConstantRanges,
+                                                [stage](const auto& range) { return hasAny(range.visibility, stage); });
+            }
+            for (const auto& set : sets)
+            {
+                for (const auto& entry : set->entries)
+                {
+                    if (!hasAny(entry.visibility, stage))
+                    {
+                        continue;
+                    }
+                    const bool unbounded = entry.count == unboundedBindingCount;
+                    slots[unbounded ? 0U : metalRangeClassIndex(entry.type)] += unbounded ? 1U : entry.count;
+                }
+            }
+            for (std::size_t kind = 0; kind < slots.size(); ++kind)
+            {
+                if (slots[kind] > limits[kind])
+                {
+                    return std::unexpected(metalSelectionError(
+                        pipeline ? ErrorCode::unsupported : ErrorCode::invalidArgument,
+                        "The binding layout exceeds Metal's per-stage argument-table capacity; a variable-count "
+                        "array takes one buffer slot."));
+                }
+            }
+        }
+        return {};
+    }
 
     [[nodiscard]] Result<std::uint32_t> metalValidatePushConstantRanges(std::span<const PushConstantRange> ranges)
     {
