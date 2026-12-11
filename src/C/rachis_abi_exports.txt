@@ -1,4 +1,4 @@
-RACHIS_ABI_VERSION=12
+RACHIS_ABI_VERSION=13
 rachis_abi_version
 rachis_binding_layout_create
 rachis_binding_layout_destroy
@@ -56,6 +56,7 @@ rachis_command_set_stencil_reference
 rachis_command_set_viewport
 rachis_command_submit
 rachis_command_submit_with_waits
+rachis_command_upscale
 rachis_command_write_timestamp
 rachis_compute_pipeline_create
 rachis_device_adapter_info
@@ -106,3 +107,6 @@ rachis_timeline_release
 rachis_timeline_wait
 rachis_timeline_wait_for
 rachis_timestamp_pool_create
+rachis_upscaler_create
+rachis_upscaler_destroy
+rachis_upscaler_query_render_sizes

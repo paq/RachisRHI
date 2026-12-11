@@ -343,6 +343,9 @@ namespace rachis::vulkan
 
         struct ResolvedRenderAttachment final
         {
+            TextureHandle texture{};
+            TextureAspect aspect{};
+            VkImageSubresourceRange range{};
             VkImageView view = VK_NULL_HANDLE;
             Format format = Format::unknown;
             std::uint32_t width = 1;

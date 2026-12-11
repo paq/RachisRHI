@@ -3011,6 +3011,22 @@ TEST_CASE("C ABI accepts a best-effort DLSS device request",
     rachis_device_capabilities capabilities{};
     capabilities.struct_size = sizeof(capabilities);
     requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
+    rachis_upscaler_render_sizes sizes{};
+    rachis_upscaler_desc settings{};
+    settings.struct_size = sizeof(settings);
+    settings.abi_version = RACHIS_ABI_VERSION;
+    settings.quality = RACHIS_UPSCALER_QUALITY_NATIVE;
+    settings.output = {1920, 1080};
+    rachis_handle handle = 42;
+    CHECK(rachis_upscaler_query_render_sizes(native, 999, settings.output, &sizes, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    if (!capabilities.dlss)
+    {
+        CHECK(rachis_upscaler_query_render_sizes(native, settings.quality, settings.output, &sizes, &error) ==
+              RACHIS_STATUS_UNSUPPORTED);
+        CHECK(rachis_upscaler_create(native, &settings, &handle, &error) == RACHIS_STATUS_UNSUPPORTED);
+        CHECK(handle == 0);
+    }
     if (desc.backend == RACHIS_BACKEND_METAL || desc.adapter_preference == RACHIS_ADAPTER_WARP)
     {
         CHECK(capabilities.dlss == 0);

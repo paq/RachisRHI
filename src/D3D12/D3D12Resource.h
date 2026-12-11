@@ -196,6 +196,10 @@ namespace rachis::d3d12
                                         std::uint64_t offset,
                                         std::uint64_t size,
                                         std::uint32_t value);
+        [[nodiscard]] Status prepareUpscaleViews(QueueManager&,
+                                                 detail::BackendCommandBuffer&,
+                                                 std::span<const NativeTextureView, 4>,
+                                                 std::shared_ptr<void> feature);
         [[nodiscard]] Status clearStorageTexture(QueueManager& queues,
                                                  BindingManager& bindings,
                                                  detail::BackendCommandBuffer& commandBuffer,

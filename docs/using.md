@@ -590,3 +590,30 @@ Runnable end-to-end programs and smoke tests:
 - Offscreen triangle rendered to PPM: [`examples/triangle/main.cpp`](../examples/triangle/main.cpp)
 - Building and CLI options for all examples: [`examples/README.md`](../examples/README.md)
 - Minimal C11 ABI program: [`tests/c_abi/CAbiSmoke.c`](../tests/c_abi/CAbiSmoke.c)
+
+### Temporal upscaling
+
+Request DLSS during device creation and check `Device::capabilities()->dlss`.
+Create one `UpscalerHandle` per camera. Its history persists between evaluations.
+Set `UpscalerDesc::output` to the display size and select a quality mode. Use
+`UpscalerQuality::native` for DLAA at display resolution. Query
+`queryUpscalerRenderSizes(quality, output)` for the optimal, minimum, and
+maximum render sizes. Recreate the object when its output size or mode changes.
+
+Record `Device::upscale` on the graphics queue outside rendering and conditional
+execution. Transition color, depth and motion inputs to `shaderResource`, and
+the storage output to `unorderedAccess`, with compute shader access. Supply
+single-sampled, single-mip, single-layer 2D textures. Color and output accept
+RGBA8 UNORM, RGBA16 float, or RGBA32 float. Depth accepts D16, D32 float or
+R32 float, and motion accepts RG16 or RG32 float. Use dedicated views matching
+the underlying format. Supply an intermediate output texture for presentation.
+
+`renderX`, `renderY`, and `renderSize` identify the active input region in
+texels. Display-resolution motion vectors start at the origin. Jitter is in
+render pixels. Motion scale converts velocity values to pixel displacement.
+Set positive pre-exposure and request a history reset on camera cuts. Creation
+flags describe HDR, reversed depth, the motion-vector resolution, and whether
+the motion vectors include jitter. Submit a camera's evaluations in frame order.
+After evaluation, bind the next compute or ray-tracing pipeline before use.
+Transition the output for its next consumer. Destroy the upscaler when the
+camera retires. A recorded command retains its feature through GPU completion.
