@@ -293,11 +293,23 @@ namespace rachis::metal
         bool alive = true;
     };
 
+    struct MetalAccelerationRecord;
+
     struct MetalBufferOwner final
     {
         __strong id<MTLBuffer> buffer;
         std::shared_ptr<MetalAllocationTelemetry> telemetry;
         std::shared_ptr<MetalPlacedLease> placement;
+        std::vector<std::weak_ptr<MetalAccelerationRecord>> accelerationRanges;
+    };
+
+    struct MetalAccelerationRecord final
+    {
+        std::shared_ptr<MetalBufferOwner> storage;
+        __strong id<MTLAccelerationStructure> acceleration;
+        AccelerationStructureType type;
+        std::uint64_t offset;
+        std::uint64_t reservedSize;
     };
 
     struct MetalTextureOwner final
@@ -1189,6 +1201,8 @@ namespace rachis::metal
         std::array<MetalQueueTimeline, metalQueueCount> timelines{};
         detail::HandleTable<std::shared_ptr<MetalHeapRecord>, ResourceHeapHandle> heaps;
         detail::HandleTable<MetalBufferRecord, BufferHandle> buffers;
+        detail::HandleTable<std::shared_ptr<MetalAccelerationRecord>, AccelerationStructureHandle>
+            accelerationStructures;
         detail::HandleTable<MetalTextureRecord, TextureHandle> textures;
         detail::HandleTable<MetalTextureViewRecord, TextureViewHandle> views;
         detail::HandleTable<MetalSamplerRecord, SamplerHandle> samplers;

@@ -1753,6 +1753,7 @@ if(RACHIS_ENABLE_METAL)
         src/Metal/MetalPipelines.mm
         src/Metal/MetalQueries.mm
         src/Metal/MetalResources.mm
+        src/Metal/MetalAcceleration.mm
         src/Metal/MetalShaderManifest.mm
         src/Metal/MetalSpirvTranslation.cpp
         src/Metal/MetalSwapchain.mm
