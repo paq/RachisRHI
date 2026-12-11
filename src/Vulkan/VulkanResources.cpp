@@ -1905,7 +1905,7 @@ namespace rachis::vulkan
         {
             const std::scoped_lock exports(sharedExportMutex);
             const auto* identity = findSharedExport(handle);
-            if (!identity.isValid())
+            if (identity == nullptr)
             {
                 return std::optional<ExportedMemoryLayout>{};
             }
@@ -4519,7 +4519,7 @@ namespace rachis::vulkan
         {
             const std::scoped_lock exports(sharedExportMutex);
             const auto* identity = findSharedExport(handle);
-            if (!identity.isValid())
+            if (identity == nullptr)
             {
                 return std::optional<ExportedMemoryLayout>{};
             }
