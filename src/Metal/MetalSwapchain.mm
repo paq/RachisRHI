@@ -576,9 +576,14 @@ namespace rachis::metal
             };
         }
 
-        [[nodiscard]] constexpr std::uint32_t metalDrawableCount(PresentMode mode) noexcept
+        [[nodiscard]] constexpr std::uint32_t metalDrawableCount(const SwapchainDesc& desc) noexcept
         {
-            return mode == PresentMode::immediate ? 2 : 3;
+            if (desc.imageCount == 1)
+            {
+                // Older clients requested a single image before the native drawable range was exposed.
+                return desc.presentMode == PresentMode::immediate ? 2 : 3;
+            }
+            return desc.imageCount;
         }
 
         class MetalLayerTransaction final
@@ -601,10 +606,10 @@ namespace rachis::metal
             MetalLayerTransaction& operator=(MetalLayerTransaction&&) = delete;
         };
 
-        void applyMetalPresentMode(CAMetalLayer* layer, PresentMode mode) noexcept
+        void applyMetalPresentMode(CAMetalLayer* layer, const SwapchainDesc& desc) noexcept
         {
-            layer.displaySyncEnabled = mode == PresentMode::immediate ? NO : YES;
-            layer.maximumDrawableCount = metalDrawableCount(mode);
+            layer.displaySyncEnabled = desc.presentMode == PresentMode::immediate ? NO : YES;
+            layer.maximumDrawableCount = metalDrawableCount(desc);
         }
 
         void applyMetalSwapchainLayer(CAMetalLayer* layer, const SwapchainDesc& desc) noexcept
@@ -615,7 +620,7 @@ namespace rachis::metal
             layer.opaque = YES;
             layer.drawableSize = CGSizeMake(static_cast<CGFloat>(desc.width), static_cast<CGFloat>(desc.height));
             layer.allowsNextDrawableTimeout = YES;
-            applyMetalPresentMode(layer, desc.presentMode);
+            applyMetalPresentMode(layer, desc);
             auto* const srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
             if (srgb != nullptr)
             {
@@ -657,8 +662,8 @@ namespace rachis::metal
                 }
             });
             SurfaceCapabilities caps{};
-            caps.minImageCount = 1;
-            caps.maxImageCount = 1;
+            caps.minImageCount = 2;
+            caps.maxImageCount = 3;
             caps.minWidth = 1;
             caps.minHeight = 1;
             caps.maxWidth = maxDim;
@@ -1032,7 +1037,7 @@ namespace rachis::metal
         const auto drawable = surface.layer.drawableSize;
         const auto maxDim = capabilities_.limits.maxTextureDimension2D;
         if (desc.width == 0 || desc.height == 0 || desc.width > maxDim || desc.height > maxDim ||
-            desc.imageCount != 1 || !hasAny(desc.usage, TextureUsage::renderTarget))
+            desc.imageCount == 0 || desc.imageCount > 3 || !hasAny(desc.usage, TextureUsage::renderTarget))
         {
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument,
@@ -1198,7 +1203,7 @@ namespace rachis::metal
         {
             const MetalLayerTransaction transaction;
             (*surface)->layer.drawableSize = CGSizeMake(static_cast<CGFloat>(width), static_cast<CGFloat>(height));
-            applyMetalPresentMode((*surface)->layer, record.desc.presentMode);
+            applyMetalPresentMode((*surface)->layer, record.desc);
         }
         return {};
     }
@@ -1649,7 +1654,7 @@ namespace rachis::metal
 #endif
         const auto record = ready->first;
         std::uint64_t poolFreedNs = 0;
-        if (record->inFlightPresents >= metalDrawableCount(record->desc.presentMode) && !record->inFlight.empty())
+        if (record->inFlightPresents >= metalDrawableCount(record->desc) && !record->inFlight.empty())
         {
             const auto backend = native_;
             const auto oldestValue = record->inFlight.front().timelineValue;
@@ -1675,7 +1680,7 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(ready.error()));
             }
-            if (record->inFlightPresents >= metalDrawableCount(record->desc.presentMode))
+            if (record->inFlightPresents >= metalDrawableCount(record->desc))
             {
                 return std::unexpected(metalAcquireExpiry(
                     deadline, "The CAMetalLayer drawable pool is exhausted until a present retires."));
@@ -2079,8 +2084,8 @@ namespace rachis::metal
             .colorSpace = record.desc.colorSpace,
             .presentMode = record.desc.presentMode,
             .usage = record.desc.usage,
-            .imageCount = 1,
-            .framesInFlightBound = metalDrawableCount(record.desc.presentMode),
+            .imageCount = metalDrawableCount(record.desc),
+            .framesInFlightBound = metalDrawableCount(record.desc),
             .width = record.desc.width,
             .height = record.desc.height,
             .hdr = false,

@@ -306,7 +306,7 @@ namespace
 
 } // namespace
 
-TEST_CASE("Metal swapchains require one BGRA image on a live CAMetalLayer",
+TEST_CASE("Metal swapchains reject excess drawables on a live CAMetalLayer",
           "[size:large][rhi][metal][present][validation]")
 {
     auto created = rachis::createDevice(metalDesc());
@@ -325,7 +325,7 @@ TEST_CASE("Metal swapchains require one BGRA image on a live CAMetalLayer",
         .surface = *surface,
         .width = 64,
         .height = 48,
-        .imageCount = 3,
+        .imageCount = 4,
         .format = rachis::Format::bgra8Unorm,
         .usage = rachis::TextureUsage::renderTarget,
         .presentMode = rachis::PresentMode::fifo,
