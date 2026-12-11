@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Internal/BackendDevice.h"
+#include "Internal/InstanceSurface.h"
 
 #include <memory>
 #include <vector>
@@ -8,6 +8,7 @@
 namespace rachis::metal
 {
 
+    [[nodiscard]] Result<std::shared_ptr<detail::InstanceSurfaceState>> createInstanceSurface(const SurfaceDesc& desc);
     [[nodiscard]] Result<std::vector<AdapterInfo>> enumerateAdapters();
     [[nodiscard]] Result<std::unique_ptr<detail::BackendDevice>> createDevice(const DeviceDesc& desc);
 

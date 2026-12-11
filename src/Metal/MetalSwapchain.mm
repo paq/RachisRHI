@@ -1,3 +1,4 @@
+#include "Internal/MetalFactory.h"
 #include "Metal/MetalInternal.h"
 
 #include "Internal/SwapchainViewFormats.h"
@@ -455,6 +456,45 @@ namespace rachis::metal
         }
 
     } // namespace
+
+    namespace
+    {
+        class MetalInstanceSurface final : public detail::InstanceSurfaceState
+        {
+        public:
+            MetalInstanceSurface(CAMetalLayer* layer, id view, const SurfaceDesc& desc)
+                : InstanceSurfaceState(Backend::metal, desc), layer_(layer), view_(view)
+            {
+            }
+            Result<std::vector<AdapterInfo>> enumerateAdapters() const override
+            {
+                auto adapters = metal::enumerateAdapters();
+                id<MTLDevice> bound = layer_.device;
+                if (adapters && bound)
+                    std::erase_if(*adapters,
+                                  [&](const AdapterInfo& info) { return info.id.value != bound.registryID; });
+                return adapters;
+            }
+
+        private:
+            __strong CAMetalLayer* layer_;
+            __strong id view_;
+        };
+    } // namespace
+
+    Result<std::shared_ptr<detail::InstanceSurfaceState>> createInstanceSurface(const SurfaceDesc& desc)
+    {
+        const MetalAutoreleasePool pool;
+        if (desc.kind != SurfaceKind::caMetalLayer)
+            return std::unexpected(
+                Error{ErrorCode::unsupported, 0, "A Metal instance surface requires a CAMetalLayer."});
+        id layer = (__bridge id)desc.windowHandle;
+        id view = (__bridge id)desc.displayHandle;
+        if (![layer isKindOfClass:[CAMetalLayer class]] || (view && ![view isKindOfClass:NSClassFromString(@"NSView")]))
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "The surface needs a CAMetalLayer and an optional NSView."});
+        return std::make_shared<MetalInstanceSurface>((CAMetalLayer*)layer, view, desc);
+    }
 
     Result<SurfaceHandle> MetalDevice::createSurface(const SurfaceDesc& desc)
     {

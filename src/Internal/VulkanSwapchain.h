@@ -56,6 +56,7 @@ namespace rachis::vulkan
 
         void flushDeferredAcquireWaits() noexcept;
 
+        [[nodiscard]] Result<SurfaceHandle> publishSurface(VkSurfaceKHR surface, const SurfaceDesc& desc);
         [[nodiscard]] Result<SurfaceHandle> createSurface(const SurfaceDesc& desc);
         [[nodiscard]] Result<SurfaceCapabilities> querySurfaceCapabilities(SurfaceHandle surface) const;
         [[nodiscard]] Status destroySurface(SurfaceHandle surface);
@@ -199,7 +200,7 @@ namespace rachis::vulkan
         [[nodiscard]] bool surfaceExtentIsZero(const SwapchainRecord& record) const noexcept;
         [[nodiscard]] Status releaseAcquiredImage(SwapchainRecord& record);
         void recordPresentCompletion(SwapchainRecord& record) noexcept;
-        [[nodiscard]] Result<SurfaceHandle> publishSurface(VkSurfaceKHR surface, const SurfaceDesc& desc);
+
         [[nodiscard]] Result<std::shared_ptr<SurfaceRecord>> claimSurface(SurfaceHandle surface);
         [[nodiscard]] Result<VkSwapchainKHR> createNativeSwapchain(const SurfaceRecord& surface,
                                                                    const VkSwapchainCreateInfoKHR& info);

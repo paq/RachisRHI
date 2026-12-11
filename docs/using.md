@@ -11,6 +11,22 @@
 
 ---
 
+### Creating a surface before choosing the device
+
+Create an instance with the backend and device defaults. Its surfaces can be used to enumerate adapters that support presentation to the host window. The window must remain valid while its surface or swapchain is in use.
+
+```cpp
+auto instance = rachis::createInstance(defaults).value();
+auto pending = instance.createSurface(windowSurfaceDesc).value();
+auto adapters = instance.enumerateAdapters(&pending).value();
+if (adapters.empty()) return;
+auto device = instance.createDevice(adapters.front().id).value();
+auto surface = device.attachSurface(std::move(pending)).value();
+```
+
+Use the returned surface handle for capability queries and swapchain creation. A successful attach transfers surface ownership to the device. A failed attach leaves the instance surface available to retry. The device and pending surface retain their instance.
+
+
 ## Attachmentless rasterization and depth clamp
 
 For a pass that writes storage resources, set `RenderingDesc::attachmentless` to the render width, height, layer count, and sample count. Use a graphics pipeline with empty color targets, an unknown depth format, and the same sample count. Query `DeviceLimits::attachmentlessSampleCounts` before choosing a multisample count. MoltenVK supports single-sample coverage on this path.
