@@ -280,6 +280,45 @@ namespace rachis::d3d12
         return {};
     }
 
+    Status ResourceManager::prepareUpscaleViews(QueueManager& queues,
+                                                detail::BackendCommandBuffer& command,
+                                                std::span<const NativeTextureView, 4> views,
+                                                std::shared_ptr<void> feature)
+    {
+        auto recording = queues.legacyTextureStates(command);
+        if (!recording)
+            return std::unexpected(std::move(recording.error()));
+        LegacyTextureStateInsertionGuard insertions(*recording);
+        std::array<TextureLayoutUse, 4> uses{};
+        std::array<QueueManager::ResourceRetention, 5> dependencies{};
+        for (std::size_t i = 0; i < views.size(); ++i)
+        {
+            const auto& view = views[i];
+            const auto texture = std::static_pointer_cast<TextureRecord>(view.texture.owner);
+            const bool output = i == 3;
+            auto use =
+                prepareTextureLayoutUse(queues,
+                                        command,
+                                        *texture,
+                                        {.mipLevelCount = 1, .arrayLayerCount = 1, .aspect = view.viewDesc.aspect},
+                                        output ? TextureLayout::unorderedAccess : TextureLayout::shaderResource,
+                                        output ? Access::unorderedAccess : Access::shaderResource,
+                                        impl_->enhancedBarriers,
+                                        "upscale");
+            if (!use)
+                return std::unexpected(std::move(use.error()));
+            uses[i] = std::move(*use);
+            dependencies[i] = {.owner = texture, .residency = view.texture.residency, .internal = true};
+        }
+        dependencies.back() = {.owner = std::move(feature), .internal = true};
+        if (auto retained = queues.retainCommandDependencies(command, dependencies, {}, {}); !retained)
+            return retained;
+        for (const auto& use : uses)
+            commitTextureLayoutUse(use);
+        insertions.commit();
+        return {};
+    }
+
     Status ResourceManager::clearStorageTexture(QueueManager& queues,
                                                 BindingManager& bindings,
                                                 detail::BackendCommandBuffer& commandBuffer,

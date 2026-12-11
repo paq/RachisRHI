@@ -294,3 +294,18 @@ Calls on a single `rachis_device*` are thread-safe, provided nothing else calls 
 - **Clock calibration:** `rachis_queue_calibrate_timestamps` fills `rachis_timestamp_calibration` (set `struct_size` first) with paired GPU and host monotonic counters (`RACHIS_CPU_CLOCK_QUERY_PERFORMANCE_COUNTER` on Windows, `RACHIS_CPU_CLOCK_MONOTONIC` in ns on Linux, `RACHIS_CPU_CLOCK_MACH_ABSOLUTE_TIME` in ticks on macOS Metal), frequencies, and `max_deviation_ns` (see [Queries](using.md#queries) for conversion). Returns `RACHIS_STATUS_UNSUPPORTED` when unavailable (including Vulkan on macOS).
 - **Memory budget:** `rachis_device_memory_budget` fills `rachis_memory_budget` (set `struct_size` first) with process-wide local and non-local adapter budget and usage (`QueryVideoMemoryInfo` on D3D12, `VK_EXT_memory_budget` on Vulkan, `MTLDevice` local-only on Metal; usage may exceed budget). Returns `RACHIS_STATUS_UNSUPPORTED` on Vulkan without `VK_EXT_memory_budget`.
 - **Errors:** On failure (after checking `struct_size`), output structs are zeroed except `struct_size`. Both calls return `RACHIS_STATUS_DEVICE_LOST` on a lost device.
+
+### Upscalers
+
+ABI 13 adds `rachis_upscaler_query_render_sizes`, `rachis_upscaler_create`,
+`rachis_command_upscale`, and `rachis_upscaler_destroy`. Query the device's
+`dlss` capability before allocating one handle per camera. Unavailable devices
+return `RACHIS_STATUS_UNSUPPORTED` for sizing and creation. Select
+`RACHIS_UPSCALER_QUALITY_NATIVE` for DLAA at output resolution.
+
+Initialize the descriptor's `struct_size` and `abi_version`. Set
+`render_size_motion_vectors` when velocity is at render resolution. Pass three
+sampled view handles and one storage view to the graphics command. Set both
+motion scales and pre-exposure explicitly (1.0 for unscaled data). Set
+`reset` to 1 on the first frame and camera cuts. Texture formats, transitions,
+subrect coordinates, and ordering follow the [C++ upscaling contract](using.md#temporal-upscaling).

@@ -11,6 +11,7 @@
 #include <array>
 #include <atomic>
 #include <bit>
+#include <cmath>
 #include <new>
 #include <utility>
 
@@ -238,6 +239,77 @@ namespace rachis
     std::optional<DeviceCapabilities> Device::capabilities() const noexcept
     {
         return backend_ != nullptr ? std::optional<DeviceCapabilities>{backend_->capabilities()} : std::nullopt;
+    }
+
+    Result<UpscalerHandle> Device::createUpscaler(const UpscalerDesc& desc)
+    {
+        return guardBadAlloc([&]() -> Result<UpscalerHandle> {
+            if (!backend_)
+                return std::unexpected(Error{ErrorCode::invalidState, 0, "Upscaler creation requires a live device."});
+            if (desc.quality > UpscalerQuality::ultraPerformance || !desc.output.width || !desc.output.height)
+                return std::unexpected(Error{ErrorCode::invalidArgument, 0, "Invalid upscaler quality or extent."});
+            if (auto lost = backend_->deviceLossError())
+                return std::unexpected(std::move(*lost));
+            if (!backend_->capabilities().dlss)
+                return std::unexpected(Error{ErrorCode::unsupported, 0, "No upscaler is available on this device."});
+            return backend_->createUpscaler(desc);
+        });
+    }
+
+    Status Device::destroyUpscaler(UpscalerHandle handle)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (!backend_)
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Upscaler destruction requires a live device."});
+            return backend_->destroyUpscaler(handle);
+        });
+    }
+
+    Status Device::upscale(CommandBuffer& command, UpscalerHandle handle, const UpscaleDesc& desc)
+    {
+        return guardBadAlloc([&]() -> Status {
+            if (auto owned = validateOwnedCommandBuffer(
+                    backend_.get(), command.backend_.get(), "Upscaling requires an owned command buffer.");
+                !owned)
+                return owned;
+            if (auto ready =
+                    validateRecordingState(*command.backend_,
+                                           detail::requireComputeCapableOutsideRendering,
+                                           "Upscaling must run outside rendering on a graphics command buffer.");
+                !ready)
+                return ready;
+            if (auto unconditional =
+                    rejectInsideConditionalExecution(*backend_, *command.backend_, "Upscaling cannot be conditional.");
+                !unconditional)
+                return unconditional;
+            if (command.backend_->queueType() != QueueType::graphics || !desc.color.isValid() ||
+                !desc.depth.isValid() || !desc.motionVectors.isValid() || !desc.output.isValid() ||
+                !desc.renderSize.width || !desc.renderSize.height || !std::isfinite(desc.jitterX) ||
+                !std::isfinite(desc.jitterY) || !std::isfinite(desc.motionScaleX) ||
+                !std::isfinite(desc.motionScaleY) || desc.motionScaleX == 0 || desc.motionScaleY == 0 ||
+                !std::isfinite(desc.preExposure) || desc.preExposure <= 0)
+                return std::unexpected(Error{ErrorCode::invalidArgument,
+                                             0,
+                                             "Invalid upscaler command queue, inputs, or evaluation parameters."});
+            return backend_->upscale(*command.backend_, handle, desc);
+        });
+    }
+
+    Result<UpscalerRenderSizes> Device::queryUpscalerRenderSizes(UpscalerQuality quality, UpscalerExtent output) const
+    {
+        return guardBadAlloc([&]() -> Result<UpscalerRenderSizes> {
+            if (!backend_)
+                return std::unexpected(Error{ErrorCode::invalidState, 0, "Upscaler sizing requires a live device."});
+            if (quality > UpscalerQuality::ultraPerformance || output.width == 0 || output.height == 0)
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument, 0, "Upscaler sizing requires a valid quality and output extent."});
+            if (auto lost = backend_->deviceLossError())
+                return std::unexpected(std::move(*lost));
+            if (!backend_->capabilities().dlss)
+                return std::unexpected(Error{ErrorCode::unsupported, 0, "No upscaler is available on this device."});
+            return backend_->queryUpscalerRenderSizes(quality, output);
+        });
     }
 
     Result<std::vector<MemoryBudget>> Device::queryMemoryBudgets(std::uint32_t nodeIndex) const

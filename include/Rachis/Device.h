@@ -130,6 +130,55 @@ namespace rachis
         gpu,
     };
 
+    enum class UpscalerQuality : std::uint8_t
+    {
+        native,
+        quality,
+        balanced,
+        performance,
+        ultraPerformance,
+    };
+
+    struct UpscalerExtent final
+    {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+    };
+
+    struct UpscalerRenderSizes final
+    {
+        UpscalerExtent optimal{};
+        UpscalerExtent minimum{};
+        UpscalerExtent maximum{};
+    };
+
+    struct UpscalerDesc final
+    {
+        UpscalerQuality quality = UpscalerQuality::quality;
+        UpscalerExtent output{};
+        bool hdr = true;
+        bool reverseDepth = false;
+        bool renderSizeMotionVectors = true;
+        bool motionVectorsIncludeJitter = false;
+    };
+
+    struct UpscaleDesc final
+    {
+        TextureViewHandle color{};
+        TextureViewHandle depth{};
+        TextureViewHandle motionVectors{};
+        TextureViewHandle output{};
+        std::uint32_t renderX = 0;
+        std::uint32_t renderY = 0;
+        UpscalerExtent renderSize{};
+        float jitterX = 0;
+        float jitterY = 0;
+        float motionScaleX = 1;
+        float motionScaleY = 1;
+        float preExposure = 1;
+        bool reset = false;
+    };
+
     enum class DlssEngineType : std::uint8_t
     {
         custom,
@@ -451,6 +500,11 @@ namespace rachis
         [[nodiscard]] DeviceOperationalState operationalState() const noexcept;
         [[nodiscard]] std::optional<Error> deviceLossError() const;
         [[nodiscard]] std::optional<AdapterInfo> adapterInfo() const;
+        [[nodiscard]] Result<UpscalerHandle> createUpscaler(const UpscalerDesc& desc);
+        [[nodiscard]] Status destroyUpscaler(UpscalerHandle upscaler);
+        [[nodiscard]] Status upscale(CommandBuffer& command, UpscalerHandle upscaler, const UpscaleDesc& desc);
+        [[nodiscard]] Result<UpscalerRenderSizes> queryUpscalerRenderSizes(UpscalerQuality quality,
+                                                                           UpscalerExtent output) const;
         [[nodiscard]] std::optional<DeviceCapabilities> capabilities() const noexcept;
         [[nodiscard]] Result<std::vector<MemoryBudget>> queryMemoryBudgets(std::uint32_t nodeIndex = 0) const;
         [[nodiscard]] Result<ResourceMemorySnapshot> captureResourceMemorySnapshot() const;

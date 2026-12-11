@@ -5561,6 +5561,10 @@ namespace rachis::vulkan
         }
         const auto mip = record->desc.firstMipLevel;
         return ResolvedRenderAttachment{
+            .texture = record->texture,
+            .aspect = record->desc.aspect,
+            .range = viewSubresourceRange(
+                record->desc, texture->desc.format, record->resolved.mipCount, record->resolved.layerCount),
             .view = record->view,
             .format = record->resolved.format,
             .width = std::max(1U, texture->desc.width >> mip),

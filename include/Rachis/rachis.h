@@ -1067,6 +1067,59 @@ extern "C"
         uint32_t reserved0;
     } rachis_texture_resolve_desc;
 
+    enum
+    {
+        RACHIS_UPSCALER_QUALITY_NATIVE = 0,
+        RACHIS_UPSCALER_QUALITY_QUALITY = 1,
+        RACHIS_UPSCALER_QUALITY_BALANCED = 2,
+        RACHIS_UPSCALER_QUALITY_PERFORMANCE = 3,
+        RACHIS_UPSCALER_QUALITY_ULTRA_PERFORMANCE = 4
+    };
+
+    typedef struct rachis_upscaler_extent
+    {
+        uint32_t width;
+        uint32_t height;
+    } rachis_upscaler_extent;
+
+    typedef struct rachis_upscaler_render_sizes
+    {
+        rachis_upscaler_extent optimal;
+        rachis_upscaler_extent minimum;
+        rachis_upscaler_extent maximum;
+    } rachis_upscaler_render_sizes;
+
+    typedef struct rachis_upscaler_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        uint32_t quality;
+        rachis_upscaler_extent output;
+        uint32_t hdr;
+        uint32_t reverse_depth;
+        uint32_t render_size_motion_vectors;
+        uint32_t motion_vectors_include_jitter;
+    } rachis_upscaler_desc;
+
+    typedef struct rachis_upscale_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle color;
+        rachis_handle depth;
+        rachis_handle motion_vectors;
+        rachis_handle output;
+        uint32_t render_x;
+        uint32_t render_y;
+        rachis_upscaler_extent render_size;
+        float jitter_x;
+        float jitter_y;
+        float motion_scale_x;
+        float motion_scale_y;
+        float pre_exposure;
+        uint32_t reset;
+    } rachis_upscale_desc;
+
     typedef struct rachis_sampler_desc
     {
         uint32_t struct_size;
@@ -1641,6 +1694,21 @@ extern "C"
                                                        const rachis_binding_set_update_desc* desc,
                                                        rachis_error* error);
     RACHIS_API rachis_status rachis_binding_set_destroy(rachis_device* device, rachis_handle set, rachis_error* error);
+    RACHIS_API rachis_status rachis_upscaler_query_render_sizes(rachis_device* device,
+                                                                uint32_t quality,
+                                                                rachis_upscaler_extent extent,
+                                                                rachis_upscaler_render_sizes* output,
+                                                                rachis_error* error);
+    RACHIS_API rachis_status rachis_upscaler_create(rachis_device* device,
+                                                    const rachis_upscaler_desc* desc,
+                                                    rachis_handle* output,
+                                                    rachis_error* error);
+    RACHIS_API rachis_status rachis_upscaler_destroy(rachis_device* device, rachis_handle handle, rachis_error* error);
+    RACHIS_API rachis_status rachis_command_upscale(rachis_device* device,
+                                                    rachis_handle command,
+                                                    rachis_handle handle,
+                                                    const rachis_upscale_desc* desc,
+                                                    rachis_error* error);
     RACHIS_API rachis_status rachis_sampler_create(rachis_device* device,
                                                    const rachis_sampler_desc* desc,
                                                    rachis_handle* output,

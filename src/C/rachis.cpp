@@ -57,6 +57,7 @@ namespace
         pipelineLayout,
         pipeline,
         timestampPool,
+        upscaler,
     };
 
     struct Token final
@@ -3317,6 +3318,113 @@ extern "C"
             std::scoped_lock const lock(device->mutex);
             return destroyToken(*device, TokenKind::bindingSet, set, error, [&](std::uint64_t native) {
                 return device->native.destroyBindingSet(rachis::BindingSetHandle{native});
+            });
+        });
+    }
+
+    rachis_status rachis_upscaler_query_render_sizes(rachis_device* device,
+                                                     uint32_t quality,
+                                                     rachis_upscaler_extent extent,
+                                                     rachis_upscaler_render_sizes* output,
+                                                     rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!output)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output sizes are null");
+            *output = {};
+            if (!device || quality > RACHIS_UPSCALER_QUALITY_ULTRA_PERFORMANCE)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid device or quality");
+            std::shared_lock lock(device->mutex);
+            auto sizes = device->native.queryUpscalerRenderSizes(static_cast<rachis::UpscalerQuality>(quality),
+                                                                 {extent.width, extent.height});
+            if (!sizes)
+                return result(error, sizes.error());
+            *output = {{sizes->optimal.width, sizes->optimal.height},
+                       {sizes->minimum.width, sizes->minimum.height},
+                       {sizes->maximum.width, sizes->maximum.height}};
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    rachis_status rachis_upscaler_create(rachis_device* device,
+                                         const rachis_upscaler_desc* desc,
+                                         rachis_handle* output,
+                                         rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!output)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output handle is null");
+            *output = 0;
+            if (!device || !desc)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or descriptor is null");
+            if (!validDesc(desc))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported upscaler descriptor");
+            if (desc->quality > RACHIS_UPSCALER_QUALITY_ULTRA_PERFORMANCE || desc->hdr > 1 || desc->reverse_depth > 1 ||
+                desc->render_size_motion_vectors > 1 || desc->motion_vectors_include_jitter > 1)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid upscaler settings");
+            std::unique_lock lock(device->mutex);
+            if (const auto lost = rejectLostDevice(*device, error))
+                return *lost;
+            return createToken(*device, lock, TokenKind::upscaler, output, error, [&] {
+                return device->native.createUpscaler({static_cast<rachis::UpscalerQuality>(desc->quality),
+                                                      {desc->output.width, desc->output.height},
+                                                      desc->hdr != 0,
+                                                      desc->reverse_depth != 0,
+                                                      desc->render_size_motion_vectors != 0,
+                                                      desc->motion_vectors_include_jitter != 0});
+            });
+        });
+    }
+
+    rachis_status rachis_upscaler_destroy(rachis_device* device, rachis_handle handle, rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
+            std::scoped_lock lock(device->mutex);
+            return destroyToken(*device, TokenKind::upscaler, handle, error, [&](std::uint64_t native) {
+                return device->native.destroyUpscaler(rachis::UpscalerHandle{native});
+            });
+        });
+    }
+
+    rachis_status rachis_command_upscale(rachis_device* device,
+                                         rachis_handle command,
+                                         rachis_handle handle,
+                                         const rachis_upscale_desc* desc,
+                                         rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device || !desc)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or descriptor is null");
+            if (!validDesc(desc))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported upscale descriptor");
+            if (desc->reset > 1)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid reset flag");
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& cb) {
+                const auto* feature = findToken(device->tokens, handle, TokenKind::upscaler);
+                const auto* color = findView(device->tokens, desc->color);
+                const auto* depth = findView(device->tokens, desc->depth);
+                const auto* motion = findView(device->tokens, desc->motion_vectors);
+                const auto* output = findView(device->tokens, desc->output);
+                if (!feature || !color || !depth || !motion || !output)
+                    return invalidHandle(error);
+                return result(error,
+                              device->native.upscale(cb,
+                                                     rachis::UpscalerHandle{feature->native},
+                                                     {.color = rachis::TextureViewHandle{color->native},
+                                                      .depth = rachis::TextureViewHandle{depth->native},
+                                                      .motionVectors = rachis::TextureViewHandle{motion->native},
+                                                      .output = rachis::TextureViewHandle{output->native},
+                                                      .renderX = desc->render_x,
+                                                      .renderY = desc->render_y,
+                                                      .renderSize = {desc->render_size.width, desc->render_size.height},
+                                                      .jitterX = desc->jitter_x,
+                                                      .jitterY = desc->jitter_y,
+                                                      .motionScaleX = desc->motion_scale_x,
+                                                      .motionScaleY = desc->motion_scale_y,
+                                                      .preExposure = desc->pre_exposure,
+                                                      .reset = desc->reset != 0}));
             });
         });
     }

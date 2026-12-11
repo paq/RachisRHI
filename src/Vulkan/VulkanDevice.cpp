@@ -20,7 +20,8 @@
 #include <vector>
 
 #ifdef RACHIS_ENABLE_DLSS
-#include "Internal/DlssIdentity.h"
+#include "Internal/DlssUpscalers.h"
+#include <nvsdk_ngx_helpers_vk.h>
 #include <nvsdk_ngx_vk.h>
 #endif
 
@@ -226,6 +227,122 @@ namespace rachis::vulkan
 #endif
     }
 
+    Result<UpscalerHandle> VulkanDevice::createUpscaler(const UpscalerDesc& desc)
+    {
+#ifdef RACHIS_ENABLE_DLSS
+        if (upscalers_)
+            return upscalers_->create(
+                *this,
+                desc,
+                NVSDK_NGX_VULKAN_AllocateParameters,
+                NVSDK_NGX_VULKAN_DestroyParameters,
+                NVSDK_NGX_VULKAN_ReleaseFeature,
+                [&](detail::BackendCommandBuffer& command,
+                    detail::NgxFeature& feature,
+                    NVSDK_NGX_DLSS_Create_Params& params) {
+                    return detail::ngxResult(
+                        NGX_VULKAN_CREATE_DLSS_EXT1(device_,
+                                                    static_cast<VulkanCommandBuffer&>(command).native(),
+                                                    1,
+                                                    1,
+                                                    &feature.handle,
+                                                    feature.parameters,
+                                                    &params),
+                        "NGX Vulkan DLSS creation failed.");
+                });
+#endif
+        return BackendDevice::createUpscaler(desc);
+    }
+
+    Status VulkanDevice::destroyUpscaler(UpscalerHandle handle)
+    {
+#ifdef RACHIS_ENABLE_DLSS
+        if (upscalers_)
+            return upscalers_->destroy(handle);
+#endif
+        return BackendDevice::destroyUpscaler(handle);
+    }
+
+    Status VulkanDevice::upscale(detail::BackendCommandBuffer& command, UpscalerHandle handle, const UpscaleDesc& desc)
+    {
+#ifdef RACHIS_ENABLE_DLSS
+        if (upscalers_)
+        {
+            auto feature = upscalers_->get(handle);
+            if (!feature)
+                return std::unexpected(std::move(feature.error()));
+            auto locked =
+                lockLiveVulkanCommand(command, deviceToken_, "Upscaling requires a live graphics command buffer.");
+            if (!locked)
+                return std::unexpected(std::move(locked.error()));
+            auto& cmd = **locked;
+            std::array<detail::UpscaleView, 4> views{};
+            std::array<NVSDK_NGX_Resource_VK, 4> images{};
+            const std::array handles{desc.color, desc.depth, desc.motionVectors, desc.output};
+            std::array<std::shared_ptr<void>, 8> owners;
+            for (std::size_t i = 0; i < handles.size(); ++i)
+            {
+                auto view = resources_.resolveRenderAttachment(handles[i]);
+                if (!view)
+                    return std::unexpected(std::move(view.error()));
+                auto native = resources_.nativeTexture(view->texture, cmd.native(), {.aspect = view->aspect});
+                if (!native)
+                    return std::unexpected(std::move(native.error()));
+                const bool output = i == 3;
+                if (native->layout != VK_IMAGE_LAYOUT_GENERAL &&
+                    (output || (native->layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL &&
+                                native->layout != VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)))
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "Invalid input or output image layout for upscaling."});
+                const auto& t = native->desc;
+                views[i] = {view->texture,
+                            view->usage,
+                            view->format,
+                            {view->width, view->height},
+                            t.dimension == TextureDimension::texture2D && t.sampleCount == 1 &&
+                                t.depthOrArrayLayers == 1 && t.mipLevels == 1 && !view->swapchainLease};
+                images[i] = NVSDK_NGX_Create_ImageView_Resource_VK(view->view,
+                                                                   native->image,
+                                                                   view->range,
+                                                                   vulkanFormat(view->format),
+                                                                   view->width,
+                                                                   view->height,
+                                                                   output);
+                owners[i * 2] = std::move(view->keepAlive);
+                owners[i * 2 + 1] = std::move(native->keepAlive);
+            }
+            if (auto valid = detail::validateUpscaleViews(**feature, desc, views); !valid)
+                return valid;
+            cmd.retained().insert(cmd.retained().end(), owners.begin(), owners.end());
+            cmd.retained().push_back(*feature);
+            NVSDK_NGX_VK_DLSS_Eval_Params params{};
+            params.Feature.pInColor = &images[0];
+            params.pInDepth = &images[1];
+            params.pInMotionVectors = &images[2];
+            params.Feature.pInOutput = &images[3];
+            detail::setNgxEvaluation(params, **feature, desc);
+            cmd.computeState() = {};
+            cmd.rayTracingState() = {};
+            const std::scoped_lock lock(detail::ngxMutex);
+            return detail::ngxResult(
+                NGX_VULKAN_EVALUATE_DLSS_EXT(cmd.native(), (*feature)->handle, (*feature)->parameters, &params),
+                "NGX Vulkan DLSS evaluation failed.");
+        }
+#endif
+        return BackendDevice::upscale(command, handle, desc);
+    }
+
+    Result<UpscalerRenderSizes> VulkanDevice::queryUpscalerRenderSizes(UpscalerQuality quality,
+                                                                       UpscalerExtent output) const
+    {
+#ifdef RACHIS_ENABLE_DLSS
+        return detail::ngxRenderSizes(
+            quality, output, NVSDK_NGX_VULKAN_GetCapabilityParameters, NVSDK_NGX_VULKAN_DestroyParameters);
+#else
+        return BackendDevice::queryUpscalerRenderSizes(quality, output);
+#endif
+    }
+
 #ifdef RACHIS_ENABLE_DLSS
     void VulkanDevice::initializeDlss(const DeviceDesc& desc)
     {
@@ -247,7 +364,9 @@ namespace rachis::vulkan
             return;
         capabilities_.dlss = detail::ngxSupportsSuperSampling(NVSDK_NGX_VULKAN_GetCapabilityParameters,
                                                               NVSDK_NGX_VULKAN_DestroyParameters);
-        if (!capabilities_.dlss)
+        if (capabilities_.dlss)
+            upscalers_ = std::make_shared<detail::NgxUpscalers>();
+        else
             NVSDK_NGX_VULKAN_Shutdown1(device_);
     }
 #endif
@@ -432,6 +551,8 @@ namespace rachis::vulkan
 #ifdef RACHIS_ENABLE_DLSS
         if (capabilities_.dlss)
         {
+            if (upscalers_)
+                upscalers_->shutdown();
             const std::scoped_lock lock(detail::ngxMutex);
             NVSDK_NGX_VULKAN_Shutdown1(device_);
         }
