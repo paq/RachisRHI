@@ -1155,8 +1155,26 @@ namespace rachis::metal
         std::shared_ptr<MetalDrawableFetch> drawableFetch;
     };
 
+    struct MetalRegionClearKey final
+    {
+        std::array<Format, maxColorAttachments> formats{};
+        std::uint32_t samples = 1;
+        std::uint32_t colorIndex = 0;
+        bool layered = false;
+        bool depth = false;
+        bool stencil = false;
+        auto operator<=>(const MetalRegionClearKey&) const = default;
+    };
+    struct MetalRegionClearPipeline final
+    {
+        __strong id<MTLRenderPipelineState> graphics;
+        __strong id<MTLDepthStencilState> depthStencil;
+    };
+
     struct MetalDeviceNative
     {
+        std::mutex regionClearMutex;
+        std::map<MetalRegionClearKey, MetalRegionClearPipeline> regionClearPipelines;
         __strong id<MTLDevice> device;
         __strong id<MTL4CommandQueue> commandQueue;
         __strong id<MTLResidencySet> addressableBuffers;

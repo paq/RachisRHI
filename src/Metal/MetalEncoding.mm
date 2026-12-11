@@ -1198,6 +1198,171 @@ namespace rachis::metal
             return true;
         }
 
+        [[nodiscard]] Result<MetalRegionClearPipeline> metalRegionClearPipeline(MetalDeviceNative& native,
+                                                                                const MetalRenderingScope& scope,
+                                                                                std::uint32_t colorIndex,
+                                                                                bool clearDepth,
+                                                                                bool clearStencil)
+        {
+            MetalRegionClearKey key{};
+            key.samples = scope.sampleCount;
+            key.layered = scope.layerCount > 1;
+            key.colorIndex = colorIndex;
+            key.depth = clearDepth;
+            key.stencil = clearStencil;
+            for (std::size_t i = 0; i < scope.colors.size(); ++i)
+                key.formats[i] = scope.colors[i].format;
+
+            const std::scoped_lock lock(native.regionClearMutex);
+            if (auto found = native.regionClearPipelines.find(key); found != native.regionClearPipelines.end())
+                return found->second;
+
+            NSMutableString* shader = [NSMutableString
+                stringWithString:
+                    @"#include <metal_stdlib>\nusing namespace metal;\nstruct Vertex {float4 p [[position]];"];
+            if (key.layered)
+                [shader appendString:@"uint layer [[render_target_array_index]];"];
+            [shader appendString:@"}; vertex Vertex clearVS(uint v [[vertex_id]], uint layer [[instance_id]]) {"
+                                  "Vertex out; float2 p=float2((v==1)?3:-1,(v==2)?3:-1); out.p=float4(p,0,1);"];
+            if (key.layered)
+                [shader appendString:@"out.layer=layer;"];
+            [shader appendString:@"return out;}"];
+            const bool color = colorIndex < scope.colors.size();
+            if (color)
+            {
+                const auto format = key.formats[colorIndex];
+                NSString* type = @"float4";
+                if (formatIsInteger(format))
+                {
+                    switch (format)
+                    {
+                    case Format::r8Sint:
+                    case Format::rg8Sint:
+                    case Format::rgba8Sint:
+                    case Format::r16Sint:
+                    case Format::rg16Sint:
+                    case Format::rgba16Sint:
+                    case Format::r32Sint:
+                    case Format::rg32Sint:
+                    case Format::rgba32Sint:
+                        type = @"int4";
+                        break;
+                    default:
+                        type = @"uint4";
+                        break;
+                    }
+                }
+                [shader appendFormat:@"struct Color { %@ value [[color(%u)]]; }; fragment Color clearPS(constant "
+                                     @"float4& c [[buffer(0)]]) { return Color{%@(c)}; }",
+                                     type,
+                                     colorIndex,
+                                     type];
+            }
+
+            NSError* error = nil;
+            id<MTLLibrary> library = [native.device newLibraryWithSource:shader options:nil error:&error];
+            if (!library)
+                return std::unexpected(
+                    metalNsError(ErrorCode::nativeFailure, error, "compile Metal attachment clear shaders"));
+            const auto function = [&](NSString* name) {
+                auto* f = [MTL4LibraryFunctionDescriptor new];
+                f.library = library;
+                f.name = name;
+                return f;
+            };
+            auto* desc = [MTL4RenderPipelineDescriptor new];
+            desc.vertexFunctionDescriptor = function(@"clearVS");
+            if (color)
+                desc.fragmentFunctionDescriptor = function(@"clearPS");
+            desc.rasterSampleCount = scope.sampleCount;
+            desc.inputPrimitiveTopology = MTLPrimitiveTopologyClassTriangle;
+            for (NSUInteger i = 0; i < scope.colors.size(); ++i)
+            {
+                desc.colorAttachments[i].pixelFormat = metalPixelFormat(key.formats[i]);
+                desc.colorAttachments[i].writeMask = i == colorIndex ? MTLColorWriteMaskAll : MTLColorWriteMaskNone;
+            }
+            MetalRegionClearPipeline pipeline{};
+            pipeline.graphics = [native.compiler newRenderPipelineStateWithDescriptor:desc
+                                                                  compilerTaskOptions:nil
+                                                                                error:&error];
+            if (!pipeline.graphics)
+                return std::unexpected(
+                    metalNsError(ErrorCode::nativeFailure, error, "compile Metal attachment clear pipeline"));
+            auto* depthState = [MTLDepthStencilDescriptor new];
+            depthState.depthCompareFunction = MTLCompareFunctionAlways;
+            depthState.depthWriteEnabled = clearDepth;
+            if (clearStencil)
+            {
+                auto* stencil = [MTLStencilDescriptor new];
+                stencil.stencilCompareFunction = MTLCompareFunctionAlways;
+                stencil.depthStencilPassOperation = MTLStencilOperationReplace;
+                depthState.frontFaceStencil = depthState.backFaceStencil = stencil;
+            }
+            pipeline.depthStencil = [native.device newDepthStencilStateWithDescriptor:depthState];
+            if (!pipeline.depthStencil)
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::nativeFailure, "Could not create Metal clear depth/stencil state."));
+            native.regionClearPipelines.emplace(key, pipeline);
+            return pipeline;
+        }
+
+        [[nodiscard]] Status metalDrawRegionClear(MetalDeviceNative& native,
+                                                  MetalCommandEntry& entry,
+                                                  const detail::GraphicsCommandState& state,
+                                                  const MetalRenderingScope& scope,
+                                                  std::uint32_t colorIndex,
+                                                  const ClearColor& color,
+                                                  bool clearDepth,
+                                                  float depth,
+                                                  bool clearStencil,
+                                                  std::uint32_t stencil,
+                                                  std::span<const ScissorRect> rectangles)
+        {
+            auto pipeline = metalRegionClearPipeline(native, scope, colorIndex, clearDepth, clearStencil);
+            if (!pipeline)
+                return std::unexpected(std::move(pipeline.error()));
+            auto encoder = entry.renderEncoder;
+            if (colorIndex < scope.colors.size())
+            {
+                auto table =
+                    acquireMetalArgumentTable(native.device, entry, MetalArgumentTableStage::fragment, 1, 0, 0);
+                if (!table)
+                    return std::unexpected(std::move(table.error()));
+                auto constants = metalCapturePushConstantSlice(
+                    native.device, entry, std::as_bytes(std::span{&color, 1}), sizeof(color));
+                if (!constants)
+                    return std::unexpected(std::move(constants.error()));
+                metalRetainResidency(entry, constants->buffer);
+                [*table setAddress:constants->gpuAddress atIndex:0];
+                [encoder setArgumentTable:*table atStages:MTLRenderStageFragment];
+            }
+            [encoder setRenderPipelineState:pipeline->graphics];
+            [encoder setDepthStencilState:pipeline->depthStencil];
+            [encoder setCullMode:MTLCullModeNone];
+            [encoder setTriangleFillMode:MTLTriangleFillModeFill];
+            [encoder setDepthBias:0 slopeScale:0 clamp:0];
+            [encoder setStencilReferenceValue:stencil];
+            const MTLViewport viewport{
+                0, 0, static_cast<double>(scope.width), static_cast<double>(scope.height), depth, depth};
+            [encoder setViewport:viewport];
+            for (const auto& rect : rectangles)
+            {
+                const MTLScissorRect scissor{
+                    static_cast<NSUInteger>(rect.x), static_cast<NSUInteger>(rect.y), rect.width, rect.height};
+                [encoder setScissorRect:scissor];
+                [encoder drawPrimitives:MTLPrimitiveTypeTriangle
+                            vertexStart:0
+                            vertexCount:3
+                          instanceCount:scope.layerCount];
+            }
+            entry.activeGraphicsPipeline = nullptr;
+            entry.vertexTableDirty = entry.fragmentTableDirty = true;
+            if (entry.boundGraphicsPipeline)
+                metalApplyGraphicsRasterState(entry, *entry.boundGraphicsPipeline);
+            metalApplyGraphicsDynamicState(entry, state);
+            return {};
+        }
+
         [[nodiscard]] Status metalValidateClearRectangles(const MetalRenderingScope& scope,
                                                           std::span<const ScissorRect> rectangles)
         {
@@ -1216,12 +1381,6 @@ namespace rachis::metal
                         metalSelectionError(ErrorCode::invalidArgument,
                                             "An attachment clear rectangle is outside the active rendering extent."));
                 }
-            }
-            if (!metalClearRectanglesCoverTarget(scope, rectangles))
-            {
-                return std::unexpected(metalSelectionError(
-                    ErrorCode::unsupported,
-                    "Metal attachment clears inside a rendering scope must cover the whole render target."));
             }
             return {};
         }
@@ -2511,6 +2670,9 @@ namespace rachis::metal
             return valid;
         }
         auto* entry = native->entry();
+        if (!metalClearRectanglesCoverTarget(*scope, rectangles))
+            return metalDrawRegionClear(
+                *native_, *entry, state, *scope, attachmentIndex, clearValue, false, 0, false, 0, rectangles);
         auto restarted =
             metalBeginRenderEncoder(*entry, *scope, true, attachmentIndex, clearValue, false, 1.0F, false, 0);
         if (!restarted)
@@ -2591,6 +2753,18 @@ namespace rachis::metal
             return valid;
         }
         auto* entry = native->entry();
+        if (!metalClearRectanglesCoverTarget(*scope, rectangles))
+            return metalDrawRegionClear(*native_,
+                                        *entry,
+                                        state,
+                                        *scope,
+                                        maxColorAttachments,
+                                        {},
+                                        clearDepth,
+                                        depth,
+                                        clearStencil,
+                                        stencil,
+                                        rectangles);
         auto restarted =
             metalBeginRenderEncoder(*entry, *scope, false, 0, {}, clearDepth, depth, clearStencil, stencil);
         if (!restarted)
