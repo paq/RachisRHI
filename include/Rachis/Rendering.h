@@ -110,6 +110,8 @@ namespace rachis
         LoadOperation loadOperation = LoadOperation::load;
         StoreOperation storeOperation = StoreOperation::store;
         ClearColor clearValue = {};
+        TextureViewHandle resolveView = {};
+        ResolveMode resolveMode = ResolveMode::average;
     };
 
     struct DepthStencilAttachment final
@@ -121,6 +123,9 @@ namespace rachis
         LoadOperation stencilLoadOperation = LoadOperation::load;
         StoreOperation stencilStoreOperation = StoreOperation::store;
         std::uint32_t stencilClearValue = 0;
+        TextureViewHandle resolveView = {};
+        ResolveMode resolveMode = ResolveMode::minimum;
+        TextureAspect resolveAspect = TextureAspect::depth;
     };
 
     // The render area of a pass with no color or depth-stencil attachment, whose draws write only through storage

@@ -213,8 +213,10 @@ namespace rachis::vulkan
                                VolkDeviceTable table,
                                VulkanQueueHandles queues,
                                DeviceCapabilities capabilities,
-                               std::uint64_t deviceToken) noexcept
-        : record_(std::move(record)), device_(device), table_(table), queues_(queues), capabilities_(capabilities),
+                               std::uint64_t deviceToken,
+                               std::shared_ptr<VulkanInstanceInfo> sharedInstance) noexcept
+        : sharedInstance_(std::move(sharedInstance)), instance_(sharedInstance_ ? *sharedInstance_ : localInstance_),
+          record_(std::move(record)), device_(device), table_(table), queues_(queues), capabilities_(capabilities),
           deviceToken_(deviceToken)
     {
         record_.report.deviceName = record_.deviceName;
@@ -493,7 +495,8 @@ namespace rachis::vulkan
                                  record_.depthBiasClamp,
                                  bufferLimits,
                                  maxDrawIndirectCount,
-                                 clipsScissorsToRenderArea(record_));
+                                 clipsScissorsToRenderArea(record_),
+                                 &record_);
             countedDispatch_.initialize(device_, &table_, &resources_, nativeLimits.maxComputeWorkGroupCount[0]);
             graphics_.setCountedDispatchPass(&countedDispatch_);
             acceleration_.initialize(device_,
@@ -2659,6 +2662,13 @@ namespace rachis::vulkan
             return std::unexpected(std::move(native.error()));
         }
         return observe(graphics_.endConditionalExecution(**native));
+    }
+
+    Result<SurfaceHandle> VulkanDevice::attachInstanceSurface(VkSurfaceKHR surface, const SurfaceDesc& desc)
+    {
+        if (auto active = requireActive(); !active)
+            return std::unexpected(std::move(active.error()));
+        return observe(swapchains_.publishSurface(surface, desc));
     }
 
     Result<SurfaceHandle> VulkanDevice::createSurface(const SurfaceDesc& desc)

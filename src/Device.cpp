@@ -7,6 +7,17 @@
 #include "Internal/TextureFormatRules.h"
 #include "Internal/VertexInputValidation.h"
 
+#include "Internal/InstanceSurface.h"
+#if RACHIS_ENABLE_D3D12
+#include "Internal/D3D12Factory.h"
+#endif
+#if RACHIS_ENABLE_METAL
+#include "Internal/MetalFactory.h"
+#endif
+#if RACHIS_ENABLE_VULKAN
+#include "Internal/VulkanFactory.h"
+#endif
+
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,6 +28,14 @@
 
 namespace rachis
 {
+
+    struct detail::InstanceState final
+    {
+        DeviceDesc defaults;
+#if RACHIS_ENABLE_VULKAN
+        std::shared_ptr<vulkan::VulkanInstanceInfo> vulkan;
+#endif
+    };
 
     namespace
     {
@@ -4483,6 +4502,131 @@ namespace rachis
                 });
             }
             return backend_->querySwapchainPresentTimings(swapchain, firstSequence, detail::PresentTimingSink{records});
+        });
+    }
+
+    Result<Instance> createInstance(const DeviceDesc& defaults)
+    {
+        return guardBadAlloc([&]() -> Result<Instance> {
+            auto state = std::make_shared<detail::InstanceState>();
+            state->defaults = defaults;
+#if RACHIS_ENABLE_VULKAN
+            if (defaults.backend == Backend::vulkan)
+            {
+                auto native = vulkan::createSharedInstance(defaults);
+                if (!native)
+                    return std::unexpected(std::move(native.error()));
+                state->vulkan = std::move(*native);
+            }
+            else
+#endif
+            {
+                auto adapters = detail::enumerateBackendAdapters(defaults.backend);
+                if (!adapters)
+                    return std::unexpected(std::move(adapters.error()));
+            }
+            Instance result;
+            result.state_ = std::move(state);
+            return result;
+        });
+    }
+
+    Result<std::vector<AdapterInfo>> Instance::enumerateAdapters(const InstanceSurface* surface) const
+    {
+        return guardBadAlloc([&]() -> Result<std::vector<AdapterInfo>> {
+            if (!state_)
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Adapter enumeration requires a live instance."});
+            if (surface)
+            {
+                if (!surface->surface_ || surface->instance_ != state_)
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument,
+                              0,
+                              "The presentation surface belongs to a different instance or has been attached."});
+                return surface->surface_->enumerateAdapters();
+            }
+#if RACHIS_ENABLE_VULKAN
+            if (state_->vulkan)
+                return vulkan::enumerateAdapters(*state_->vulkan);
+#endif
+            return detail::enumerateBackendAdapters(state_->defaults.backend);
+        });
+    }
+
+    Result<InstanceSurface> Instance::createSurface(const SurfaceDesc& desc) const
+    {
+        return guardBadAlloc([&]() -> Result<InstanceSurface> {
+            if (!state_)
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Creating a surface requires a live instance."});
+            Result<std::shared_ptr<detail::InstanceSurfaceState>> prepared =
+                std::unexpected(Error{ErrorCode::backendUnavailable, 0, "The surface backend is unavailable."});
+            switch (state_->defaults.backend)
+            {
+#if RACHIS_ENABLE_VULKAN
+            case Backend::vulkan:
+                prepared = vulkan::createInstanceSurface(state_->vulkan, desc);
+                break;
+#endif
+#if RACHIS_ENABLE_D3D12
+            case Backend::d3d12:
+                prepared = d3d12::createInstanceSurface(desc);
+                break;
+#endif
+#if RACHIS_ENABLE_METAL
+            case Backend::metal:
+                prepared = metal::createInstanceSurface(desc);
+                break;
+#endif
+            default:
+                break;
+            }
+            if (!prepared)
+                return std::unexpected(std::move(prepared.error()));
+            InstanceSurface result;
+            result.instance_ = state_;
+            result.surface_ = std::move(*prepared);
+            return result;
+        });
+    }
+
+    Result<Device> Instance::createDevice(std::optional<AdapterId> adapter) const
+    {
+        return guardBadAlloc([&]() -> Result<Device> {
+            if (!state_)
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Creating a device requires a live instance."});
+            auto desc = state_->defaults;
+            if (adapter)
+                desc.adapterId = adapter;
+            auto backend =
+#if RACHIS_ENABLE_VULKAN
+                state_->vulkan ? vulkan::createDevice(desc, state_->vulkan) :
+#endif
+                               detail::createBackendDevice(desc);
+            if (!backend)
+                return std::unexpected(std::move(backend.error()));
+            Device device(std::move(*backend));
+            device.instance_ = state_;
+            return device;
+        });
+    }
+
+    Result<SurfaceHandle> Device::attachSurface(InstanceSurface&& surface)
+    {
+        return guardBadAlloc([&]() -> Result<SurfaceHandle> {
+            if (!backend_)
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Attaching a surface requires a live device."});
+            if (!surface.surface_ || surface.instance_ != instance_)
+                return std::unexpected(Error{ErrorCode::invalidArgument,
+                                             0,
+                                             "The presentation surface and device must come from the same instance."});
+            auto attached = surface.surface_->attach(*backend_);
+            if (attached)
+                surface = {};
+            return attached;
         });
     }
 

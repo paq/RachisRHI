@@ -60,6 +60,14 @@ namespace rachis::vulkan
 
     } // namespace
 
+    Result<std::shared_ptr<VulkanInstanceInfo>> createSharedInstance(const DeviceDesc& desc)
+    {
+        auto native = createVulkanInstance(desc);
+        if (!native)
+            return std::unexpected(std::move(native.error()));
+        return std::make_shared<VulkanInstanceInfo>(std::move(*native));
+    }
+
     Result<std::vector<AdapterInfo>> enumerateAdapters()
     {
         auto instance = createVulkanInstance(DeviceDesc{
@@ -73,7 +81,12 @@ namespace rachis::vulkan
             return std::unexpected(std::move(instance.error()));
         }
 
-        auto records = discoverVulkanPhysicalDevices(instance->instance, instance->table, instance->report);
+        return enumerateAdapters(*instance);
+    }
+
+    Result<std::vector<AdapterInfo>> enumerateAdapters(VulkanInstanceInfo& instance)
+    {
+        auto records = discoverVulkanPhysicalDevices(instance.instance, instance.table, instance.report);
         if (!records)
         {
             return std::unexpected(std::move(records.error()));
@@ -94,6 +107,15 @@ namespace rachis::vulkan
 
     Result<std::unique_ptr<detail::BackendDevice>> createDevice(const DeviceDesc& desc)
     {
+        auto shared = createSharedInstance(desc);
+        if (!shared)
+            return std::unexpected(std::move(shared.error()));
+        return createDevice(desc, std::move(*shared));
+    }
+
+    Result<std::unique_ptr<detail::BackendDevice>> createDevice(const DeviceDesc& desc,
+                                                                std::shared_ptr<VulkanInstanceInfo> instance)
+    {
         if (desc.adapterPreference == AdapterPreference::warp)
         {
             return std::unexpected(selectionError(VulkanSelectionFailure::warpIsD3D12Only,
@@ -104,12 +126,6 @@ namespace rachis::vulkan
             return std::unexpected(selectionError(
                 VulkanSelectionFailure::dredIsD3D12Only,
                 "DeviceDesc::enableDred is D3D12-only. Use validation layers or optional device-fault."));
-        }
-
-        auto instance = createVulkanInstance(desc);
-        if (!instance)
-        {
-            return std::unexpected(std::move(instance.error()));
         }
 
         auto records = discoverVulkanPhysicalDevices(instance->instance, instance->table, instance->report);
@@ -222,7 +238,7 @@ namespace rachis::vulkan
         nameCreatedDevice(&instance->table, *device, *selected, queues);
         auto capabilities = publishVulkanCapabilities(instance->table, *selected, instance->debugUtils);
         auto backend = std::unique_ptr<VulkanDevice>(
-            new (std::nothrow) VulkanDevice(*selected, *device, table, queues, capabilities, *token));
+            new (std::nothrow) VulkanDevice(*selected, *device, table, queues, capabilities, *token, instance));
         if (backend == nullptr)
         {
             if (table.vkDestroyDevice != nullptr)
@@ -235,7 +251,6 @@ namespace rachis::vulkan
                 "Failed to allocate the Vulkan device backend.",
             });
         }
-        backend->adoptInstance(std::move(*instance));
         if (auto initialized = backend->initializeResources(); !initialized)
         {
             return std::unexpected(std::move(initialized.error()));

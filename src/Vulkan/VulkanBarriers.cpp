@@ -542,7 +542,9 @@ namespace rachis::vulkan
             }
             if (hasAny(stages, PipelineStage::depthStencil))
             {
-                flags |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT;
+                // Depth/stencil attachment resolves execute in the color output stage.
+                flags |= VK_PIPELINE_STAGE_2_EARLY_FRAGMENT_TESTS_BIT | VK_PIPELINE_STAGE_2_LATE_FRAGMENT_TESTS_BIT |
+                         VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT;
             }
             if (hasAny(stages, PipelineStage::indirect))
             {
@@ -663,7 +665,7 @@ namespace rachis::vulkan
             }
             if (hasAny(access, Access::depthStencilWrite))
             {
-                flags |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
+                flags |= VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT;
             }
             if (hasAny(access, Access::resolveSource))
             {

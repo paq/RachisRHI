@@ -306,6 +306,38 @@ namespace
 
 } // namespace
 
+TEST_CASE("Metal instance surfaces select an adapter before device and swapchain creation",
+          "[size:large][rhi][metal][present][instance]")
+{
+    auto instance = rachis::createInstance(metalDesc());
+    REQUIRE(instance);
+    LayerHost const host(64, 48);
+    auto surface = instance->createSurface(
+        {.kind = rachis::SurfaceKind::caMetalLayer, .windowHandle = host.layer, .displayHandle = host.view});
+    REQUIRE(surface);
+    auto other = rachis::createInstance(metalDesc());
+    REQUIRE(other);
+    CHECK_FALSE(other->enumerateAdapters(&*surface));
+    auto foreign = other->createDevice();
+    REQUIRE(foreign);
+    CHECK_FALSE(foreign->attachSurface(std::move(*surface)));
+    REQUIRE(*surface);
+    const auto adapters = instance->enumerateAdapters(&*surface);
+    REQUIRE(adapters);
+    REQUIRE_FALSE(adapters->empty());
+    auto device = instance->createDevice(adapters->front().id);
+    REQUIRE(device);
+    *instance = {};
+    const auto attached = device->attachSurface(std::move(*surface));
+    REQUIRE(attached);
+    CHECK_FALSE(*surface);
+    REQUIRE(device->querySurfaceCapabilities(*attached));
+    const auto swapchain = device->createSwapchain(swapchainDesc(*attached, 64, 48));
+    REQUIRE(swapchain);
+    REQUIRE(device->destroySwapchain(*swapchain));
+    REQUIRE(device->destroySurface(*attached));
+}
+
 TEST_CASE("Metal swapchains reject excess drawables on a live CAMetalLayer",
           "[size:large][rhi][metal][present][validation]")
 {

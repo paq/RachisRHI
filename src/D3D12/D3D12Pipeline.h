@@ -201,6 +201,8 @@ namespace rachis::d3d12
                                                   detail::BackendCommandBuffer& commandBuffer,
                                                   const RayTracingIndirectDispatchDesc& desc);
         [[nodiscard]] Status beginRendering(QueueManager& queues,
+                                            ResourceManager& resources,
+                                            BindingManager& bindings,
                                             ViewManager& views,
                                             QueryManager& queries,
                                             detail::BackendCommandBuffer& commandBuffer,

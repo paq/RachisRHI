@@ -66,7 +66,16 @@ int main(void)
         goto cleanup;
     }
     {
-        const rachis_status created = rachis_device_create(&deviceDesc, &device, &error);
+        rachis_instance* instance = NULL;
+        rachis_status created = rachis_instance_create(&deviceDesc, &instance, &error);
+        if (created == RACHIS_STATUS_OK)
+        {
+            uint32_t adapterCount = 0;
+            created = rachis_instance_enumerate_adapters(instance, NULL, NULL, 0, &adapterCount, &error);
+            if (created == RACHIS_STATUS_OK)
+                created = rachis_instance_device_create(instance, 0, &device, &error);
+        }
+        rachis_instance_destroy(instance);
 
         if (created == RACHIS_STATUS_BACKEND_UNAVAILABLE)
         {

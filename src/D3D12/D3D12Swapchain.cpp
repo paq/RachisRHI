@@ -1,4 +1,5 @@
 #include "D3D12/D3D12Swapchain.h"
+#include "Internal/D3D12Factory.h"
 
 #include "Common/AcquireDeadline.h"
 #include "Common/HandleTable.h"
@@ -1317,6 +1318,13 @@ namespace rachis::d3d12
         impl_->fullyTypedFormatCasting = queryFullyTypedFormatCasting(device);
         impl_->factory = std::move(factory);
         return {};
+    }
+
+    Result<std::shared_ptr<detail::InstanceSurfaceState>> createInstanceSurface(const SurfaceDesc& desc)
+    {
+        if (!isWin32SurfaceKind(desc.kind) || !desc.windowHandle || !IsWindow(static_cast<HWND>(desc.windowHandle)))
+            return std::unexpected(Error{ErrorCode::invalidArgument, 0, "A Win32 surface requires a live HWND."});
+        return std::make_shared<detail::InstanceSurfaceState>(Backend::d3d12, desc);
     }
 
     Result<SurfaceHandle> SwapchainManager::createSurface(const SurfaceDesc& desc)
