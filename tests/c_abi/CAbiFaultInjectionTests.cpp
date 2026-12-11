@@ -51,6 +51,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <future>
 #include <iterator>
 #include <latch>
 #include <limits>
@@ -2151,6 +2152,56 @@ TEST_CASE("C ABI handle allocation saturates cleanly at UINT64_MAX without wrapa
     requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
     requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
     requireOk(rachis_buffer_destroy(device.get(), upload, &error), error);
+}
+
+TEST_CASE("C ABI uploads proceed during native object creation",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][concurrency]")
+{
+    auto error = makeError();
+    auto device = createDevice(error);
+    const auto buffer = createBuffer(device.get(), 16, RACHIS_BUFFER_COPY_SOURCE, RACHIS_MEMORY_UPLOAD, error);
+    struct Context
+    {
+        std::promise<void> entered;
+        std::promise<void> uploaded;
+    } ctx;
+    auto entered = ctx.entered.get_future();
+    rachis::cabi::detail::setNativeCallHookForTesting(
+        [](rachis::cabi::detail::NativeCall call, void* userData) -> rachis::Status {
+            if (call == rachis::cabi::detail::NativeCall::createObject)
+            {
+                auto& context = *static_cast<Context*>(userData);
+                context.entered.set_value();
+                if (context.uploaded.get_future().wait_for(std::chrono::seconds(5)) != std::future_status::ready)
+                {
+                    return std::unexpected(
+                        rachis::Error{rachis::ErrorCode::timeout, 0, "Upload blocked during creation."});
+                }
+            }
+            return {};
+        },
+        &ctx);
+    auto upload = std::async(std::launch::async, [&]() -> rachis_status {
+        if (entered.wait_for(std::chrono::seconds(10)) != std::future_status::ready)
+            return RACHIS_STATUS_TIMEOUT;
+        auto localError = makeError();
+        const std::uint32_t value = 7;
+        const auto status = rachis_buffer_write(device.get(), buffer, 0, &value, sizeof(value), &localError);
+        ctx.uploaded.set_value();
+        return status;
+    });
+    rachis_command_pool_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.queue_type = RACHIS_QUEUE_COPY;
+    desc.max_command_buffers = 2;
+    rachis_handle pool = 0;
+    const auto created = rachis_command_pool_create(device.get(), &desc, &pool, &error);
+    rachis::cabi::detail::setNativeCallHookForTesting(nullptr, nullptr);
+    CHECK(upload.get() == RACHIS_STATUS_OK);
+    requireOk(created, error);
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), buffer, &error), error);
 }
 
 TEST_CASE("C ABI returns the reserved handle when buffer, command pool, or surface creation fails or throws",

@@ -820,9 +820,6 @@ namespace
         return entry->kind == TokenKind::textureLease ? entry->parent : 0;
     }
 
-    template<typename Create>
-    [[nodiscard]] rachis_status createToken(
-        rachis_device& device, TokenKind kind, rachis_handle* output, rachis_error* error, Create&& create);
     template<typename Destroy>
     [[nodiscard]] rachis_status destroyToken(
         rachis_device& device, TokenKind kind, rachis_handle handle, rachis_error* error, Destroy&& destroy);
@@ -838,6 +835,8 @@ struct rachis_device final
     rachis::Device native;
 
     rachis::cabi::detail::CAbiDeviceMutex mutex;
+    // View publication and final parent retirement must agree on the owner token.
+    std::shared_mutex textureLifetimeMutex;
     rachis::cabi::detail::CAbiSlotTable<Token> tokens;
     rachis::cabi::detail::CAbiSlotTable<CommandLease> commands;
     rachis::cabi::detail::CAbiSlotTable<rachis::TimelinePoint> timelines;
@@ -847,9 +846,28 @@ struct rachis_device final
 
 namespace
 {
+    template<typename Lock, typename Operation>
+    auto callUnlocked(Lock& lock, Operation&& operation)
+    {
+        lock.unlock();
+        struct Relock final
+        {
+            Lock& lock;
+            ~Relock()
+            {
+                lock.lock();
+            }
+        } relock{lock};
+        return std::forward<Operation>(operation)();
+    }
+
     template<typename Create>
-    rachis_status createToken(
-        rachis_device& device, TokenKind kind, rachis_handle* output, rachis_error* error, Create&& create)
+    rachis_status createToken(rachis_device& device,
+                              std::unique_lock<rachis::cabi::detail::CAbiDeviceMutex>& lock,
+                              TokenKind kind,
+                              rachis_handle* output,
+                              rachis_error* error,
+                              Create&& create)
     {
         const auto token = reserveToken(device.tokens, kind);
         if (token == 0)
@@ -858,14 +876,15 @@ namespace
         }
         try
         {
+            auto created = callUnlocked(lock, [&]() -> decltype(create()) {
 #ifdef RACHIS_TESTING
-            if (auto injected = invokeNativeCallHook(rachis::cabi::detail::NativeCall::createObject); !injected)
-            {
-                device.tokens.erase(token);
-                return result(error, injected.error());
-            }
+                if (auto injected = invokeNativeCallHook(rachis::cabi::detail::NativeCall::createObject); !injected)
+                {
+                    return std::unexpected(std::move(injected.error()));
+                }
 #endif
-            auto created = std::forward<Create>(create)();
+                return std::forward<Create>(create)();
+            });
             if (!created)
             {
                 device.tokens.erase(token);
@@ -1771,12 +1790,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid buffer enum value");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            const auto status = createToken(*device, TokenKind::buffer, output, error, [&] {
+            const auto status = createToken(*device, lock, TokenKind::buffer, output, error, [&] {
                 return device->native.createBuffer(rachis::BufferDesc{
                     .size = desc->size,
                     .usage = static_cast<rachis::BufferUsage>(desc->usage),
@@ -1999,12 +2018,12 @@ extern "C"
                             "texture view_formats must be valid formats, with view_format_count 0 or a non-null "
                             "view_formats pointer, and reserved0 must be 0");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            const auto status = createToken(*device, TokenKind::texture, output, error, [&] {
+            const auto status = createToken(*device, lock, TokenKind::texture, output, error, [&] {
                 rachis::TextureDesc native{};
                 native.dimension = static_cast<rachis::TextureDimension>(desc->dimension);
                 native.width = desc->width;
@@ -2033,6 +2052,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
+            std::unique_lock const lifetimeLock(device->textureLifetimeMutex);
             std::scoped_lock const lock(device->mutex);
             auto* token = findMutableToken(device->tokens, texture, TokenKind::texture);
             if (token == nullptr)
@@ -2097,6 +2117,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
+            std::unique_lock const lifetimeLock(device->textureLifetimeMutex);
             std::scoped_lock const lock(device->mutex);
             if (findToken(device->tokens, lease, TokenKind::textureLease) == nullptr)
             {
@@ -2132,7 +2153,8 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid texture view enum value");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::shared_lock const lifetimeLock(device->textureLifetimeMutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
@@ -2147,7 +2169,7 @@ extern "C"
                            : invalidHandle(error);
             }
             const auto nativeTexture = rachis::TextureHandle{device->tokens.find(owner)->native};
-            const auto status = createToken(*device, TokenKind::textureView, output, error, [&] {
+            const auto status = createToken(*device, lock, TokenKind::textureView, output, error, [&] {
                 rachis::TextureViewDesc native{};
                 native.texture = nativeTexture;
                 native.usage = static_cast<rachis::TextureViewUsage>(desc->usage);
@@ -2180,6 +2202,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
+            std::unique_lock const lifetimeLock(device->textureLifetimeMutex);
             std::scoped_lock const lock(device->mutex);
             auto* token = findMutableToken(device->tokens, view, TokenKind::textureView);
             if (token == nullptr)
@@ -2276,12 +2299,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid queue type");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::commandPool, output, error, [&] {
+            return createToken(*device, lock, TokenKind::commandPool, output, error, [&] {
                 return device->native.createCommandPool(rachis::CommandPoolDesc{
                     .queueType = static_cast<rachis::QueueType>(desc->queue_type),
                     .maxCommandBuffers = desc->max_command_buffers,
@@ -2893,12 +2916,12 @@ extern "C"
                     .flags = static_cast<rachis::BindingFlag>(value.flags),
                 });
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::bindingLayout, output, error, [&] {
+            return createToken(*device, lock, TokenKind::bindingLayout, output, error, [&] {
                 return device->native.createBindingLayout({.entries = entries, .label = optionalString(desc->label)});
             });
         });
@@ -2953,12 +2976,12 @@ extern "C"
                 sizes.push_back(
                     {.type = static_cast<rachis::BindingType>(value.type), .descriptorCount = value.descriptor_count});
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::bindingPool, output, error, [&] {
+            return createToken(*device, lock, TokenKind::bindingPool, output, error, [&] {
                 return device->native.createBindingPool(
                     {.maxBindingSets = desc->max_binding_sets, .sizes = sizes, .label = optionalString(desc->label)});
             });
@@ -3004,7 +3027,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "binding writes are null");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
@@ -3029,7 +3052,7 @@ extern "C"
             {
                 return status;
             }
-            return createToken(*device, TokenKind::bindingSet, output, error, [&] {
+            return createToken(*device, lock, TokenKind::bindingSet, output, error, [&] {
                 return device->native.createBindingSet({.layout = nativeLayout,
                                                         .writes = writes,
                                                         .variableDescriptorCount = desc->variable_descriptor_count,
@@ -3128,12 +3151,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid sampler descriptor");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::sampler, output, error, [&] {
+            return createToken(*device, lock, TokenKind::sampler, output, error, [&] {
                 return device->native.createSampler(
                     {.minFilter = static_cast<rachis::FilterMode>(desc->min_filter),
                      .magFilter = static_cast<rachis::FilterMode>(desc->mag_filter),
@@ -3232,12 +3255,12 @@ extern "C"
             }
             const auto bytecode = std::span<const std::byte>{static_cast<const std::byte*>(desc->bytecode),
                                                              static_cast<std::size_t>(desc->bytecode_size)};
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::shaderModule, output, error, [&] {
+            return createToken(*device, lock, TokenKind::shaderModule, output, error, [&] {
                 rachis::ShaderModuleDesc native{};
                 native.stage = static_cast<rachis::ShaderStage>(desc->stage);
                 native.bytecode = bytecode;
@@ -3378,7 +3401,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid pipeline binding layouts");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
@@ -3413,7 +3436,7 @@ extern "C"
                                       .offset = range.offset,
                                       .size = range.size});
             }
-            return createToken(*device, TokenKind::pipelineLayout, output, error, [&] {
+            return createToken(*device, lock, TokenKind::pipelineLayout, output, error, [&] {
                 rachis::PipelineLayoutDesc native{};
                 native.bindingLayouts = layouts;
                 native.pushConstantRanges = pushRanges;
@@ -3463,7 +3486,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid pipeline specialization constants");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
@@ -3476,7 +3499,7 @@ extern "C"
             }
             const auto nativeLayout = rachis::PipelineLayoutHandle{layout->native};
             const auto nativeShader = rachis::ShaderModuleHandle{shader->native};
-            return createToken(*device, TokenKind::pipeline, output, error, [&] {
+            return createToken(*device, lock, TokenKind::pipeline, output, error, [&] {
                 rachis::ComputePipelineDesc native{};
                 native.layout = nativeLayout;
                 native.computeShader = nativeShader;
@@ -3638,7 +3661,7 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid pipeline specialization constants");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
@@ -3669,7 +3692,7 @@ extern "C"
             }
             const auto nativeLayout = rachis::PipelineLayoutHandle{layout->native};
             const auto nativePixel = rachis::ShaderModuleHandle{pixel->native};
-            return createToken(*device, TokenKind::pipeline, output, error, [&] {
+            return createToken(*device, lock, TokenKind::pipeline, output, error, [&] {
                 return device->native.createGraphicsPipeline({
                     .layout = nativeLayout,
                     .vertexShader = nativeVertex,
@@ -4325,12 +4348,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid query queue type");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::timestampPool, output, error, [&] {
+            return createToken(*device, lock, TokenKind::timestampPool, output, error, [&] {
                 return device->native.createTimestampQueryPool(
                     {.queueType = static_cast<rachis::QueueType>(desc->queue_type),
                      .queryCount = desc->query_count,
@@ -4484,12 +4507,12 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid surface kind");
             }
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
             }
-            return createToken(*device, TokenKind::surface, output, error, [&] {
+            return createToken(*device, lock, TokenKind::surface, output, error, [&] {
                 return device->native.createSurface(rachis::SurfaceDesc{
                     .kind = static_cast<rachis::SurfaceKind>(desc->kind),
                     .windowHandle = desc->window_handle,
@@ -4704,7 +4727,7 @@ extern "C"
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null");
             }
             const auto gate = lockSwapchainGate(*device, swapchain);
-            std::scoped_lock const lock(device->mutex);
+            std::unique_lock lock(device->mutex);
             if (const auto lost = rejectLostDevice(*device, error))
             {
                 return *lost;
@@ -4714,12 +4737,35 @@ extern "C"
             {
                 return invalidHandle(error);
             }
-            const auto resized = device->native.resizeSwapchain(entry->native, width, height);
-            if (!resized)
+            const auto native = entry->native;
+            const auto borrowed = entry->borrowed.suspend(device->tokens);
+            const auto reconcile = [&] {
+                auto& handles = findMutableSwapchain(*device, swapchain)->borrowed;
+                if (device->native.hasAcquiredSwapchainImage(native))
+                {
+                    handles.restoreSuspended(device->tokens, borrowed);
+                }
+                else
+                {
+                    handles.eraseSuspended(device->tokens, borrowed);
+                }
+            };
+            try
             {
-                return result(error, resized.error());
+                const auto resized =
+                    callUnlocked(lock, [&] { return device->native.resizeSwapchain(native, width, height); });
+                if (!resized)
+                {
+                    reconcile();
+                    return result(error, resized.error());
+                }
             }
-            entry->borrowed.erase(device->tokens);
+            catch (...)
+            {
+                reconcile();
+                throw;
+            }
+            findMutableSwapchain(*device, swapchain)->borrowed.eraseSuspended(device->tokens, borrowed);
             return RACHIS_STATUS_OK;
         });
     }
@@ -4751,7 +4797,7 @@ namespace
             {
                 return result(error, deadline.lockTimeout());
             }
-            const auto lock = deadline.lock(device->mutex);
+            auto lock = deadline.lock(device->mutex);
             if (!lock.owns_lock())
             {
                 return result(error, deadline.lockTimeout());
@@ -4760,7 +4806,7 @@ namespace
             {
                 return *lost;
             }
-            auto* const swapchainEntry = findMutableSwapchain(*device, swapchain);
+            auto* swapchainEntry = findMutableSwapchain(*device, swapchain);
             if (swapchainEntry == nullptr)
             {
                 return invalidHandle(error);
@@ -4802,9 +4848,12 @@ namespace
             std::optional<rachis::Result<rachis::AcquiredSwapchainImage>> acquired;
             try
             {
-                acquired.emplace(timeout.has_value()
-                                     ? device->native.acquireNextImage(swapchainEntry->native, deadline.remaining())
-                                     : device->native.acquireNextImage(swapchainEntry->native));
+                const auto native = swapchainEntry->native;
+                acquired.emplace(callUnlocked(lock, [&] {
+                    return timeout.has_value() ? device->native.acquireNextImage(native, deadline.remaining())
+                                               : device->native.acquireNextImage(native);
+                }));
+                swapchainEntry = findMutableSwapchain(*device, swapchain);
             }
             catch (...)
             {
