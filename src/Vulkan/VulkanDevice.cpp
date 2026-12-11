@@ -377,8 +377,13 @@ namespace rachis::vulkan
 
     Status VulkanDevice::initializeResources()
     {
-        auto timelines = submission_.initialize(
-            device_, &table_, queues_, deviceToken_, capabilities_.sharedTimelineHandles, &instance_.table);
+        auto timelines = submission_.initialize(device_,
+                                                &table_,
+                                                queues_,
+                                                deviceToken_,
+                                                capabilities_.sharedTimelineHandles,
+                                                &instance_.table,
+                                                record_.d3d12SharedTimelines);
         if (!timelines)
         {
             return timelines;
@@ -404,7 +409,8 @@ namespace rachis::vulkan
                                                        record_.rayTracingLimits.shaderGroupBaseAlignment,
                                                        record_.minAccelerationStructureScratchOffsetAlignment,
                                                        enabledShaderStages(capabilities_),
-                                                       record_.imageViewFormatReinterpretation);
+                                                       record_.imageViewFormatReinterpretation,
+                                                       record_.d3d12SharedHandles);
 #ifdef RACHIS_TESTING
         if (initialized)
         {

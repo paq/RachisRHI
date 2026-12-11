@@ -840,6 +840,7 @@ TEST_CASE("SharedHandleView accepts only known handle types with a usable native
     constexpr auto invalidHandleValue = std::numeric_limits<std::uintptr_t>::max();
     constexpr SharedHandleView usable{.type = SharedHandleType::windowsNt, .value = 4};
     static_assert(usable.isValid());
+    static_assert(SharedHandleView{.type = SharedHandleType::windowsD3D12, .value = 4}.isValid());
     CHECK(SharedTimelinePointView{.handle = usable, .value = 1}.isValid());
 
     const std::array rejected{
@@ -847,9 +848,9 @@ TEST_CASE("SharedHandleView accepts only known handle types with a usable native
         SharedHandleView{.type = SharedHandleType::unknown, .value = 4},
         SharedHandleView{.type = SharedHandleType::windowsNt, .value = 0},
         SharedHandleView{.type = SharedHandleType::windowsNt, .value = invalidHandleValue},
-        SharedHandleView{.type = static_cast<SharedHandleType>(2), .value = 4},
+        SharedHandleView{.type = static_cast<SharedHandleType>(3), .value = 4},
         SharedHandleView{.type = static_cast<SharedHandleType>(255), .value = 4},
-        SharedHandleView{.type = static_cast<SharedHandleType>(2), .value = invalidHandleValue},
+        SharedHandleView{.type = static_cast<SharedHandleType>(3), .value = invalidHandleValue},
     };
     for (const auto view : rejected)
     {

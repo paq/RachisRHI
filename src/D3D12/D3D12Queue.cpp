@@ -2558,7 +2558,7 @@ namespace rachis::d3d12
         }
         return SharedTimelinePoint{
             .handle = SharedHandle::adopt(SharedHandleView{
-                .type = SharedHandleType::windowsNt,
+                .type = SharedHandleType::windowsD3D12,
                 .value = reinterpret_cast<std::uintptr_t>(handle),
             }),
             .value = point.value(),
@@ -2567,7 +2567,7 @@ namespace rachis::d3d12
 
     Result<TimelinePoint> QueueManager::enqueueSharedTimelineWait(QueueType queueType, SharedTimelinePointView point)
     {
-        if (!isValidQueueType(queueType) || !point.isValid() || point.handle.type != SharedHandleType::windowsNt ||
+        if (!isValidQueueType(queueType) || !point.isValid() ||
             point.value == std::numeric_limits<std::uint64_t>::max())
         {
             return std::unexpected(Error{

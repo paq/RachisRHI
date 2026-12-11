@@ -86,10 +86,9 @@ Each `QueueType` receives its own native Vulkan queue when the device exposes en
 
 ### Windows timeline point export
 
-On Windows, `exportTimelinePoint` gives each exported point its own Vulkan timeline semaphore, allowing consumers to wait on multiple exports from one queue concurrently:
+On Windows, Vulkan exports the queue's timeline semaphore. Each exported point owns a duplicate NT handle and the submitted counter value. A consumer waiting on that value can proceed as soon as the producing GPU reaches it, even when later work on the queue is blocked.
 
-- An already-completed point starts its exported semaphore at the point's value.
-- A pending point starts one below its value, and a dedicated RachisRHI background thread (spawned on first such export) signals it from the host once the point completes—so later work or shared timeline waits on that queue do not delay it.
+Vulkan selects D3D12 fence and dedicated resource handles when the adapter supports importing and exporting the corresponding payload. These exports carry `SharedHandleType::windowsD3D12`. Vulkan-only opaque handles carry `windowsNt`. Preserve the type alongside the handle when passing it between processes. Import the resource on the same physical adapter using the original description.
 
 ## Fallback and validation
 
