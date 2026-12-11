@@ -1898,12 +1898,12 @@ namespace rachis::d3d12
                 {
                     return publishLocked(device, heap, std::move(identity), staged, counters);
                 }
+                insertLocked(identity.key, current);
+                tables_.erase(current->key);
+                current->key = std::move(identity.key);
+                current->samplerOwners = std::move(identity.owners);
                 copyPreparedDescriptors(device, *current->descriptors, staged, D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER);
                 countSamplerTablePublish(counters, staged, staged.preparedIndices.size());
-                tables_.erase(current->key);
-                current->key = identity.key;
-                current->samplerOwners = std::move(identity.owners);
-                insertLocked(std::move(identity.key), current);
                 return current;
             }
 
@@ -2947,9 +2947,39 @@ namespace rachis::d3d12
             return *found;
         }
 
-        [[nodiscard]] Result<bool> tryPublishIdleResourceWritesInPlace(BindingSetHandle handle,
-                                                                       const std::shared_ptr<BindingSetRecord>& current,
-                                                                       std::span<PreparedResourceWrite> delta)
+        [[nodiscard]] Status publishIdleSamplerWrites(BindingSetRecord& current,
+                                                      const BindingSourceManagers& managers,
+                                                      std::span<const BindingWrite> writes)
+        {
+            // Sampler tables are interned independently of resource descriptors. Stage only the sampler
+            // half so an update never copies unrelated resource owners or residency metadata.
+            BindingSetRecord candidate{};
+            candidate.variableDescriptorCount = current.variableDescriptorCount;
+            candidate.samplers = current.samplers;
+            candidate.samplerSources = current.samplerSources;
+            candidate.samplerStagingDescriptors = current.samplerStagingDescriptors;
+            DescriptorPreparationMask preparation{.samplers =
+                                                      std::vector<std::uint8_t>(candidate.samplerSources.size())};
+            if (auto applied = applyBindingWrites(managers, *current.layout, writes, candidate, &preparation); !applied)
+                return applied;
+            auto staged = stageSamplerDescriptorHandles(*device, samplerStagingHeap, candidate, &preparation);
+            if (!staged)
+                return std::unexpected(std::move(staged.error()));
+            auto next = samplerTables.update(
+                *device, samplerHeap, current.samplers, true, samplerTableIdentity(candidate), **staged, counters);
+            if (!next)
+                return std::unexpected(std::move(next.error()));
+            current.samplers = std::move(*next);
+            current.samplerSources.swap(candidate.samplerSources);
+            current.samplerStagingDescriptors.swap(candidate.samplerStagingDescriptors);
+            return {};
+        }
+
+        [[nodiscard]] Result<bool> tryPublishIdleWritesInPlace(BindingSetHandle handle,
+                                                               const std::shared_ptr<BindingSetRecord>& current,
+                                                               std::span<PreparedResourceWrite> delta,
+                                                               const BindingSourceManagers& managers,
+                                                               std::span<const BindingWrite> samplerWrites = {})
         {
             const std::scoped_lock lock(mutex);
             auto* stored = sets.find(handle);
@@ -3016,6 +3046,11 @@ namespace rachis::d3d12
                 });
             }
 
+            if (!samplerWrites.empty())
+            {
+                if (auto published = publishIdleSamplerWrites(*current, managers, samplerWrites); !published)
+                    return std::unexpected(std::move(published.error()));
+            }
             for (auto& item : delta)
             {
                 auto& previousSource = current->resourceSources[item.descriptorOffset];
@@ -3620,12 +3655,39 @@ namespace rachis::d3d12
             return impl_->publishInPlaceWrites(set, current, *prepared);
         }
 
+        const auto samplerWrite = [&](const BindingWrite& write) {
+            const auto* entry = findEntry(*current->layout, write.binding);
+            return entry != nullptr && entry->entry.type == BindingType::sampler;
+        };
+        const bool ordinarySet = current->inPlace == nullptr;
+        const bool hasSamplerWrites = ordinarySet && std::ranges::any_of(writes, samplerWrite);
+        if (hasSamplerWrites)
+        {
+            SmallVector<BindingWrite, 8> resourceWrites;
+            SmallVector<BindingWrite, 8> samplerWrites;
+            for (const auto& write : writes)
+                (samplerWrite(write) ? samplerWrites : resourceWrites).push_back(write);
+
+            if (resourceWrites.empty() || !current->layout->hasSamplerFeedback)
+            {
+                auto delta = prepareResourceWriteDelta(*impl_->device,
+                                                       impl_->resourceStagingHeap,
+                                                       sourceManagers,
+                                                       *current->layout,
+                                                       *current,
+                                                       resourceWrites.span());
+                if (!delta)
+                    return std::unexpected(std::move(delta.error()));
+                auto published = impl_->tryPublishIdleWritesInPlace(
+                    set, current, delta->span(), sourceManagers, samplerWrites.span());
+                if (!published)
+                    return std::unexpected(std::move(published.error()));
+                if (*published)
+                    return {};
+            }
+        }
         const bool resourceOnlyFastPathCandidate =
-            current->inPlace == nullptr && !current->layout->hasSamplerFeedback &&
-            std::ranges::none_of(writes, [&](const BindingWrite& write) {
-                const auto* entry = findEntry(*current->layout, write.binding);
-                return entry != nullptr && entry->entry.type == BindingType::sampler;
-            });
+            ordinarySet && !current->layout->hasSamplerFeedback && !hasSamplerWrites;
         if (resourceOnlyFastPathCandidate)
         {
             auto delta = prepareResourceWriteDelta(
@@ -3634,7 +3696,7 @@ namespace rachis::d3d12
             {
                 return std::unexpected(std::move(delta.error()));
             }
-            auto publishedInPlace = impl_->tryPublishIdleResourceWritesInPlace(set, current, delta->span());
+            auto publishedInPlace = impl_->tryPublishIdleWritesInPlace(set, current, delta->span(), sourceManagers);
             if (!publishedInPlace)
             {
                 return std::unexpected(std::move(publishedInPlace.error()));
