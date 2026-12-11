@@ -63,6 +63,8 @@ namespace rachis::vulkan
                 return ShaderResourceType::uniformTexelBuffer;
             case BindingType::storageTexelBuffer:
                 return ShaderResourceType::storageTexelBuffer;
+            case BindingType::inputAttachment:
+                return ShaderResourceType::inputAttachment;
             case BindingType::combinedTextureSampler:
                 return ShaderResourceType::combinedTextureSampler;
             case BindingType::sampledTexture:

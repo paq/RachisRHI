@@ -474,6 +474,7 @@ namespace rachis
         bool updateAfterBindBindingArrays = false;
         bool dlss = false;
         bool bufferDeviceAddress = false;
+        bool colorInputAttachments = false;
     };
 
     namespace detail

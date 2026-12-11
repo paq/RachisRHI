@@ -45,7 +45,7 @@ namespace rachis::vulkan
                    type == ShaderResourceType::accelerationStructure || type == ShaderResourceType::minMipFeedback ||
                    type == ShaderResourceType::mipRegionUsedFeedback ||
                    type == ShaderResourceType::uniformTexelBuffer || type == ShaderResourceType::storageTexelBuffer ||
-                   type == ShaderResourceType::combinedTextureSampler;
+                   type == ShaderResourceType::combinedTextureSampler || type == ShaderResourceType::inputAttachment;
         }
 
         [[nodiscard]] constexpr bool pushConstantRequirementsOverlap(
@@ -289,6 +289,18 @@ namespace rachis::vulkan
             if (auto bindings = validateInterfaceBindings(desc.bindings); !bindings)
             {
                 return std::unexpected(std::move(bindings.error()));
+            }
+            for (const auto& binding : desc.bindings)
+            {
+                if (binding.type == ShaderResourceType::inputAttachment)
+                {
+                    if (!capabilities.colorInputAttachments)
+                        return std::unexpected(
+                            Error{ErrorCode::unsupported, 0, "Vulkan dynamic rendering local read is unavailable."});
+                    if (stage != ShaderStage::pixel)
+                        return std::unexpected(
+                            Error{ErrorCode::invalidArgument, 0, "Color input attachments require a pixel shader."});
+                }
             }
             if (auto pushConstants = validateInterfacePushConstants(desc.pushConstants); !pushConstants)
             {
@@ -3225,6 +3237,8 @@ namespace rachis::vulkan
                 return ShaderResourceType::combinedTextureSampler;
             }
             case TypeInfo::Kind::image:
+                if (shape.element->imageDimension == 6)
+                    return ShaderResourceType::inputAttachment; // SPIR-V DimSubpassData
                 if (shape.element->imageDimension == 5)
                     return shape.element->sampled == 2 ? ShaderResourceType::storageTexelBuffer
                                                        : ShaderResourceType::uniformTexelBuffer;

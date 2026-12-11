@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 21U
+#define RACHIS_ABI_VERSION 22U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -301,7 +301,8 @@ extern "C"
         RACHIS_TEXTURE_RENDER_TARGET = 1U << 4U,
         RACHIS_TEXTURE_DEPTH_STENCIL = 1U << 5U,
         RACHIS_TEXTURE_STORAGE_WRITE_ONLY = 1U << 7U,
-        RACHIS_TEXTURE_TRANSIENT_ATTACHMENT = 1U << 8U
+        RACHIS_TEXTURE_TRANSIENT_ATTACHMENT = 1U << 8U,
+        RACHIS_TEXTURE_INPUT_ATTACHMENT = 1U << 9U
     };
     enum
     {
@@ -408,7 +409,8 @@ extern "C"
         RACHIS_BINDING_SAMPLER = 5,
         RACHIS_BINDING_UNIFORM_TEXEL_BUFFER = 12,
         RACHIS_BINDING_STORAGE_TEXEL_BUFFER = 13,
-        RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER = 14
+        RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER = 14,
+        RACHIS_BINDING_INPUT_ATTACHMENT = 15
     };
     enum
     {
@@ -702,6 +704,8 @@ extern "C"
         uint32_t unclipped_depth;
         uint32_t attachmentless_sample_counts;
         uint64_t min_uniform_buffer_offset_alignment;
+        uint32_t color_input_attachments;
+        uint32_t reserved2;
     } rachis_device_capabilities;
 
     typedef struct rachis_format_properties

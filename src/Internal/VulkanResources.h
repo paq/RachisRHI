@@ -273,7 +273,8 @@ namespace rachis::vulkan
                                         ShaderStage enabledShaderStages = coreShaderStages,
                                         bool imageViewFormatReinterpretation = true,
                                         bool d3d12SharedHandles = false,
-                                        std::optional<bool> sharedTextures = {});
+                                        std::optional<bool> sharedTextures = {},
+                                        bool colorInputAttachments = false);
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
         [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
         void enableConditionalRendering(bool enabled) noexcept;
@@ -348,6 +349,7 @@ namespace rachis::vulkan
 
         struct ResolvedBindingTextureView final
         {
+            bool inputAttachment = false;
             VkImageView view = VK_NULL_HANDLE;
             VkImageLayout shaderLayout = VK_IMAGE_LAYOUT_GENERAL;
             TextureViewUsage usage = TextureViewUsage::sampled;
@@ -364,6 +366,7 @@ namespace rachis::vulkan
         struct ResolvedRenderAttachment final
         {
             bool transient = false;
+            bool inputAttachment = false;
             TextureHandle texture{};
             TextureAspect aspect{};
             VkImageSubresourceRange range{};
@@ -802,6 +805,7 @@ namespace rachis::vulkan
         bool memoryBudget_ = false;
         bool memoryPriority_ = false;
         bool variableRateShadingTier2_ = false;
+        bool colorInputAttachments_ = false;
         bool bufferDeviceAddress_ = false;
         bool accelerationStructures_ = false;
         bool rayTracingPipeline_ = false;

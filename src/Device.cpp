@@ -1747,6 +1747,8 @@ namespace rachis
             }
             if (hasAny(desc.usage, TextureUsage::transientAttachment) &&
                 ((desc.usage != (TextureUsage::renderTarget | TextureUsage::transientAttachment) &&
+                  desc.usage != (TextureUsage::renderTarget | TextureUsage::transientAttachment |
+                                 TextureUsage::inputAttachment) &&
                   desc.usage != (TextureUsage::depthStencil | TextureUsage::transientAttachment)) ||
                  desc.dimension != TextureDimension::texture2D || desc.mipLevels != 1 || !desc.viewFormats.empty() ||
                  desc.allocationFlags != ResourceAllocationFlag::none ||

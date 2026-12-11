@@ -73,6 +73,8 @@ namespace rachis::vulkan
                 return VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
             case BindingType::storageTexelBuffer:
                 return VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+            case BindingType::inputAttachment:
+                return VK_DESCRIPTOR_TYPE_INPUT_ATTACHMENT;
             case BindingType::combinedTextureSampler:
                 return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             case BindingType::sampledTexture:
@@ -631,6 +633,7 @@ namespace rachis::vulkan
             uniformBuffer,
             storageBuffer,
             sampledImage,
+            inputAttachment,
             storageImage,
             accelerationStructure,
         };
@@ -650,6 +653,8 @@ namespace rachis::vulkan
             case BindingType::readOnlyStorageBuffer:
             case BindingType::storageBuffer:
                 return DescriptorLimitClass::storageBuffer;
+            case BindingType::inputAttachment:
+                return DescriptorLimitClass::inputAttachment;
             case BindingType::uniformTexelBuffer:
             case BindingType::combinedTextureSampler:
             case BindingType::sampledTexture:
@@ -681,6 +686,8 @@ namespace rachis::vulkan
                 return limits.maxPerStageDescriptorUniformBuffers;
             case DescriptorLimitClass::storageBuffer:
                 return limits.maxPerStageDescriptorStorageBuffers;
+            case DescriptorLimitClass::inputAttachment:
+                return limits.maxPerStageDescriptorInputAttachments;
             case DescriptorLimitClass::sampledImage:
                 return limits.maxPerStageDescriptorSampledImages;
             case DescriptorLimitClass::storageImage:
@@ -702,6 +709,8 @@ namespace rachis::vulkan
                 return limits.maxDescriptorSetUniformBuffers;
             case DescriptorLimitClass::storageBuffer:
                 return limits.maxDescriptorSetStorageBuffers;
+            case DescriptorLimitClass::inputAttachment:
+                return limits.maxDescriptorSetInputAttachments;
             case DescriptorLimitClass::sampledImage:
                 return limits.maxDescriptorSetSampledImages;
             case DescriptorLimitClass::storageImage:
@@ -1423,7 +1432,9 @@ namespace rachis::vulkan
             }
             const auto expected =
                 slot.type == BindingType::storageTexture ? TextureViewUsage::storage : TextureViewUsage::sampled;
-            if (view->usage != expected)
+            if (slot.type == BindingType::inputAttachment
+                    ? (!view->inputAttachment || view->usage != TextureViewUsage::renderTarget)
+                    : view->usage != expected)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
@@ -1440,7 +1451,8 @@ namespace rachis::vulkan
                                                 : std::move(view->keepAlive);
             slot.buffer = VK_NULL_HANDLE;
             slot.imageView = view->view;
-            slot.shaderLayout = view->shaderLayout;
+            slot.shaderLayout =
+                slot.type == BindingType::inputAttachment ? VK_IMAGE_LAYOUT_GENERAL : view->shaderLayout;
             slot.sampler = VK_NULL_HANDLE;
             slot.accelerationStructure = VK_NULL_HANDLE;
             slot.accelerationStructureUse = {};
@@ -1560,7 +1572,8 @@ namespace rachis::vulkan
             {
                 return bindBuffer(sources.resources, write, sources.bufferLimits, slot);
             }
-            if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture)
+            if (slot.type == BindingType::inputAttachment || slot.type == BindingType::sampledTexture ||
+                slot.type == BindingType::storageTexture)
             {
                 return bindTextureView(sources.resources, write, slot);
             }
@@ -1817,8 +1830,8 @@ namespace rachis::vulkan
                     };
                     write.pBufferInfo = &buffers_[storageIndex];
                 }
-                else if (entry.type == BindingType::sampledTexture || entry.type == BindingType::storageTexture ||
-                         entry.type == BindingType::combinedTextureSampler)
+                else if (entry.type == BindingType::inputAttachment || entry.type == BindingType::sampledTexture ||
+                         entry.type == BindingType::storageTexture || entry.type == BindingType::combinedTextureSampler)
                 {
                     images_[storageIndex] = VkDescriptorImageInfo{
                         .sampler = slot.sampler,

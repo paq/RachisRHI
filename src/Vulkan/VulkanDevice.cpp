@@ -425,7 +425,8 @@ namespace rachis::vulkan
                                                        enabledShaderStages(capabilities_),
                                                        record_.imageViewFormatReinterpretation,
                                                        record_.d3d12SharedHandles,
-                                                       capabilities_.sharedTextureHandles);
+                                                       capabilities_.sharedTextureHandles,
+                                                       capabilities_.colorInputAttachments);
 #ifdef RACHIS_TESTING
         if (initialized)
         {
@@ -443,6 +444,7 @@ namespace rachis::vulkan
                 .maxPerStageDescriptorSamplers = nativeLimits.maxPerStageDescriptorSamplers,
                 .maxPerStageDescriptorUniformBuffers = nativeLimits.maxPerStageDescriptorUniformBuffers,
                 .maxPerStageDescriptorStorageBuffers = nativeLimits.maxPerStageDescriptorStorageBuffers,
+                .maxPerStageDescriptorInputAttachments = nativeLimits.maxPerStageDescriptorInputAttachments,
                 .maxPerStageDescriptorSampledImages = nativeLimits.maxPerStageDescriptorSampledImages,
                 .maxPerStageDescriptorStorageImages = nativeLimits.maxPerStageDescriptorStorageImages,
                 .maxPerStageDescriptorAccelerationStructures = record_.maxPerStageDescriptorAccelerationStructures,
@@ -452,6 +454,7 @@ namespace rachis::vulkan
                 .maxDescriptorSetUniformBuffersDynamic = nativeLimits.maxDescriptorSetUniformBuffersDynamic,
                 .maxDescriptorSetStorageBuffers = nativeLimits.maxDescriptorSetStorageBuffers,
                 .maxDescriptorSetStorageBuffersDynamic = nativeLimits.maxDescriptorSetStorageBuffersDynamic,
+                .maxDescriptorSetInputAttachments = nativeLimits.maxDescriptorSetInputAttachments,
                 .maxDescriptorSetSampledImages = nativeLimits.maxDescriptorSetSampledImages,
                 .maxDescriptorSetStorageImages = nativeLimits.maxDescriptorSetStorageImages,
                 .maxDescriptorSetAccelerationStructures = record_.maxDescriptorSetAccelerationStructures,
@@ -460,6 +463,7 @@ namespace rachis::vulkan
                 .maxPerStageDescriptorSamplers = record_.maxPerStageDescriptorUpdateAfterBindSamplers,
                 .maxPerStageDescriptorUniformBuffers = record_.maxPerStageDescriptorUpdateAfterBindUniformBuffers,
                 .maxPerStageDescriptorStorageBuffers = record_.maxPerStageDescriptorUpdateAfterBindStorageBuffers,
+                .maxPerStageDescriptorInputAttachments = nativeLimits.maxPerStageDescriptorInputAttachments,
                 .maxPerStageDescriptorSampledImages = record_.maxPerStageDescriptorUpdateAfterBindSampledImages,
                 .maxPerStageDescriptorStorageImages = record_.maxPerStageDescriptorUpdateAfterBindStorageImages,
                 .maxPerStageDescriptorAccelerationStructures =
@@ -470,6 +474,7 @@ namespace rachis::vulkan
                 .maxDescriptorSetUniformBuffersDynamic = record_.maxDescriptorSetUpdateAfterBindUniformBuffersDynamic,
                 .maxDescriptorSetStorageBuffers = record_.maxDescriptorSetUpdateAfterBindStorageBuffers,
                 .maxDescriptorSetStorageBuffersDynamic = record_.maxDescriptorSetUpdateAfterBindStorageBuffersDynamic,
+                .maxDescriptorSetInputAttachments = nativeLimits.maxDescriptorSetInputAttachments,
                 .maxDescriptorSetSampledImages = record_.maxDescriptorSetUpdateAfterBindSampledImages,
                 .maxDescriptorSetStorageImages = record_.maxDescriptorSetUpdateAfterBindStorageImages,
                 .maxDescriptorSetAccelerationStructures = record_.maxDescriptorSetUpdateAfterBindAccelerationStructures,

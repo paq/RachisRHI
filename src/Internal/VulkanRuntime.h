@@ -204,6 +204,7 @@ namespace rachis::vulkan
         bool conditionalRendering = false;
         bool maintenance4 = false;
         bool maintenance5 = false;
+        bool dynamicRenderingLocalRead = false;
         MeshShaderCapabilities meshShader{};
         bool variableRateShading = false;
         bool additionalShadingRates = false;

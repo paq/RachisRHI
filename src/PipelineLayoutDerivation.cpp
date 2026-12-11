@@ -35,6 +35,8 @@ namespace rachis
                 return BindingType::uniformTexelBuffer;
             case ShaderResourceType::storageTexelBuffer:
                 return BindingType::storageTexelBuffer;
+            case ShaderResourceType::inputAttachment:
+                return BindingType::inputAttachment;
             case ShaderResourceType::combinedTextureSampler:
                 return BindingType::combinedTextureSampler;
             case ShaderResourceType::sampledTexture:
@@ -67,6 +69,8 @@ namespace rachis
                 return "uniform texel buffer";
             case ShaderResourceType::storageTexelBuffer:
                 return "storage texel buffer";
+            case ShaderResourceType::inputAttachment:
+                return "input attachment";
             case ShaderResourceType::combinedTextureSampler:
                 return "combined texture sampler";
             case ShaderResourceType::sampledTexture:

@@ -60,6 +60,7 @@ namespace rachis::vulkan
         std::uint32_t maxPerStageDescriptorSamplers = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxPerStageDescriptorUniformBuffers = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxPerStageDescriptorStorageBuffers = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t maxPerStageDescriptorInputAttachments = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxPerStageDescriptorSampledImages = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxPerStageDescriptorStorageImages = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxPerStageDescriptorAccelerationStructures = std::numeric_limits<std::uint32_t>::max();
@@ -69,6 +70,7 @@ namespace rachis::vulkan
         std::uint32_t maxDescriptorSetUniformBuffersDynamic = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxDescriptorSetStorageBuffers = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxDescriptorSetStorageBuffersDynamic = std::numeric_limits<std::uint32_t>::max();
+        std::uint32_t maxDescriptorSetInputAttachments = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxDescriptorSetSampledImages = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxDescriptorSetStorageImages = std::numeric_limits<std::uint32_t>::max();
         std::uint32_t maxDescriptorSetAccelerationStructures = std::numeric_limits<std::uint32_t>::max();
