@@ -7,6 +7,8 @@ endif()
 set(upstream_files_RachisVulkanHeaders
     Apache-2.0-LICENSE.txt LICENSES/Apache-2.0.txt
     Vulkan-Headers-LICENSE.md LICENSE.md)
+set(upstream_files_RachisDlss
+    NVIDIA-RTX-SDKs-LICENSE.txt LICENSE.txt)
 set(upstream_files_RachisVolk
     volk-LICENSE.md LICENSE.md)
 set(upstream_files_RachisVma

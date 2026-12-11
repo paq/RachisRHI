@@ -407,6 +407,7 @@ namespace rachis
         bool shaderInt64AtomicStorageBuffer = false;
         bool shaderDrawIndex = false;
         bool updateAfterBindBindingArrays = false;
+        bool dlss = false;
     };
 
     namespace detail
