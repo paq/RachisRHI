@@ -418,7 +418,7 @@ namespace rachis::metal
         std::string label;
         bool runtimeCode = false;
         std::vector<MetalSpirvSpecializationConstant> declaredConstants{};
-        std::vector<std::uint32_t> workgroupSizeSpecIds{};
+        std::array<std::optional<std::uint32_t>, 3> workgroupSizeSpecIds{};
         std::vector<SpecializationConstant> specialization{};
     };
 
