@@ -640,7 +640,8 @@ namespace rachis::vulkan
                                             VulkanPresentCompletionStrategy presentCompletion,
                                             bool khrSwapchainMaintenance1,
                                             bool presentWaitEnabled,
-                                            bool mutableFormat) noexcept
+                                            bool mutableFormat,
+                                            bool displayTiming) noexcept
     {
         instance_ = instance;
         instanceTable_ = instanceTable;
@@ -654,6 +655,8 @@ namespace rachis::vulkan
         khrSwapchainMaintenance1_ = khrSwapchainMaintenance1;
         presentWaitEnabled_ = presentWaitEnabled;
         mutableFormat_ = mutableFormat;
+        displayTiming_ = displayTiming && table && table->vkGetPastPresentationTimingGOOGLE &&
+                         table->vkGetRefreshCycleDurationGOOGLE;
         const auto load = [instanceTable, device](const char* name) -> PFN_vkVoidFunction {
             if (device == VK_NULL_HANDLE || instanceTable == nullptr || instanceTable->vkGetDeviceProcAddr == nullptr)
             {
@@ -1833,6 +1836,8 @@ namespace rachis::vulkan
         record.desc.height = extent.height;
         record.desc.imageCount = imageCount;
         ++record.generation;
+        record.timingSequence = 0;
+        record.timingHistory.reset();
         record.contentsDefined = false;
         record.cancelledAcquire = false;
         record.suspended = false;
@@ -2339,9 +2344,15 @@ namespace rachis::vulkan
         }
 #endif
 
+        VkPresentTimeGOOGLE time{.presentID = static_cast<std::uint32_t>(record.timingSequence + 1),
+                                 .desiredPresentTime = 0};
+        const VkPresentTimesInfoGOOGLE times{.sType = VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE,
+                                             .pNext = completion.next(),
+                                             .swapchainCount = 1,
+                                             .pTimes = &time};
         const VkPresentInfoKHR info{
             .sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
-            .pNext = completion.next(),
+            .pNext = displayTiming_ ? &times : completion.next(),
             .waitSemaphoreCount = 1,
             .pWaitSemaphores = &image.present,
             .swapchainCount = 1,
@@ -2457,6 +2468,8 @@ namespace rachis::vulkan
         }
         if (*completedWhileHidden)
         {
+            if (displayTiming_)
+                record.timingHistory.settle(record.timingSequence, 0, PresentTimingFlags::hidden);
             return PresentStatus::occluded;
         }
 
@@ -2611,6 +2624,8 @@ namespace rachis::vulkan
         }
         record.lastPresentSubmitNs = nowNs;
         ++record.presentsCompleted;
+        if (displayTiming_)
+            record.timingHistory.submitted(++record.timingSequence);
     }
 
     Result<SwapchainPresentationInfo> VulkanSwapchainManager::queryPresentation(SwapchainHandle swapchain) const
@@ -2638,6 +2653,58 @@ namespace rachis::vulkan
             .hdr = record.desc.colorSpace == SurfaceColorSpace::hdr10St2084 ||
                    record.desc.colorSpace == SurfaceColorSpace::extendedSrgbLinear,
         };
+    }
+
+    Result<SwapchainPresentTimings> VulkanSwapchainManager::queryPresentTimings(
+        SwapchainHandle swapchain, std::uint64_t firstSequence, const detail::PresentTimingSink& records) const
+    {
+        const auto owner = findSwapchainRecord(swapchain);
+        if (!owner)
+            return std::unexpected(invalidSwapchain());
+        const std::scoped_lock lock(owner->recordMutex);
+        if (owner->destroyed)
+            return std::unexpected(invalidSwapchain());
+        if (!displayTiming_ || owner->swapchain == VK_NULL_HANDLE)
+            return std::unexpected(
+                Error{ErrorCode::unsupported, 0, "This swapchain has no monotonic display timing source."});
+        std::array<VkPastPresentationTimingGOOGLE, detail::PresentTimingHistory::capacity> past{};
+        std::uint64_t newest = 0;
+        VkResult status;
+        do
+        {
+            std::uint32_t count = static_cast<std::uint32_t>(past.size());
+            status = table_->vkGetPastPresentationTimingGOOGLE(device_, owner->swapchain, &count, past.data());
+            if (status != VK_SUCCESS && status != VK_INCOMPLETE)
+                return std::unexpected(
+                    makeVulkanError(vulkanResultErrorCode(status), status, "vkGetPastPresentationTimingGOOGLE"));
+            for (const auto& item : std::span(past).first(count))
+            {
+                const auto age = static_cast<std::uint32_t>(owner->timingSequence) - item.presentID;
+                if (age >= past.size() || age >= owner->timingSequence || item.actualPresentTime == 0)
+                    continue;
+                const auto seq = owner->timingSequence - age;
+                owner->timingHistory.settle(seq, item.actualPresentTime, PresentTimingFlags::displayed);
+                newest = std::max(newest, seq);
+            }
+            if (count == 0)
+                break;
+        } while (status == VK_INCOMPLETE);
+        owner->timingHistory.settleBefore(newest);
+        VkRefreshCycleDurationGOOGLE cycle{};
+        status = table_->vkGetRefreshCycleDurationGOOGLE(device_, owner->swapchain, &cycle);
+        if (status != VK_SUCCESS)
+            return std::unexpected(
+                makeVulkanError(vulkanResultErrorCode(status), status, "vkGetRefreshCycleDurationGOOGLE"));
+        const auto snapshot = owner->timingHistory.read(firstSequence, records);
+        return SwapchainPresentTimings{.cpuClock = CpuClock::monotonic,
+                                       .cpuFrequency = 1'000'000'000ULL,
+                                       .generation = owner->generation,
+                                       .submittedSequence = snapshot.submittedSequence,
+                                       .settledSequence = snapshot.settledSequence,
+                                       .firstAvailableSequence = snapshot.firstAvailableSequence,
+                                       .refreshIntervalNs = cycle.refreshDuration,
+                                       .maxRefreshIntervalNs = cycle.refreshDuration,
+                                       .recordCount = snapshot.recordCount};
     }
 
     Result<SwapchainFrameTiming> VulkanSwapchainManager::queryFrameTiming(SwapchainHandle swapchain) const
