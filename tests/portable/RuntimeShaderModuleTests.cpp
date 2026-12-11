@@ -871,83 +871,98 @@ kernel void fill(constant Params& params [[buffer(2)]],
 }
 #endif
 
-#if defined(RACHIS_ENABLE_METAL) && RACHIS_ENABLE_METAL
-TEST_CASE("Metal runtime SPIR-V reads a stored subpass input at the fragment coordinate",
-          "[size:large][rhi][metal][runtime-shader]")
+#if RACHIS_ENABLE_METAL || RACHIS_ENABLE_D3D12
+TEST_CASE("Runtime SPIR-V reads a stored subpass input at the fragment coordinate", RACHIS_RUNTIME_SHADER_TAGS)
 {
     using namespace rachis;
-    auto created = createDevice({.backend = Backend::metal, .validation = ValidationLevel::standard});
-    REQUIRE(created);
-    auto& device = *created;
-    auto vertexDesc = spirvModule(ShaderStage::vertex, spirvBytes(spirv::subpassVertex), "Upper half VS");
-    auto vertex = device.createShaderModule(vertexDesc);
-    auto pixel =
-        device.createShaderModule(spirvModule(ShaderStage::pixel, spirvBytes(spirv::subpassPixel), "Input PS"));
-    REQUIRE(vertex);
-    if (!pixel)
-        FAIL(pixel.error().message);
-    const auto layout = createDerivedLayout(device, std::array{*vertex, *pixel});
-    auto previous = device.createTexture({.width = targetSize,
-                                          .height = targetSize,
-                                          .format = Format::rgba8Unorm,
-                                          .usage = TextureUsage::sampled | TextureUsage::renderTarget});
-    REQUIRE(previous);
-    auto input = device.createTextureView({.texture = *previous});
-    auto output = device.createTextureView({.texture = *previous, .usage = TextureViewUsage::renderTarget});
-    REQUIRE(input);
-    REQUIRE(output);
-    auto command = rachis::test::acquireCommandBuffer(device, QueueType::graphics);
-    REQUIRE(command);
-    REQUIRE(device.textureBarrier(*command,
-                                  {.texture = *previous,
-                                   .stagesAfter = PipelineStage::renderTarget,
-                                   .accessAfter = Access::renderTarget,
-                                   .layoutAfter = TextureLayout::renderTarget}));
-    const std::array clear{
-        ColorAttachment{.view = *output, .loadOperation = LoadOperation::clear, .clearValue = {0, 1, 0, 1}}};
-    REQUIRE(device.beginRendering(*command, {.colorAttachments = clear}));
-    REQUIRE(device.endRendering(*command));
-    REQUIRE(device.textureBarrier(*command,
-                                  {.texture = *previous,
-                                   .stagesBefore = PipelineStage::renderTarget,
-                                   .stagesAfter = PipelineStage::pixelShader,
-                                   .accessBefore = Access::renderTarget,
-                                   .accessAfter = Access::shaderResource,
-                                   .layoutBefore = TextureLayout::renderTarget,
-                                   .layoutAfter = TextureLayout::shaderResource}));
-    auto point = device.submit(std::move(*command));
-    REQUIRE(point);
-    REQUIRE(device.wait(*point));
-    const std::array white{1.F, 1.F, 1.F, 1.F};
-    const auto tint = createUploadBuffer(device, std::as_bytes(std::span{white}), "Tint");
-    auto sampler = device.createSampler({});
-    REQUIRE(sampler);
-    const std::array writes{BindingWrite{.binding = 4, .resource = *input},
-                            BindingWrite{.binding = 5, .resource = *input},
-                            BindingWrite{.binding = 0x80000005U, .resource = *sampler},
-                            BindingWrite{.binding = 13, .resource = BufferBinding{.buffer = tint}}};
-    const auto set = createSet(device, layout, 0, writes);
-    const std::array colors{ColorTargetState{.format = Format::rgba8Unorm}};
-    auto pipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
-                                                   .vertexShader = *vertex,
-                                                   .pixelShader = *pixel,
-                                                   .cullMode = CullMode::none,
-                                                   .colorTargets = colors});
-    if (!pipeline)
-        FAIL(pipeline.error().message);
-    const auto target = createColorTarget(device);
-    CHECK(near(drawAndReadPixel(device, *pipeline, set.set, {}, target, targetSize / 4), {0, 255, 0, 255}));
-    vertexDesc.flipMetalSpirvVertexY = true;
-    auto flipped = device.createShaderModule(vertexDesc);
-    REQUIRE(flipped);
-    auto flippedPipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
-                                                          .vertexShader = *flipped,
-                                                          .pixelShader = *pixel,
-                                                          .cullMode = CullMode::none,
-                                                          .colorTargets = colors});
-    REQUIRE(flippedPipeline);
-    CHECK(near(drawAndReadPixel(device, *flippedPipeline, set.set, {}, target, targetSize / 4), {0, 0, 0, 0}));
-    CHECK(near(drawAndReadPixel(device, *flippedPipeline, set.set, {}, target, 3 * targetSize / 4), {0, 255, 0, 255}));
-    CHECK(device.diagnosticCounts().errors == 0);
+    for (const auto& spec : runtimeBackends())
+    {
+        if (spec.desc.backend == Backend::vulkan)
+            continue;
+        CAPTURE(spec.name);
+        const bool metal = spec.desc.backend == Backend::metal;
+        auto created = createDevice(spec.desc);
+        REQUIRE(created);
+        auto& device = *created;
+        auto vertexDesc = spirvModule(ShaderStage::vertex, spirvBytes(spirv::subpassVertex), "Upper half VS");
+        auto vertex = device.createShaderModule(vertexDesc);
+        auto pixel = device.createShaderModule(
+            spirvModule(ShaderStage::pixel,
+                        metal ? spirvBytes(spirv::subpassPixel) : spirvBytes(spirv::storedInputPixel),
+                        "Input PS"));
+        REQUIRE(vertex);
+        if (!pixel)
+            FAIL(pixel.error().message);
+        const auto layout = createDerivedLayout(device, std::array{*vertex, *pixel});
+        auto previous = device.createTexture({.width = targetSize,
+                                              .height = targetSize,
+                                              .format = Format::rgba8Unorm,
+                                              .usage = TextureUsage::sampled | TextureUsage::renderTarget});
+        REQUIRE(previous);
+        auto input = device.createTextureView({.texture = *previous});
+        auto output = device.createTextureView({.texture = *previous, .usage = TextureViewUsage::renderTarget});
+        REQUIRE(input);
+        REQUIRE(output);
+        auto command = rachis::test::acquireCommandBuffer(device, QueueType::graphics);
+        REQUIRE(command);
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *previous,
+                                       .stagesAfter = PipelineStage::renderTarget,
+                                       .accessAfter = Access::renderTarget,
+                                       .layoutAfter = TextureLayout::renderTarget}));
+        const std::array clear{
+            ColorAttachment{.view = *output, .loadOperation = LoadOperation::clear, .clearValue = {0, 1, 0, 1}}};
+        REQUIRE(device.beginRendering(*command, {.colorAttachments = clear}));
+        REQUIRE(device.endRendering(*command));
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *previous,
+                                       .stagesBefore = PipelineStage::renderTarget,
+                                       .stagesAfter = PipelineStage::pixelShader,
+                                       .accessBefore = Access::renderTarget,
+                                       .accessAfter = Access::shaderResource,
+                                       .layoutBefore = TextureLayout::renderTarget,
+                                       .layoutAfter = TextureLayout::shaderResource}));
+        auto point = device.submit(std::move(*command));
+        REQUIRE(point);
+        REQUIRE(device.wait(*point));
+        const std::array white{1.F, 1.F, 1.F, 1.F};
+        const auto tint = createUploadBuffer(device, std::as_bytes(std::span{white}), "Tint");
+        auto sampler = device.createSampler({});
+        REQUIRE(sampler);
+        std::vector writes{BindingWrite{.binding = 4, .resource = *input},
+                           BindingWrite{.binding = 13, .resource = BufferBinding{.buffer = tint}}};
+        if (metal)
+        {
+            writes.push_back({.binding = 5, .resource = *input});
+            writes.push_back({.binding = 0x80000005U, .resource = *sampler});
+        }
+        const auto set = createSet(device, layout, 0, writes);
+        const std::array colors{ColorTargetState{.format = Format::rgba8Unorm}};
+        auto pipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
+                                                       .vertexShader = *vertex,
+                                                       .pixelShader = *pixel,
+                                                       .cullMode = CullMode::none,
+                                                       .colorTargets = colors});
+        if (!pipeline)
+            FAIL(pipeline.error().message);
+        const auto target = createColorTarget(device);
+        CHECK(near(drawAndReadPixel(device, *pipeline, set.set, {}, target, targetSize / 4), {0, 255, 0, 255}));
+        CHECK(device.diagnosticCounts().errors == 0);
+        if (!metal)
+            continue;
+        vertexDesc.flipMetalSpirvVertexY = true;
+        auto flipped = device.createShaderModule(vertexDesc);
+        REQUIRE(flipped);
+        auto flippedPipeline = device.createGraphicsPipeline({.layout = layout.pipelineLayout,
+                                                              .vertexShader = *flipped,
+                                                              .pixelShader = *pixel,
+                                                              .cullMode = CullMode::none,
+                                                              .colorTargets = colors});
+        REQUIRE(flippedPipeline);
+        CHECK(near(drawAndReadPixel(device, *flippedPipeline, set.set, {}, target, targetSize / 4), {0, 0, 0, 0}));
+        CHECK(near(drawAndReadPixel(device, *flippedPipeline, set.set, {}, target, 3 * targetSize / 4),
+                   {0, 255, 0, 255}));
+        CHECK(device.diagnosticCounts().errors == 0);
+    }
 }
 #endif

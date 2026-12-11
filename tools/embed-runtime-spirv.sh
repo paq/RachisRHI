@@ -17,7 +17,7 @@ tmp="$work/RuntimeSpirvShaders.h"
     echo "namespace rachis::test::runtime_spirv"
     echo "{"
 } >"$tmp"
-for fixture in vert frag comp subpass.frag subpass.vert workgroup.comp; do
+for fixture in vert frag comp subpass.frag subpass.vert stored-input.frag workgroup.comp; do
     stage="${fixture##*.}"
     case "$fixture" in
         vert) symbol=vertex ;;
@@ -26,6 +26,7 @@ for fixture in vert frag comp subpass.frag subpass.vert workgroup.comp; do
         workgroup.comp) symbol=workgroupCompute ;;
         subpass.frag) symbol=subpassPixel ;;
         subpass.vert) symbol=subpassVertex ;;
+        stored-input.frag) symbol=storedInputPixel ;;
     esac
     glslangValidator -V --target-env vulkan1.3 -S "$stage" -o "$work/$stage.spv" "$root/tests/shaders/RuntimeSpirv.$fixture" >/dev/null
     spirv-val --target-env vulkan1.3 "$work/$stage.spv"
