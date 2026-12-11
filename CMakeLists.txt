@@ -3381,6 +3381,19 @@ if(rachis_build_tests)
             STAGE compute
             REFLECT)
         rachis_add_shader(RachisRHITests
+            NAME MultisampleLoad
+            SOURCE tests/shaders/MultisampleLoad.hlsl
+            ENTRY main
+            STAGE compute
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME MultisampleArrayLoad
+            SOURCE tests/shaders/MultisampleLoad.hlsl
+            ENTRY main
+            STAGE compute
+            DEFINES RACHIS_TEST_MSAA_ARRAY=1
+            REFLECT)
+        rachis_add_shader(RachisRHITests
             NAME DepthHalfVertex
             SOURCE tests/shaders/DepthHalf.hlsl
             ENTRY vertexMain

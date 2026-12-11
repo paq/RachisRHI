@@ -423,6 +423,12 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
 
 ---
 
+## Reading multisampled attachments
+
+Create a single-mip 2D color or depth attachment with `TextureUsage::sampled` and the desired sample count. Bind a sampled `texture2D` or `texture2DArray` view and transition the corresponding aspect to `TextureLayout::shaderResource` before reading it. The shader selects a sample with `Texture2DMS.Load(pixel, sampleIndex)` or `Texture2DMSArray.Load(int3(pixel, layer), sampleIndex)`. Metal's native `read` takes unsigned coordinates. The [multisample load fixture](../tests/shaders/MultisampleLoad.hlsl) shows both paths for the pinned Slang compiler.
+
+---
+
 ## Cube texture views
 
 A square, single-sampled 2D texture with a multiple of six array layers supports sampled cube and cube-array views, including depth-aspect views of depth textures. Set `firstArrayLayer` to a multiple of six. A cube view selects six faces in +X, -X, +Y, -Y, +Z, -Z order. A cube-array view selects one or more consecutive cubes. A 1D or 2D view of an array selects one layer at `firstArrayLayer`.

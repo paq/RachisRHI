@@ -388,13 +388,13 @@ namespace rachis::d3d12
                 const bool depthAttachment = hasAny(desc.usage, TextureUsage::depthStencil);
                 const bool singleMip2DAttachment = desc.dimension == TextureDimension::texture2D &&
                                                    desc.mipLevels == 1 && colorAttachment != depthAttachment;
-                const bool shaderAccessible = hasAny(desc.usage, TextureUsage::sampled | TextureUsage::storage);
-                if (desc.sampleCount != 1 && (!singleMip2DAttachment || shaderAccessible))
+                const bool storage = hasAny(desc.usage, TextureUsage::storage);
+                if (desc.sampleCount != 1 && (!singleMip2DAttachment || storage))
                 {
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,
                         0,
-                        "A multisampled texture must be a single-mip 2D attachment with optional copy usage.",
+                        "A multisampled texture must be a single-mip 2D attachment without storage usage.",
                     });
                 }
                 if (desc.mipLevels > fullMipCount(desc) || desc.mipLevels > D3D12_REQ_MIP_LEVELS)
@@ -611,7 +611,13 @@ namespace rachis::d3d12
                 }
                 if (hasAny(desc.usage, TextureUsage::sampled))
                 {
-                    supported = requireSampledFormatSupport(device, info.sampled, "sampled textures");
+                    supported = desc.sampleCount > 1
+                                    ? requireFormatSupport(device,
+                                                           info.sampled,
+                                                           D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD,
+                                                           D3D12_FORMAT_SUPPORT2_NONE,
+                                                           "multisampled texture loads")
+                                    : requireSampledFormatSupport(device, info.sampled, "sampled textures");
                     if (!supported)
                     {
                         return supported;

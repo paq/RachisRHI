@@ -175,13 +175,20 @@ namespace rachis::d3d12
             std::uint32_t arrayCount = 0;
         };
 
-        [[nodiscard]] Status requireViewFormatSupport(ID3D12Device& device, DXGI_FORMAT format, TextureViewUsage usage)
+        [[nodiscard]] Status requireViewFormatSupport(ID3D12Device& device,
+                                                      DXGI_FORMAT format,
+                                                      TextureViewUsage usage,
+                                                      bool multisampled)
         {
             D3D12_FORMAT_SUPPORT1 requiredSupport1 = D3D12_FORMAT_SUPPORT1_NONE;
             D3D12_FORMAT_SUPPORT2 requiredSupport2 = D3D12_FORMAT_SUPPORT2_NONE;
             switch (usage)
             {
             case TextureViewUsage::sampled:
+                if (multisampled)
+                {
+                    requiredSupport1 = D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD;
+                }
                 break;
             case TextureViewUsage::storage:
                 requiredSupport1 = D3D12_FORMAT_SUPPORT1_TYPED_UNORDERED_ACCESS_VIEW;
@@ -210,7 +217,7 @@ namespace rachis::d3d12
                 });
             }
             const bool supportsSampledView =
-                usage != TextureViewUsage::sampled || format::supportsSampledUsage(support.Support1);
+                usage != TextureViewUsage::sampled || multisampled || format::supportsSampledUsage(support.Support1);
             if (!supportsSampledView || (support.Support1 & requiredSupport1) != requiredSupport1 ||
                 (support.Support2 & requiredSupport2) != requiredSupport2)
             {
@@ -293,7 +300,8 @@ namespace rachis::d3d12
                     "The texture view format, usage, and aspect combination is invalid.",
                 });
             }
-            auto formatSupported = requireViewFormatSupport(device, nativeFormat, desc.usage);
+            auto formatSupported =
+                requireViewFormatSupport(device, nativeFormat, desc.usage, source.desc.sampleCount > 1);
             if (!formatSupported)
             {
                 return std::unexpected(std::move(formatSupported.error()));
@@ -345,17 +353,14 @@ namespace rachis::d3d12
                 });
             }
             const bool multisampledTexture = source.desc.sampleCount != 1;
-            const bool attachmentView =
-                desc.usage != TextureViewUsage::sampled && desc.usage != TextureViewUsage::storage;
             const bool twoDimensionalView = desc.dimension == TextureViewDimension::texture2D ||
                                             desc.dimension == TextureViewDimension::texture2DArray;
-            const bool twoDimensionalAttachmentView = attachmentView && twoDimensionalView;
-            if (multisampledTexture && !twoDimensionalAttachmentView)
+            if (multisampledTexture && (!twoDimensionalView || desc.usage == TextureViewUsage::storage))
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
-                    "A multisampled attachment requires a 2D or 2D-array attachment view.",
+                    "Multisampled textures require a 2D or 2D-array sampled or attachment view.",
                 });
             }
             return {};
@@ -527,6 +532,11 @@ namespace rachis::d3d12
                 };
                 break;
             case TextureViewDimension::texture2D:
+                if (source.desc.sampleCount > 1)
+                {
+                    native.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+                    break;
+                }
                 native.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
                 native.Texture2D = {
                     view.desc.firstMipLevel,
@@ -536,6 +546,12 @@ namespace rachis::d3d12
                 };
                 break;
             case TextureViewDimension::texture2DArray:
+                if (source.desc.sampleCount > 1)
+                {
+                    native.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMSARRAY;
+                    native.Texture2DMSArray = {view.desc.firstArrayLayer, view.arrayCount};
+                    break;
+                }
                 native.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DARRAY;
                 native.Texture2DArray = {
                     view.desc.firstMipLevel,
