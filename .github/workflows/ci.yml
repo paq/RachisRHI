@@ -41,6 +41,7 @@ jobs:
             debug-layer: true
           - name: D3D12 and Vulkan
             configure: windows-x64-both
+            dlss: -DRACHIS_ENABLE_DLSS=ON
             build: windows-x64-both-debug
             test: '--test-dir out/build/windows-x64-both -C Debug -L size:small --no-tests=error'
           - name: release package
@@ -86,7 +87,7 @@ jobs:
           slangc -v
 
       - name: Configure
-        run: cmake --preset ${{ matrix.configure }} "-DRACHIS_DXC_EXECUTABLE=$env:RACHIS_WINDOWS_SDK_DXC"
+        run: cmake --preset ${{ matrix.configure }} ${{ matrix.dlss }} "-DRACHIS_DXC_EXECUTABLE=$env:RACHIS_WINDOWS_SDK_DXC"
 
       - name: Build
         run: cmake --build --preset ${{ matrix.build }}
@@ -129,6 +130,7 @@ jobs:
           - name: Linux Vulkan
             runner: ubuntu-24.04
             configure: linux-x64-vulkan
+            dlss: -DRACHIS_ENABLE_DLSS=ON
             build: linux-x64-vulkan-debug
             test: '--preset linux-x64-vulkan-small-medium -LE requires:'
           - name: Linux release package
@@ -172,7 +174,7 @@ jobs:
           slangc -v
 
       - name: Configure
-        run: cmake --preset ${{ matrix.configure }}
+        run: cmake --preset ${{ matrix.configure }} ${{ matrix.dlss }}
 
       - name: Build
         run: cmake --build --preset ${{ matrix.build }}

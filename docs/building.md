@@ -230,3 +230,10 @@ If your parent project defines any of these targets **before** adding RachisRHI,
 - Defining any of these target names *after* RachisRHI will collide with RachisRHI's targets.
 - The Vulkan backend compiles `VMA_IMPLEMENTATION` itself, so the parent project must not compile it again.
 - On Windows, executables still require runtime DLLs as described in [Windows runtime DLLs](using.md#windows-runtime-dlls).
+
+
+## NVIDIA DLSS SDK
+
+On Windows and Linux, configure with `-DRACHIS_ENABLE_DLSS=ON` to download the pinned NVIDIA SDK and link NGX. The default is off. Windows builds use the DLL version of the MSVC runtime. The SDK supports x86-64 and ARM64.
+
+When packaging a DLSS application, copy the release runtime from the installed Rachis `bin` directory beside the executable: `nvngx_dlss.dll` on Windows or `libnvidia-ngx-dlss.so.310.9.16` on Linux. SDK integration alone leaves the device's `dlss` capability false until NGX initializes on a supported device.
