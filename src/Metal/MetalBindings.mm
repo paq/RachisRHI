@@ -769,9 +769,7 @@ namespace rachis::metal
                                       static_cast<std::uint8_t>(BindingFlag::updateAfterBind);
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
-            if (entry.count == 0 ||
-                (!unbounded && entry.binding > std::numeric_limits<std::uint32_t>::max() - (entry.count - 1)) ||
-                !metalIsValidVisibility(entry.visibility) || (flags & ~allowedFlags) != 0)
+            if (entry.count == 0 || !metalIsValidVisibility(entry.visibility) || (flags & ~allowedFlags) != 0)
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument,

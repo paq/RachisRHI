@@ -3129,8 +3129,9 @@ TEST_CASE("Portable samplers, binding layouts, pools, and sets enforce capacity 
         rachis::BindingLayoutEntry{1, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 4},
         rachis::BindingLayoutEntry{3, rachis::BindingType::sampledTexture, rachis::ShaderStage::pixel, 1},
     };
-    CHECK(device.createBindingLayout({.entries = overlappingArrayBindings}).error().code ==
-          rachis::ErrorCode::invalidArgument);
+    auto denseLayout = device.createBindingLayout({.entries = overlappingArrayBindings});
+    REQUIRE(denseLayout);
+    REQUIRE(device.destroyBindingLayout(*denseLayout));
 
     const std::array zeroCountBinding{
         rachis::BindingLayoutEntry{0, rachis::BindingType::uniformBuffer, rachis::ShaderStage::compute, 0},

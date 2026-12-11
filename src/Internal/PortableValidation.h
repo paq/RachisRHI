@@ -688,9 +688,8 @@ namespace rachis::detail
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
 
-            if (entry.count == 0 ||
-                (!unbounded && entry.binding > std::numeric_limits<std::uint32_t>::max() - (entry.count - 1U)) ||
-                visibility == 0 || (visibility & ~allowedVisibility) != 0 || (flags & ~allowedFlags) != 0)
+            if (entry.count == 0 || visibility == 0 || (visibility & ~allowedVisibility) != 0 ||
+                (flags & ~allowedFlags) != 0)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,

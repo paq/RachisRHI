@@ -116,8 +116,11 @@ namespace rachis::d3d12
         std::string entryPoint;
         std::vector<D3D12SpirvSpecializationConstant> declaredConstants;
         std::vector<std::uint32_t> interfaceShapingSpecIds;
+        std::vector<D3D12RegisterRemap> defaultRemaps;
         mutable std::mutex cacheMutex;
-        mutable std::map<SpecializationSet, std::shared_ptr<const ShaderBytecode>> specializedBytecodes;
+        mutable std::map<std::pair<SpecializationSet, std::vector<D3D12RegisterRemap>>,
+                         std::shared_ptr<const ShaderBytecode>>
+            specializedBytecodes;
     };
 
     struct ShaderModuleRecord final
@@ -145,6 +148,7 @@ namespace rachis::d3d12
     {
         Microsoft::WRL::ComPtr<ID3D12RootSignature> rootSignature;
         std::vector<NativePipelineLayoutSlot> slots;
+        std::vector<D3D12RegisterRemap> remaps;
         std::vector<PushConstantRange> pushConstantRanges;
         std::uint32_t pushConstantRootParameter = invalidRootParameter;
         std::uint32_t pushConstantSize = 0;
