@@ -470,6 +470,8 @@ namespace rachis::d3d12
                 TextureAspect aspect;
                 ResolveMode mode;
                 bool preserve;
+                std::vector<std::function<void()>> depthDraws{};
+                std::size_t barrierIndex = 0;
                 std::vector<D3D12_RENDER_PASS_ENDING_ACCESS_RESOLVE_SUBRESOURCE_PARAMETERS> layers;
             };
             std::vector<Resolve> resolves;
@@ -801,7 +803,12 @@ namespace rachis::d3d12
             if (color ? mode != ResolveMode::average : mode != ResolveMode::minimum && mode != ResolveMode::maximum)
                 return std::unexpected(
                     Error{ErrorCode::unsupported, 0, "The requested D3D12 attachment resolve mode is unsupported."});
-            RenderingRecord::Resolve resolve{source, *target, aspect, mode, store == StoreOperation::store, {}};
+            RenderingRecord::Resolve resolve{.source = source,
+                                             .target = *target,
+                                             .aspect = aspect,
+                                             .mode = mode,
+                                             .preserve = store == StoreOperation::store,
+                                             .layers = {}};
             resolve.layers.reserve(scope.layerCount);
             const auto subresource = [aspect](const NativeTextureView& view, UINT layer) {
                 const UINT plane = aspect == TextureAspect::stencil ? 1U : 0U;
@@ -827,6 +834,7 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status prepareResolveBarriers(RenderingRecord& scope,
                                                     ResourceManager& resources,
+                                                    BindingManager& bindings,
                                                     QueueManager& queues,
                                                     detail::BackendCommandBuffer& command)
         {
@@ -837,7 +845,7 @@ namespace rachis::d3d12
                 return std::unexpected(std::move(list.error()));
             scope.resolveList = *list;
             std::vector<TextureBarrier> barriers;
-            for (const auto& resolve : scope.resolves)
+            for (auto& resolve : scope.resolves)
             {
                 const bool color = resolve.aspect == TextureAspect::color;
                 TextureBarrier barrier{
@@ -853,11 +861,52 @@ namespace rachis::d3d12
                                      resolve.target.viewDesc.firstArrayLayer,
                                      scope.layerCount,
                                      resolve.aspect}};
+                resolve.barrierIndex = barriers.size();
+                const bool shaderResolve = !color && attachmentFormat(resolve.source) == Format::d32Float;
+                if (shaderResolve)
+                {
+                    auto source = barrier;
+                    source.texture = resolve.source.viewDesc.texture;
+                    source.accessAfter = Access::resolveSource;
+                    source.layoutAfter = TextureLayout::resolveSource;
+                    source.subresources.firstMipLevel = resolve.source.viewDesc.firstMipLevel;
+                    source.subresources.firstArrayLayer = resolve.source.viewDesc.firstArrayLayer;
+                    barriers.push_back(source);
+                    for (UINT layer = 0; layer < scope.layerCount; ++layer)
+                    {
+                        if (scope.viewMask && (layer >= 32 || !(scope.viewMask & (1U << layer))))
+                            continue;
+                        auto draw = resources.prepareAttachmentDepthResolve(
+                            queues,
+                            bindings,
+                            command,
+                            {.source = source.texture,
+                             .sourceSubresource = {.mipLevel = source.subresources.firstMipLevel,
+                                                   .arrayLayer = source.subresources.firstArrayLayer + layer,
+                                                   .aspect = resolve.aspect},
+                             .destination = barrier.texture,
+                             .destinationSubresource = {.mipLevel = barrier.subresources.firstMipLevel,
+                                                        .arrayLayer = barrier.subresources.firstArrayLayer + layer,
+                                                        .aspect = resolve.aspect},
+                             .mode = resolve.mode});
+                        if (!draw)
+                            return std::unexpected(std::move(draw.error()));
+                        resolve.depthDraws.push_back(std::move(*draw));
+                    }
+                }
                 barriers.push_back(barrier);
                 std::swap(barrier.stagesBefore, barrier.stagesAfter);
                 std::swap(barrier.accessBefore, barrier.accessAfter);
                 std::swap(barrier.layoutBefore, barrier.layoutAfter);
                 barriers.push_back(barrier);
+                if (shaderResolve)
+                {
+                    auto source = barriers[resolve.barrierIndex];
+                    std::swap(source.stagesBefore, source.stagesAfter);
+                    std::swap(source.accessBefore, source.accessAfter);
+                    std::swap(source.layoutBefore, source.layoutAfter);
+                    barriers.push_back(source);
+                }
             }
             auto native = resources.prepareNativeTextureBarrierSequence(queues, command, barriers);
             if (!native)
@@ -872,7 +921,17 @@ namespace rachis::d3d12
             {
                 const auto& resolve = scope.resolves[i];
                 auto& list = *scope.resolveList;
-                scope.resolveBarriers->record(i * 2, list);
+                const auto first = resolve.barrierIndex;
+                scope.resolveBarriers->record(first, list);
+                if (!resolve.depthDraws.empty())
+                {
+                    scope.resolveBarriers->record(first + 1, list);
+                    for (const auto& draw : resolve.depthDraws)
+                        draw();
+                    scope.resolveBarriers->record(first + 2, list);
+                    scope.resolveBarriers->record(first + 3, list);
+                    continue;
+                }
                 D3D12_RENDER_PASS_ENDING_ACCESS end{};
                 end.Type = D3D12_RENDER_PASS_ENDING_ACCESS_TYPE_RESOLVE;
                 end.Resolve = {.pSrcResource = resolve.source.texture.resource,
@@ -911,7 +970,7 @@ namespace rachis::d3d12
                     list.BeginRenderPass(0, nullptr, &target, D3D12_RENDER_PASS_FLAG_NONE);
                 }
                 list.EndRenderPass();
-                scope.resolveBarriers->record(i * 2 + 1, list);
+                scope.resolveBarriers->record(first + 1, list);
             }
         }
 
@@ -1679,6 +1738,7 @@ namespace rachis::d3d12
 
     Status PipelineManager::beginRendering(QueueManager& queues,
                                            ResourceManager& resources,
+                                           BindingManager& bindings,
                                            ViewManager& views,
                                            QueryManager& queries,
                                            detail::BackendCommandBuffer& commandBuffer,
@@ -1729,7 +1789,7 @@ namespace rachis::d3d12
             return retainedDependencies;
         }
 
-        if (auto valid = prepareResolveBarriers(rendering, resources, queues, commandBuffer); !valid)
+        if (auto valid = prepareResolveBarriers(rendering, resources, bindings, queues, commandBuffer); !valid)
             return valid;
         const auto commitRendering = [&]() noexcept {
             if (preparedTimestamps->has_value())

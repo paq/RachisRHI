@@ -1544,14 +1544,9 @@ namespace rachis::d3d12
         [[nodiscard]] Result<DepthResolveDraw> prepareDepthResolveDraw(const DepthResolvePipeline& resolvePipeline,
                                                                        QueueManager& queues,
                                                                        BindingManager& bindings,
-                                                                       const PipelineManager& pipelines,
+                                                                       const NativePipelineContinuation& continuation,
                                                                        detail::BackendCommandBuffer& commandBuffer)
         {
-            auto pipelineContinuation = pipelines.prepareNativePipelineContinuation(queues, commandBuffer);
-            if (!pipelineContinuation)
-            {
-                return std::unexpected(std::move(pipelineContinuation.error()));
-            }
             auto sourceDescriptor = bindings.allocateResourceDescriptors(1);
             if (!sourceDescriptor)
             {
@@ -1573,7 +1568,7 @@ namespace rachis::d3d12
                 enhancedCommandList = *preparedCommandList;
             }
             return DepthResolveDraw{
-                .pipelineContinuation = *pipelineContinuation,
+                .pipelineContinuation = continuation,
                 .sourceDescriptor = std::move(*sourceDescriptor),
                 .destinationDescriptor = std::move(*destinationDescriptor),
                 .enhancedCommandList = enhancedCommandList,
@@ -2247,6 +2242,45 @@ namespace rachis::d3d12
         return {};
     }
 
+    Result<std::function<void()>> ResourceManager::prepareAttachmentDepthResolve(QueueManager& queues,
+                                                                                 BindingManager& bindings,
+                                                                                 detail::BackendCommandBuffer& command,
+                                                                                 const TextureResolve& resolve)
+    {
+        auto source = impl_->texture(resolve.source);
+        if (!source)
+            return std::unexpected(std::move(source.error()));
+        auto destination = impl_->texture(resolve.destination);
+        if (!destination)
+            return std::unexpected(std::move(destination.error()));
+        auto prepared = prepareTextureResolve(*impl_->device, std::move(*source), std::move(*destination), resolve);
+        if (!prepared)
+            return std::unexpected(std::move(prepared.error()));
+        auto list = queues.commandList(command);
+        if (!list)
+            return std::unexpected(std::move(list.error()));
+        const DepthResolvePipeline pipeline{*impl_->device,
+                                            impl_->depthResolveDescriptors,
+                                            impl_->depthResolveRootSignature.Get(),
+                                            impl_->depthResolvePipeline.Get(),
+                                            impl_->enhancedBarriers};
+        auto draw = prepareDepthResolveDraw(pipeline, queues, bindings, {}, command);
+        if (!draw)
+            return std::unexpected(std::move(draw.error()));
+        createDepthResolveViews(pipeline.device, *prepared, *draw);
+        if (auto retained = retainDepthResolveDraw(queues, command, *prepared, *draw); !retained)
+            return std::unexpected(std::move(retained.error()));
+        return std::function<void()>{[&queues,
+                                      &bindings,
+                                      &command,
+                                      native = *list,
+                                      pipeline,
+                                      prepared = std::move(*prepared),
+                                      draw = std::move(*draw)] {
+            recordDepthResolveBetweenBarriers(queues, command, *native, bindings, pipeline, prepared, draw);
+        }};
+    }
+
     Status ResourceManager::resolveTexture(QueueManager& queues,
                                            BindingManager& bindings,
                                            PipelineManager& pipelines,
@@ -2298,7 +2332,10 @@ namespace rachis::d3d12
             .pipelineState = impl_->depthResolvePipeline.Get(),
             .enhancedBarriers = impl_->enhancedBarriers,
         };
-        auto draw = prepareDepthResolveDraw(resolvePipeline, queues, bindings, pipelines, commandBuffer);
+        auto continuation = pipelines.prepareNativePipelineContinuation(queues, commandBuffer);
+        if (!continuation)
+            return std::unexpected(std::move(continuation.error()));
+        auto draw = prepareDepthResolveDraw(resolvePipeline, queues, bindings, *continuation, commandBuffer);
         if (!draw)
         {
             return std::unexpected(std::move(draw.error()));

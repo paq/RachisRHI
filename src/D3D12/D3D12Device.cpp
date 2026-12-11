@@ -2829,7 +2829,7 @@ namespace rachis::d3d12
         [[nodiscard]] Status beginRendering(detail::BackendCommandBuffer& commandBuffer,
                                             const RenderingDesc& desc) override
         {
-            return pipelines_.beginRendering(queues_, resources_, views_, queries_, commandBuffer, desc);
+            return pipelines_.beginRendering(queues_, resources_, bindings_, views_, queries_, commandBuffer, desc);
         }
 
         [[nodiscard]] Status endRendering(detail::BackendCommandBuffer& commandBuffer) override
