@@ -2535,7 +2535,7 @@ TEST_CASE("Portable formats that advertise sampled 2D support create sampled tex
 
     std::uint32_t sampledFormatCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::rgba16Snorm);
+         raw <= static_cast<std::uint8_t>(rachis::Format::s8Uint);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -2545,8 +2545,9 @@ TEST_CASE("Portable formats that advertise sampled 2D support create sampled tex
         {
             continue;
         }
-        const bool depth = format == rachis::Format::d32Float || format == rachis::Format::d16Unorm ||
-                           format == rachis::Format::d24UnormS8Uint || format == rachis::Format::d32FloatS8Uint;
+        const bool depth = format == rachis::Format::s8Uint || format == rachis::Format::d32Float ||
+                           format == rachis::Format::d16Unorm || format == rachis::Format::d24UnormS8Uint ||
+                           format == rachis::Format::d32FloatS8Uint;
         if (depth && !rachis::hasAny(properties.features, rachis::FormatFeature::depthStencilAttachment))
         {
             continue;
@@ -2565,7 +2566,9 @@ TEST_CASE("Portable formats that advertise sampled 2D support create sampled tex
         auto view = device.createTextureView({
             .texture = *texture,
             .usage = rachis::TextureViewUsage::sampled,
-            .aspect = depth ? rachis::TextureAspect::depth : rachis::TextureAspect::color,
+            .aspect = format == rachis::Format::s8Uint ? rachis::TextureAspect::stencil
+                      : depth                          ? rachis::TextureAspect::depth
+                                                       : rachis::TextureAspect::color,
             .label = "Portable advertised sampled view",
         });
         INFO("createTextureView: " << (view ? std::string{} : view.error().message));
@@ -2591,7 +2594,7 @@ TEST_CASE("Portable formats that advertise 3D support create 3D textures", RACHI
 
     std::uint32_t volumeFormatCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::rgba16Snorm);
+         raw <= static_cast<std::uint8_t>(rachis::Format::s8Uint);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -2601,8 +2604,9 @@ TEST_CASE("Portable formats that advertise 3D support create 3D textures", RACHI
         {
             continue;
         }
-        const bool depth = format == rachis::Format::d32Float || format == rachis::Format::d16Unorm ||
-                           format == rachis::Format::d24UnormS8Uint || format == rachis::Format::d32FloatS8Uint;
+        const bool depth = format == rachis::Format::s8Uint || format == rachis::Format::d32Float ||
+                           format == rachis::Format::d16Unorm || format == rachis::Format::d24UnormS8Uint ||
+                           format == rachis::Format::d32FloatS8Uint;
         auto usage = rachis::TextureUsage::copyDestination;
         if (depth)
         {
@@ -2698,7 +2702,7 @@ TEST_CASE("Portable formats that advertise multisampled color attachments create
 
     std::uint32_t multisampledTargetCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::rgba16Snorm);
+         raw <= static_cast<std::uint8_t>(rachis::Format::s8Uint);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -5850,3 +5854,75 @@ TEST_CASE("Portable dynamic storage buffer binds succeed in command buffers reco
     checkNoDiagnosticsErrors(device);
 }
 #endif
+
+TEST_CASE("Portable stencil-only attachments store a clear in a one-byte plane", RACHIS_PORTABLE_CONTRACT_TAGS)
+{
+    using namespace rachis;
+    const auto& spec = GENERATE_REF(from_range(enabledBackends()));
+    auto maybeDevice = createPortableDeviceOrSkip(spec);
+    if (!maybeDevice)
+        return;
+    auto& device = *maybeDevice;
+    const auto properties = device.queryFormatProperties(Format::s8Uint);
+    auto texture = device.createTexture({.width = 4,
+                                         .height = 4,
+                                         .format = Format::s8Uint,
+                                         .usage = TextureUsage::depthStencil | TextureUsage::copySource});
+    if (!hasAll(properties.features, FormatFeature::depthStencilAttachment | FormatFeature::copySource))
+    {
+        REQUIRE_FALSE(texture);
+        return;
+    }
+    REQUIRE(texture);
+    auto view = device.createTextureView(
+        {.texture = *texture, .usage = TextureViewUsage::depthStencil, .aspect = TextureAspect::stencil});
+    REQUIRE(view);
+    const Extent3D extent{4, 4, 1};
+    const auto layout = device.queryTextureTransferLayout(
+        *texture, {.textureSubresource = {.aspect = TextureAspect::stencil}, .extent = extent});
+    REQUIRE(layout);
+    REQUIRE_FALSE(device.queryTextureTransferLayout(
+        *texture, {.textureSubresource = {.aspect = TextureAspect::depth}, .extent = extent}));
+    auto buffer = device.createBuffer({.size = layout->requiredBufferSize,
+                                       .usage = BufferUsage::copyDestination,
+                                       .memoryType = MemoryType::readback});
+    REQUIRE(buffer);
+    auto command = rachis::test::acquireCommandBuffer(device, QueueType::graphics);
+    REQUIRE(command);
+    REQUIRE(device.textureBarrier(*command,
+                                  {.texture = *texture,
+                                   .stagesAfter = PipelineStage::depthStencil,
+                                   .accessAfter = Access::depthStencilWrite,
+                                   .layoutAfter = TextureLayout::depthStencilWrite,
+                                   .subresources = {.aspect = TextureAspect::stencil}}));
+    REQUIRE(device.beginRendering(
+        *command,
+        {.depthStencilAttachment = DepthStencilAttachment{
+             .view = *view, .stencilLoadOperation = LoadOperation::clear, .stencilClearValue = 37}}));
+    REQUIRE(device.endRendering(*command));
+    REQUIRE(device.textureBarrier(*command,
+                                  {.texture = *texture,
+                                   .stagesBefore = PipelineStage::depthStencil,
+                                   .stagesAfter = PipelineStage::copy,
+                                   .accessBefore = Access::depthStencilWrite,
+                                   .accessAfter = Access::copySource,
+                                   .layoutBefore = TextureLayout::depthStencilWrite,
+                                   .layoutAfter = TextureLayout::copySource,
+                                   .subresources = {.aspect = TextureAspect::stencil}}));
+    REQUIRE(device.copyTextureToBuffer(*command,
+                                       {.buffer = *buffer,
+                                        .bytesPerRow = layout->bytesPerRow,
+                                        .rowsPerImage = layout->rowsPerImage,
+                                        .texture = *texture,
+                                        .textureSubresource = {.aspect = TextureAspect::stencil},
+                                        .extent = extent}));
+    auto submitted = device.submit(std::move(*command));
+    REQUIRE(submitted);
+    REQUIRE(device.wait(*submitted));
+    std::vector<std::byte> bytes(layout->requiredBufferSize);
+    REQUIRE(device.readBuffer(*buffer, 0, bytes));
+    for (std::size_t y = 0; y < 4; ++y)
+        for (std::size_t x = 0; x < 4; ++x)
+            CHECK(bytes[y * layout->bytesPerRow + x] == std::byte{37});
+    checkNoDiagnosticsErrors(device);
+}

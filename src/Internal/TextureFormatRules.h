@@ -12,15 +12,21 @@ namespace rachis::detail
 
     [[nodiscard]] constexpr bool formatHasStencil(Format format) noexcept
     {
-        return format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;
+        return format == Format::s8Uint || format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;
     }
 
     [[nodiscard]] constexpr bool formatHasDepth(Format format) noexcept
     {
-        return format == Format::d32Float || format == Format::d16Unorm || formatHasStencil(format);
+        return format == Format::d32Float || format == Format::d16Unorm || format == Format::d24UnormS8Uint ||
+               format == Format::d32FloatS8Uint;
     }
 
-    inline constexpr std::size_t formatCount = static_cast<std::size_t>(Format::rgba16Snorm) + 1U;
+    [[nodiscard]] constexpr bool formatIsDepthStencil(Format format) noexcept
+    {
+        return formatHasDepth(format) || formatHasStencil(format);
+    }
+
+    inline constexpr std::size_t formatCount = static_cast<std::size_t>(Format::s8Uint) + 1U;
 
     [[nodiscard]] constexpr bool formatIsEtc2(Format format) noexcept
     {

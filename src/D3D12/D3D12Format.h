@@ -291,6 +291,7 @@ namespace rachis::d3d12::format
         case Format::astc12x10UnormSrgb:
         case Format::astc12x12Unorm:
         case Format::astc12x12UnormSrgb:
+        case Format::s8Uint:
         case Format::unknown:
             return std::nullopt;
         }

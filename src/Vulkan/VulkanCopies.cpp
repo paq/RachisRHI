@@ -200,6 +200,10 @@ namespace rachis::vulkan
                 footprint.bytesPerBlock = 4;
                 footprint.depth = true;
                 break;
+            case Format::s8Uint:
+                footprint.stencil = true;
+                footprint.bytesPerBlock = 1;
+                break;
             case Format::d16Unorm:
                 footprint.bytesPerBlock = 2;
                 footprint.depth = true;
@@ -287,7 +291,7 @@ namespace rachis::vulkan
             case TextureAspect::stencil:
                 return detail::formatHasStencil(format);
             case TextureAspect::color:
-                return !isDepthFormat(format);
+                return !isDepthFormat(format) && !detail::formatHasStencil(format);
             }
             return false;
         }

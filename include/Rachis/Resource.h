@@ -287,6 +287,7 @@ namespace rachis
         r16Snorm,
         rg16Snorm,
         rgba16Snorm,
+        s8Uint,
     };
 
     [[nodiscard]] constexpr bool isTextureViewFormatCompatible(Format textureFormat, Format viewFormat) noexcept

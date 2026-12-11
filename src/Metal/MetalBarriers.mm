@@ -394,7 +394,7 @@ namespace rachis::metal
             case TextureAspect::color:
                 return formatIsDepth(format) ? std::nullopt : std::optional<std::uint32_t>{1U};
             case TextureAspect::depth:
-                return formatIsDepth(format) ? std::optional<std::uint32_t>{2U} : std::nullopt;
+                return detail::formatHasDepth(format) ? std::optional<std::uint32_t>{2U} : std::nullopt;
             case TextureAspect::stencil:
                 return metalFormatHasStencil(format) ? std::optional<std::uint32_t>{4U} : std::nullopt;
             }

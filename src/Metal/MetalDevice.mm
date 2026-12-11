@@ -71,7 +71,7 @@ namespace rachis::metal
 
     [[nodiscard]] bool formatIsDepth(rachis::Format format) noexcept
     {
-        return rachis::detail::formatHasDepth(format);
+        return rachis::detail::formatIsDepthStencil(format);
     }
 
     [[nodiscard]] bool formatIsInteger(rachis::Format format) noexcept
@@ -187,6 +187,8 @@ namespace rachis::metal
             return MTLPixelFormatRG16Snorm;
         case rachis::Format::rgba16Snorm:
             return MTLPixelFormatRGBA16Snorm;
+        case rachis::Format::s8Uint:
+            return MTLPixelFormatStencil8;
         case rachis::Format::r8Unorm:
             return MTLPixelFormatR8Unorm;
         case rachis::Format::rg8Unorm:

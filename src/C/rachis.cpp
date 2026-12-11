@@ -307,6 +307,7 @@ namespace
     static_assert(bitsOf(RACHIS_FORMAT_R16_SNORM) == bitsOf(rachis::Format::r16Snorm));
     static_assert(bitsOf(RACHIS_FORMAT_RG16_SNORM) == bitsOf(rachis::Format::rg16Snorm));
     static_assert(bitsOf(RACHIS_FORMAT_RGBA16_SNORM) == bitsOf(rachis::Format::rgba16Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_S8_UINT) == bitsOf(rachis::Format::s8Uint));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_1D) == bitsOf(rachis::FormatFeature::texture1D));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_2D) == bitsOf(rachis::FormatFeature::texture2D));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_3D) == bitsOf(rachis::FormatFeature::texture3D));
@@ -588,7 +589,7 @@ namespace
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
     {
-        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_RGBA16_SNORM)
+        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_S8_UINT)
         {
             return std::nullopt;
         }
@@ -622,7 +623,7 @@ namespace
     [[nodiscard]] std::uint32_t formatOf(rachis::Format format) noexcept
     {
         const auto raw = static_cast<std::uint32_t>(format);
-        return raw <= RACHIS_FORMAT_RGBA16_SNORM ? raw : RACHIS_FORMAT_UNKNOWN;
+        return raw <= RACHIS_FORMAT_S8_UINT ? raw : RACHIS_FORMAT_UNKNOWN;
     }
 
     [[nodiscard]] bool validStages(std::uint32_t stages) noexcept

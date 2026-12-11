@@ -1278,6 +1278,7 @@ namespace rachis::metal
         case Format::r8Uint:
         case Format::r8Sint:
         case Format::r8Snorm:
+        case Format::s8Uint:
         case Format::r8Unorm:
             footprint.bytesPerBlock = 1;
             break;
@@ -1369,7 +1370,7 @@ namespace rachis::metal
 
     [[nodiscard]] constexpr bool metalFormatHasStencil(Format format) noexcept
     {
-        return format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;
+        return detail::formatHasStencil(format);
     }
 
     [[nodiscard]] constexpr bool metalAspectMatchesFormat(Format format, TextureAspect aspect) noexcept
@@ -1381,7 +1382,7 @@ namespace rachis::metal
         case TextureAspect::stencil:
             return metalFormatHasStencil(format);
         case TextureAspect::color:
-            return !detail::formatHasDepth(format);
+            return !detail::formatIsDepthStencil(format);
         }
         return false;
     }
