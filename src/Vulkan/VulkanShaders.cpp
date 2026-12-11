@@ -11,6 +11,7 @@
 #include <cstring>
 #include <limits>
 #include <optional>
+#include <ranges>
 #include <unordered_map>
 #include <unordered_set>
 #include <utility>
@@ -405,6 +406,8 @@ namespace rachis::vulkan
         constexpr std::uint32_t spirvOpCopyMemorySized = 64;
         constexpr std::uint32_t spirvOpAccessChain = 65;
         constexpr std::uint32_t spirvOpInBoundsAccessChain = 66;
+        constexpr std::uint32_t spirvOpPtrAccessChain = 67;
+        constexpr std::uint32_t spirvOpInBoundsPtrAccessChain = 70;
         constexpr std::uint32_t spirvOpArrayLength = 68;
         constexpr std::uint32_t spirvOpVectorShuffle = 79;
         constexpr std::uint32_t spirvOpCompositeExtract = 81;
@@ -1578,7 +1581,7 @@ namespace rachis::vulkan
         struct SpirvAccessChain final
         {
             std::uint32_t base = 0;
-            std::optional<std::uint32_t> firstIndex;
+            std::span<const std::uint32_t> indices{};
         };
 
         struct SpirvEntryPointRecord final
@@ -1720,45 +1723,41 @@ namespace rachis::vulkan
             }
         }
 
-        void recordDecoration(const SpirvInstruction& instruction,
+        void recordDecoration(std::uint32_t target,
+                              std::span<const std::uint32_t> operands,
                               SpirvDecorationTable& decorations,
                               SpirvSpecializationTable& specialization)
         {
-            if (instruction.opcode != spirvOpDecorate || instruction.wordCount < 3)
-            {
-                return;
-            }
-            const auto target = instruction.words[1];
-            const auto decoration = instruction.words[2];
-            const bool hasLiteral = instruction.wordCount >= 4;
+            const auto decoration = operands.front();
+            const bool hasLiteral = operands.size() >= 2;
             if (decoration == spirvDecorationBinding && hasLiteral)
             {
-                decorations.binding[target] = instruction.words[3];
+                decorations.binding[target] = operands[1];
             }
             else if (decoration == spirvDecorationDescriptorSet && hasLiteral)
             {
-                decorations.descriptorSet[target] = instruction.words[3];
+                decorations.descriptorSet[target] = operands[1];
             }
             else if (decoration == spirvDecorationLocation && hasLiteral)
             {
-                decorations.location[target] = instruction.words[3];
+                decorations.location[target] = operands[1];
             }
             else if (decoration == spirvDecorationComponent && hasLiteral)
             {
-                decorations.component[target] = instruction.words[3];
+                decorations.component[target] = operands[1];
             }
             else if (decoration == spirvDecorationBuiltIn)
             {
                 decorations.builtIn.insert(target);
-                if (hasLiteral && instruction.words[3] == spirvBuiltInPointSize)
+                if (hasLiteral && operands[1] == spirvBuiltInPointSize)
                 {
                     decorations.pointSizeVariables.insert(target);
                 }
-                if (hasLiteral && instruction.words[3] == spirvBuiltInDrawIndex)
+                if (hasLiteral && operands[1] == spirvBuiltInDrawIndex)
                 {
                     decorations.drawIndexVariables.insert(target);
                 }
-                if (hasLiteral && instruction.words[3] == spirvBuiltInWorkgroupSize)
+                if (hasLiteral && operands[1] == spirvBuiltInWorkgroupSize)
                 {
                     decorations.workgroupSizeConstants.insert(target);
                 }
@@ -1769,8 +1768,8 @@ namespace rachis::vulkan
             }
             else if (decoration == spirvDecorationSpecId && hasLiteral)
             {
-                specialization.specIds.insert(instruction.words[3]);
-                specialization.specIdByResult[target] = instruction.words[3];
+                specialization.specIds.insert(operands[1]);
+                specialization.specIdByResult[target] = operands[1];
             }
             else if (decoration == spirvDecorationNonWritable)
             {
@@ -1786,23 +1785,20 @@ namespace rachis::vulkan
             }
             else if (decoration == spirvDecorationArrayStride && hasLiteral)
             {
-                decorations.arrayStride[target] = instruction.words[3];
+                decorations.arrayStride[target] = operands[1];
             }
         }
 
-        void recordMemberDecoration(const SpirvInstruction& instruction, SpirvDecorationTable& decorations)
+        void recordMemberDecoration(std::uint32_t structId,
+                                    std::uint32_t member,
+                                    std::span<const std::uint32_t> operands,
+                                    SpirvDecorationTable& decorations)
         {
-            if (instruction.opcode != spirvOpMemberDecorate || instruction.wordCount < 4)
-            {
-                return;
-            }
-            const auto structId = instruction.words[1];
-            const auto member = instruction.words[2];
-            const auto decoration = instruction.words[3];
-            const bool hasLiteral = instruction.wordCount >= 5;
+            const auto decoration = operands.front();
+            const bool hasLiteral = operands.size() >= 2;
             if (decoration == spirvDecorationOffset && hasLiteral)
             {
-                decorations.memberOffsets[structId][member] = instruction.words[4];
+                decorations.memberOffsets[structId][member] = operands[1];
             }
             else if (decoration == spirvDecorationRowMajor)
             {
@@ -1814,26 +1810,111 @@ namespace rachis::vulkan
             }
             else if (decoration == spirvDecorationMatrixStride && hasLiteral)
             {
-                decorations.memberMatrixStrides[structId][member] = instruction.words[4];
+                decorations.memberMatrixStrides[structId][member] = operands[1];
             }
             else if (decoration == spirvDecorationLocation && hasLiteral)
             {
-                decorations.memberLocations[structId][member] = instruction.words[4];
+                decorations.memberLocations[structId][member] = operands[1];
             }
             else if (decoration == spirvDecorationComponent && hasLiteral)
             {
-                decorations.memberComponents[structId][member] = instruction.words[4];
+                decorations.memberComponents[structId][member] = operands[1];
             }
-            else if (decoration == spirvDecorationBuiltIn && hasLiteral &&
-                     instruction.words[4] == spirvBuiltInPointSize)
+            else if (decoration == spirvDecorationBuiltIn && hasLiteral && operands[1] == spirvBuiltInPointSize)
             {
                 decorations.pointSizeMembers[structId] = member;
             }
-            else if (decoration == spirvDecorationBuiltIn && hasLiteral &&
-                     instruction.words[4] == spirvBuiltInDrawIndex)
+            else if (decoration == spirvDecorationBuiltIn && hasLiteral && operands[1] == spirvBuiltInDrawIndex)
             {
                 decorations.drawIndexMembers[structId] = member;
             }
+        }
+
+        // Annotations precede the type section, but group applications can precede
+        // decorations on their group. Collect both before applying the decorations.
+        [[nodiscard]] Status reflectAnnotations(std::span<const std::uint32_t> words, SpirvModule& module)
+        {
+            using Operands = std::span<const std::uint32_t>;
+            std::unordered_map<std::uint32_t, std::vector<Operands>> groups;
+            std::vector<Operands> decorations;
+            std::vector<SpirvInstruction> applications;
+            for (std::size_t index = spirvHeaderWordCount; index < words.size();)
+            {
+                const auto inst = decodeInstruction(words, index);
+                if (!inst)
+                {
+                    return std::unexpected(inst.error());
+                }
+                if (inst->opcode >= spirvOpTypeVoid && inst->opcode <= spirvOpTypeForwardPointer)
+                {
+                    break;
+                }
+                const auto args = words.subspan(index + 1, inst->wordCount - 1);
+                switch (inst->opcode)
+                {
+                case spirvOpDecorationGroup:
+                    if (args.size() == 1)
+                    {
+                        groups.try_emplace(args[0]);
+                    }
+                    break;
+                case spirvOpDecorate:
+                    if (args.size() >= 2)
+                    {
+                        decorations.push_back(args);
+                    }
+                    break;
+                case spirvOpMemberDecorate:
+                    if (args.size() >= 3)
+                    {
+                        recordMemberDecoration(args[0], args[1], args.subspan(2), module.decorations);
+                    }
+                    break;
+                case spirvOpGroupDecorate:
+                case spirvOpGroupMemberDecorate:
+                    applications.push_back(*inst);
+                    break;
+                default:
+                    break;
+                }
+                index += inst->wordCount;
+            }
+            for (const auto args : decorations)
+            {
+                if (const auto group = groups.find(args[0]); group != groups.end())
+                {
+                    group->second.push_back(args.subspan(1));
+                }
+                else
+                {
+                    recordDecoration(args[0], args.subspan(1), module.decorations, module.specialization);
+                }
+            }
+            for (const auto& inst : applications)
+            {
+                const auto stride = inst.opcode == spirvOpGroupMemberDecorate ? 2U : 1U;
+                if (inst.wordCount < 2U + stride || (inst.wordCount - 2U) % stride != 0 ||
+                    !groups.contains(inst.words[1]))
+                {
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "Invalid SPIR-V decoration group application."});
+                }
+                for (const auto decoration : groups.at(inst.words[1]))
+                {
+                    for (std::size_t i = 2; i < inst.wordCount; i += stride)
+                    {
+                        if (stride == 2)
+                        {
+                            recordMemberDecoration(inst.words[i], inst.words[i + 1], decoration, module.decorations);
+                        }
+                        else
+                        {
+                            recordDecoration(inst.words[i], decoration, module.decorations, module.specialization);
+                        }
+                    }
+                }
+            }
+            return {};
         }
 
         void recordType(const SpirvInstruction& instruction,
@@ -2115,8 +2196,6 @@ namespace rachis::vulkan
             }
             recordNonSemanticExtInstImport(instruction, module.nonSemanticExtSets);
             recordLocalSizeExecutionMode(instruction, module.localSizes);
-            recordDecoration(instruction, module.decorations, module.specialization);
-            recordMemberDecoration(instruction, module.decorations);
             recordType(instruction, module.types, module.constants.scalars);
             recordConstant(instruction, module.constants, module.derivedFrom);
             recordSpecConstant(instruction, module.types, module.specialization, module.constants);
@@ -2127,7 +2206,8 @@ namespace rachis::vulkan
         [[nodiscard]] constexpr std::uint32_t declaredIdOperandCount(std::uint32_t opcode) noexcept
         {
             if ((opcode >= spirvOpTypeVoid && opcode <= spirvOpTypeForwardPointer) ||
-                opcode == spirvOpTypeAccelerationStructure || opcode == spirvOpExtInstImport || opcode == spirvOpLabel)
+                opcode == spirvOpTypeAccelerationStructure || opcode == spirvOpExtInstImport ||
+                opcode == spirvOpLabel || opcode == spirvOpDecorationGroup)
             {
                 return 1;
             }
@@ -2275,6 +2355,14 @@ namespace rachis::vulkan
                 }
                 requirements.entryPointFunctionIds.insert(instruction.words[1]);
             }
+            else if (opcode == spirvOpGroupDecorate || opcode == spirvOpGroupMemberDecorate)
+            {
+                const auto stride = opcode == spirvOpGroupMemberDecorate ? 2U : 1U;
+                for (std::uint32_t i = 2; i < instruction.wordCount; i += stride)
+                {
+                    requirements.namedOrDecoratedIds.insert(instruction.words[i]);
+                }
+            }
             else if (namesOrDecoratesTarget(opcode) && instruction.wordCount >= 2)
             {
                 requirements.namedOrDecoratedIds.insert(instruction.words[1]);
@@ -2409,14 +2497,22 @@ namespace rachis::vulkan
                 return;
             case spirvOpAccessChain:
             case spirvOpInBoundsAccessChain:
-                if (wordCount >= 4)
+            case spirvOpPtrAccessChain:
+            case spirvOpInBoundsPtrAccessChain: {
+                // PtrAccessChain's Element operand advances the base pointer without descending into its type.
+                const auto first =
+                    instruction.opcode == spirvOpPtrAccessChain || instruction.opcode == spirvOpInBoundsPtrAccessChain
+                        ? 5U
+                        : 4U;
+                if (wordCount >= first)
                 {
                     accessChains[words[2]] = SpirvAccessChain{
                         .base = words[3],
-                        .firstIndex = wordCount >= 5 ? std::optional<std::uint32_t>{words[4]} : std::nullopt,
+                        .indices = {words + first, wordCount - first},
                     };
                 }
                 return;
+            }
             case spirvOpCopyObject:
                 if (wordCount >= 4)
                 {
@@ -2441,6 +2537,10 @@ namespace rachis::vulkan
                 module.specialization.overrideBySpecId.emplace(spec.id, spec.valueBits);
             }
 
+            if (auto reflected = reflectAnnotations(words, module); !reflected)
+            {
+                return std::unexpected(std::move(reflected.error()));
+            }
             const auto idBound = words[spirvHeaderIdBoundWord];
             SpirvFunctionScope functionScope;
             SpirvDefinitionRequirements requiredDefinitions;
@@ -2729,7 +2829,7 @@ namespace rachis::vulkan
                                                  std::uint32_t pointer,
                                                  const BuiltInVariableReference& builtIn)
         {
-            std::optional<std::uint32_t> memberIndexId;
+            std::vector<std::span<const std::uint32_t>> indices;
             auto root = pointer;
             for (std::size_t depth = 0; depth <= module.accessChains.size(); ++depth)
             {
@@ -2738,10 +2838,7 @@ namespace rachis::vulkan
                 {
                     break;
                 }
-                if (chain->second.firstIndex.has_value())
-                {
-                    memberIndexId = chain->second.firstIndex;
-                }
+                indices.push_back(chain->second.indices);
                 root = chain->second.base;
             }
             const auto storage = module.variables.storageClasses.find(root);
@@ -2757,18 +2854,52 @@ namespace rachis::vulkan
                 return true;
             }
             const auto pointerType = module.types.find(variableType->second);
-            const auto pointeeType = pointerType != module.types.end() ? pointerType->second.pointee : 0U;
-            const auto member = builtIn.members->find(pointeeType);
-            if (member == builtIn.members->end())
+            auto typeId = pointerType != module.types.end() ? pointerType->second.pointee : 0U;
+            for (const auto chain : std::views::reverse(indices))
             {
-                return false;
+                for (const auto indexId : chain)
+                {
+                    const auto type = module.types.find(typeId);
+                    if (type == module.types.end())
+                    {
+                        return false;
+                    }
+                    if (type->second.kind == TypeInfo::Kind::structure)
+                    {
+                        const auto index = module.constants.scalars.find(indexId);
+                        if (index == module.constants.scalars.end() || index->second >= type->second.members.size())
+                        {
+                            return false;
+                        }
+                        const auto member = builtIn.members->find(typeId);
+                        if (member != builtIn.members->end() && member->second == index->second)
+                        {
+                            return true;
+                        }
+                        typeId = type->second.members[index->second];
+                    }
+                    else
+                    {
+                        typeId = type->second.element;
+                    }
+                }
             }
-            if (!memberIndexId.has_value())
+            // A whole block (or array of blocks) also includes its decorated member.
+            for (std::size_t depth = 0; depth <= module.types.size(); ++depth)
             {
-                return true;
+                if (builtIn.members->contains(typeId))
+                {
+                    return true;
+                }
+                const auto type = module.types.find(typeId);
+                if (type == module.types.end() ||
+                    (type->second.kind != TypeInfo::Kind::array && type->second.kind != TypeInfo::Kind::runtimeArray))
+                {
+                    break;
+                }
+                typeId = type->second.element;
             }
-            const auto index = module.constants.scalars.find(*memberIndexId);
-            return index != module.constants.scalars.end() && index->second == member->second;
+            return false;
         }
 
         [[nodiscard]] bool entryPointAccessesBuiltIn(const SpirvModule& module,

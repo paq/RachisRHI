@@ -158,6 +158,11 @@ namespace
     constexpr std::uint32_t spirvOpCopyMemory = 63;
     constexpr std::uint32_t spirvOpAccessChain = 65;
     constexpr std::uint32_t spirvOpCopyObject = 83;
+    constexpr std::uint32_t spirvOpPtrAccessChain = 67;
+    constexpr std::uint32_t spirvOpInBoundsPtrAccessChain = 70;
+    constexpr std::uint32_t spirvOpDecorationGroup = 73;
+    constexpr std::uint32_t spirvOpGroupDecorate = 74;
+    constexpr std::uint32_t spirvOpGroupMemberDecorate = 75;
     constexpr std::uint32_t spirvOpDecorate = 71;
     constexpr std::uint32_t spirvOpMemberDecorate = 72;
     constexpr std::uint32_t spirvOpConvertFToU = 109;
@@ -989,7 +994,8 @@ namespace
         constexpr std::uint32_t pointSizeId = 10;
         constexpr std::uint32_t oneId = 11;
         constexpr std::uint32_t onesId = 12;
-        constexpr std::uint32_t idBound = 13;
+        constexpr std::uint32_t groupId = 13;
+        constexpr std::uint32_t idBound = 14;
         const std::vector<std::uint32_t> header{spirvMagicNumber, spirvVersion1_0, 0U, idBound, 0U};
         const auto pointSizeStore =
             writePointSize ? spirvInstruction(spirvOpStore, {pointSizeId, oneId}) : std::vector<std::uint32_t>{};
@@ -999,7 +1005,9 @@ namespace
             spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
             vertexEntryPoint(mainId, {positionId, pointSizeId}),
             spirvInstruction(spirvOpDecorate, {positionId, spirvDecorationBuiltIn, spirvBuiltInPosition}),
-            spirvInstruction(spirvOpDecorate, {pointSizeId, spirvDecorationBuiltIn, spirvBuiltInPointSize}),
+            spirvInstruction(spirvOpDecorationGroup, {groupId}),
+            spirvInstruction(spirvOpDecorate, {groupId, spirvDecorationBuiltIn, spirvBuiltInPointSize}),
+            spirvInstruction(spirvOpGroupDecorate, {groupId, pointSizeId}),
             spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
             spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
             spirvInstruction(spirvOpTypeFloat, {floatTypeId, 32U}),
@@ -1019,7 +1027,9 @@ namespace
         });
     }
 
-    [[nodiscard]] std::vector<std::byte> vertexModuleWritingPerVertexMember(std::uint32_t member)
+    [[nodiscard]] std::vector<std::byte> vertexModuleWritingPerVertexMember(std::uint32_t member,
+                                                                            bool arrayed = false,
+                                                                            std::uint32_t access = spirvOpAccessChain)
     {
         constexpr std::uint32_t mainId = 1;
         constexpr std::uint32_t voidTypeId = 2;
@@ -1037,16 +1047,33 @@ namespace
         constexpr std::uint32_t onesId = 14;
         constexpr std::uint32_t memberIndexId = 15;
         constexpr std::uint32_t memberPointerId = 16;
-        constexpr std::uint32_t idBound = 17;
+        constexpr std::uint32_t groupId = 17;
+        constexpr std::uint32_t arrayTypeId = 18;
+        constexpr std::uint32_t lengthId = 19;
+        constexpr std::uint32_t zeroId = 20;
+        constexpr std::uint32_t idBound = 21;
         const std::vector<std::uint32_t> header{spirvMagicNumber, spirvVersion1_0, 0U, idBound, 0U};
         const bool writesPosition = member == 0;
+        std::vector<std::uint32_t> accessOperands{
+            writesPosition ? vectorOutputTypeId : floatOutputTypeId, memberPointerId, perVertexId};
+        if (access == spirvOpPtrAccessChain || access == spirvOpInBoundsPtrAccessChain)
+        {
+            accessOperands.push_back(zeroId);
+        }
+        if (arrayed)
+        {
+            accessOperands.push_back(zeroId);
+        }
+        accessOperands.push_back(memberIndexId);
         return joinSpirvBytes({
             header,
             spirvInstruction(spirvOpCapability, {spirvCapabilityShader}),
             spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
             vertexEntryPoint(mainId, {perVertexId}),
             spirvInstruction(spirvOpMemberDecorate, {blockTypeId, 0U, spirvDecorationBuiltIn, spirvBuiltInPosition}),
-            spirvInstruction(spirvOpMemberDecorate, {blockTypeId, 1U, spirvDecorationBuiltIn, spirvBuiltInPointSize}),
+            spirvInstruction(spirvOpDecorationGroup, {groupId}),
+            spirvInstruction(spirvOpDecorate, {groupId, spirvDecorationBuiltIn, spirvBuiltInPointSize}),
+            spirvInstruction(spirvOpGroupMemberDecorate, {groupId, blockTypeId, 1U}),
             spirvInstruction(spirvOpDecorate, {blockTypeId, spirvDecorationBlock}),
             spirvInstruction(spirvOpTypeVoid, {voidTypeId}),
             spirvInstruction(spirvOpTypeFunction, {functionTypeId, voidTypeId}),
@@ -1054,7 +1081,11 @@ namespace
             spirvInstruction(spirvOpTypeVector, {vectorTypeId, floatTypeId, 4U}),
             spirvInstruction(spirvOpTypeInt, {intTypeId, 32U, 1U}),
             spirvInstruction(spirvOpTypeStruct, {blockTypeId, vectorTypeId, floatTypeId}),
-            spirvInstruction(spirvOpTypePointer, {blockOutputTypeId, spirvStorageClassOutput, blockTypeId}),
+            spirvInstruction(spirvOpConstant, {intTypeId, zeroId, 0U}),
+            spirvInstruction(spirvOpConstant, {intTypeId, lengthId, 2U}),
+            spirvInstruction(spirvOpTypeArray, {arrayTypeId, blockTypeId, lengthId}),
+            spirvInstruction(spirvOpTypePointer,
+                             {blockOutputTypeId, spirvStorageClassOutput, arrayed ? arrayTypeId : blockTypeId}),
             spirvInstruction(spirvOpTypePointer, {vectorOutputTypeId, spirvStorageClassOutput, vectorTypeId}),
             spirvInstruction(spirvOpTypePointer, {floatOutputTypeId, spirvStorageClassOutput, floatTypeId}),
             spirvInstruction(spirvOpVariable, {blockOutputTypeId, perVertexId, spirvStorageClassOutput}),
@@ -1063,9 +1094,7 @@ namespace
             spirvInstruction(spirvOpConstant, {intTypeId, memberIndexId, member}),
             spirvInstruction(spirvOpFunction, {voidTypeId, mainId, spirvFunctionControlNone, functionTypeId}),
             spirvInstruction(spirvOpLabel, {labelId}),
-            spirvInstruction(
-                spirvOpAccessChain,
-                {writesPosition ? vectorOutputTypeId : floatOutputTypeId, memberPointerId, perVertexId, memberIndexId}),
+            spirvInstructionWithOperands(access, accessOperands),
             spirvInstruction(spirvOpStore, {memberPointerId, writesPosition ? onesId : oneId}),
             spirvInstruction(spirvOpReturn, {}),
             spirvInstruction(spirvOpFunctionEnd, {}),
@@ -1431,6 +1460,12 @@ TEST_CASE("Vulkan shader modules record whether the vertex entry point writes Po
     CHECK_FALSE(writesPointSize(vertexModuleWritingPerVertexMember(0), "main"));
     CHECK(writesPointSize(vertexModuleWritingPerVertexMember(1), "main"));
 
+    for (const auto opcode : {spirvOpAccessChain, spirvOpPtrAccessChain, spirvOpInBoundsPtrAccessChain})
+    {
+        CAPTURE(opcode);
+        CHECK_FALSE(writesPointSize(vertexModuleWritingPerVertexMember(0, true, opcode), "main"));
+        CHECK(writesPointSize(vertexModuleWritingPerVertexMember(1, true, opcode), "main"));
+    }
     const auto unsized = loadBytes(std::filesystem::path(RACHIS_SPIRV_DIR) / "PointList.vs.spv");
     const auto sized = loadBytes(std::filesystem::path(RACHIS_SPIRV_DIR) / "PointList.sized.vs.spv");
     REQUIRE_FALSE(unsized.empty());

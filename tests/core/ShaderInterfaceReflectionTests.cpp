@@ -467,14 +467,15 @@ namespace
                                "binding": {"kind": "uniform", "offset": 0, "size": 4}},
                               {"name": "weights", "type": {"kind": "array", "elementCount": 3,
                                                            "elementType": {"kind": "scalar", "scalarType": "float32"}},
-                               "binding": {"kind": "uniform", "offset": 16, "size": 36, "elementStride": 16}},
+                               "bindings": [{"kind": "descriptorTableSlot", "index": 1},
+                                            {"kind": "uniform", "offset": 16, "size": 36, "elementStride": 16}]},
                               {"name": "after", "type": {"kind": "scalar", "scalarType": "uint32"},
                                "binding": {"kind": "uniform", "offset": 52, "size": 4}},
                               {"name": "m", "type": {"kind": "matrix", "rowCount": 2, "columnCount": 3,
                                                      "elementType": {"kind": "scalar", "scalarType": "float32"}},
                                "binding": {"kind": "uniform", "offset": 64, "size": 40}}
                           ]},
-                          "binding": {"kind": "uniform", "offset": 0, "size": 104}}}},
+                          "bindings": [{"kind": "uniform", "offset": 0, "size": 104}]}}},
             {"name": "elements", "binding": {"kind": "shaderResource", "index": 1},
              "type": {"kind": "resource", "baseShape": "structuredBuffer",
                       "resultType": {"kind": "struct", "name": "Element", "fields": [

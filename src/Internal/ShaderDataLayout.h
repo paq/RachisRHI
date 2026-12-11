@@ -300,7 +300,7 @@ namespace rachis::shader_tool
                 for (const auto& field : *fields->asArray())
                 {
                     const auto* fieldType = field.find("type");
-                    const auto* fieldBinding = field.find("binding");
+                    const auto* fieldBinding = findBindingOfKind(field, "uniform");
                     if (fieldType == nullptr || fieldBinding == nullptr)
                     {
                         return std::unexpected("A structure field in a buffer has no layout.");
@@ -359,7 +359,7 @@ namespace rachis::shader_tool
         else if (const auto* element = type->find("elementVarLayout"); element != nullptr)
         {
             structType = element->find("type");
-            binding = element->find("binding");
+            binding = detail::findBindingOfKind(*element, "uniform");
         }
         if (structType == nullptr)
         {

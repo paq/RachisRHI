@@ -1114,7 +1114,7 @@ namespace
             "--sdk",
             "macosx",
             "metal",
-            "-std=metal3.1",
+            "-std=metal4.0",
             "-fno-strict-aliasing",
             "-Os",
             "-g0",
