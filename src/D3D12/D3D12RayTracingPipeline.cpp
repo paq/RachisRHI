@@ -1570,23 +1570,31 @@ namespace rachis::d3d12
             });
         }
         auto* const pipeline = static_cast<RayTracingPipelineRecord*>(state.pipelineOwner.get());
-        auto prepared = prepareBindingSetBatch(
-            queues, commandBuffer, bindings, resources, pipeline->layout->slots, firstSet, bindingSets, dynamicOffsets);
-        if (!prepared)
+        PreparedBindingSetBatch prepared;
+        auto preparation = prepareBindingSetBatch(prepared,
+                                                  queues,
+                                                  commandBuffer,
+                                                  bindings,
+                                                  resources,
+                                                  pipeline->layout->slots,
+                                                  firstSet,
+                                                  bindingSets,
+                                                  dynamicOffsets);
+        if (!preparation)
         {
-            return std::unexpected(std::move(prepared.error()));
+            return preparation;
         }
         auto commandList = queues.commandList4(commandBuffer);
         if (!commandList)
         {
             return std::unexpected(std::move(commandList.error()));
         }
-        auto retained = retainBindingSetBatchDependencies(queues, commandBuffer, *prepared);
+        auto retained = retainBindingSetBatchDependencies(queues, commandBuffer, prepared);
         if (!retained)
         {
             return retained;
         }
-        const auto activeSets = (*prepared)->activeSets();
+        const auto activeSets = prepared.activeSets();
         for (std::size_t index = 0; index < activeSets.size(); ++index)
         {
             const auto& slot = pipeline->layout->slots[firstSet + index];

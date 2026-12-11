@@ -44,7 +44,7 @@ namespace rachis::d3d12
             return {};
         }
 
-        void mergeBindingSetResidencies(BindingSetBatchOwner& batch, const NativeBindingSet& nativeSet)
+        void mergeBindingSetResidencies(PreparedBindingSetBatch& batch, const NativeBindingSet& nativeSet)
         {
             if (!batch.usesMergedResidencies)
             {
@@ -126,14 +126,15 @@ namespace rachis::d3d12
     namespace pipeline_detail
     {
 
-        Result<PreparedBindingSetBatch> prepareBindingSetBatch(QueueManager& queues,
-                                                               detail::BackendCommandBuffer& commandBuffer,
-                                                               BindingManager& bindings,
-                                                               ResourceManager& resources,
-                                                               std::span<const NativePipelineLayoutSlot> slots,
-                                                               std::uint32_t firstSet,
-                                                               std::span<const BindingSetHandle> bindingSets,
-                                                               std::span<const std::uint32_t> dynamicOffsets)
+        Status prepareBindingSetBatch(PreparedBindingSetBatch& prepared,
+                                      QueueManager& queues,
+                                      detail::BackendCommandBuffer& commandBuffer,
+                                      BindingManager& bindings,
+                                      ResourceManager& resources,
+                                      std::span<const NativePipelineLayoutSlot> slots,
+                                      std::uint32_t firstSet,
+                                      std::span<const BindingSetHandle> bindingSets,
+                                      std::span<const std::uint32_t> dynamicOffsets)
         {
             auto validRange = validateBindingSetBatchRange(slots, firstSet, bindingSets, dynamicOffsets);
             if (!validRange)
@@ -148,18 +149,10 @@ namespace rachis::d3d12
 
             try
             {
-                auto owner = std::make_shared<BindingSetBatchOwner>();
-                std::shared_ptr<BindingSetBatchInternalOwner> internal;
-                if (queues.retainsUserResources(commandBuffer))
-                {
-                    owner->inlineInternalOwner.emplace();
-                    internal = std::shared_ptr<BindingSetBatchInternalOwner>(owner, &*owner->inlineInternalOwner);
-                }
-                else
-                {
-                    internal = std::make_shared<BindingSetBatchInternalOwner>();
-                }
-                owner->sets.reserve(bindingSets.size());
+                prepared.internalOwner = std::make_shared<BindingSetBatchInternalOwner>();
+                auto& internal = *prepared.internalOwner;
+                const bool retainApplicationOwners = queues.retainsUserResources(commandBuffer);
+                prepared.sets.reserve(bindingSets.size());
                 const bool singleSetFastPath = bindingSets.size() == 1;
                 std::size_t dynamicOffsetCursor = 0;
                 for (std::size_t index = 0; index < bindingSets.size(); ++index)
@@ -167,14 +160,14 @@ namespace rachis::d3d12
                     const auto& slot = slots[firstSet + index];
                     const auto offsets = dynamicOffsets.subspan(dynamicOffsetCursor, slot.dynamicBufferCount);
                     dynamicOffsetCursor += slot.dynamicBufferCount;
-                    if (slot.rootPlan.dynamicTableDescriptorCount != 0 && internal->dynamicDescriptorArena == nullptr)
+                    if (slot.rootPlan.dynamicTableDescriptorCount != 0 && internal.dynamicDescriptorArena == nullptr)
                     {
                         auto arena = recordingDynamicDescriptorArena(queues, commandBuffer);
                         if (!arena)
                         {
                             return std::unexpected(std::move(arena.error()));
                         }
-                        internal->dynamicDescriptorArena = std::move(*arena);
+                        internal.dynamicDescriptorArena = std::move(*arena);
                     }
                     auto nativeSet = bindings.nativeBindingSet(resources,
                                                                bindingSets[index],
@@ -182,7 +175,7 @@ namespace rachis::d3d12
                                                                &slot.rootPlan,
                                                                slot.bindingLayoutOwner.get(),
                                                                *recordingId,
-                                                               internal->dynamicDescriptorArena.get());
+                                                               internal.dynamicDescriptorArena.get());
                     if (!nativeSet)
                     {
                         return std::unexpected(std::move(nativeSet.error()));
@@ -198,21 +191,20 @@ namespace rachis::d3d12
 
                     if (!singleSetFastPath || !nativeSet->extraResidencies.empty())
                     {
-                        mergeBindingSetResidencies(*owner, *nativeSet);
+                        mergeBindingSetResidencies(prepared, *nativeSet);
                     }
-                    appendUnique(owner->swapchainImageLeases, nativeSet->swapchainImageLeases);
-                    transferRetainedOwners(*internal, *nativeSet);
-                    appendUnique(owner->sparseMappingDependencies, nativeSet->sparseMappingDependencies);
-                    owner->sets.push_back(std::move(*nativeSet));
+                    appendUnique(prepared.swapchainImageLeases, nativeSet->swapchainImageLeases);
+                    transferRetainedOwners(internal, *nativeSet);
+                    if (retainApplicationOwners)
+                        appendUnique(internal.accelerationStructureOwners, nativeSet->accelerationStructureOwners);
+                    appendUnique(prepared.sparseMappingDependencies, nativeSet->sparseMappingDependencies);
+                    prepared.sets.push_back(std::move(*nativeSet));
                 }
-                if (owner->usesMergedResidencies)
+                if (prepared.usesMergedResidencies)
                 {
-                    deduplicateSharedPointers(owner->mergedResidencies);
+                    deduplicateSharedPointers(prepared.mergedResidencies);
                 }
-                return PreparedBindingSetBatch{
-                    .owner = std::move(owner),
-                    .internalOwner = std::move(internal),
-                };
+                return {};
             }
             catch (const std::bad_alloc&)
             {
@@ -228,28 +220,26 @@ namespace rachis::d3d12
                                                  detail::BackendCommandBuffer& commandBuffer,
                                                  const PreparedBindingSetBatch& prepared)
         {
-            const std::array dependencies{
-                QueueManager::ResourceRetention{.owner = prepared.owner},
-                QueueManager::ResourceRetention{
-                    .owner = prepared.internalOwner,
-                    .residencySet = prepared.owner->residencySpan(),
-                    .internal = true,
-                    .sparseLeases = prepared.internalOwner->sparseMappingOwners.span(),
-                },
-            };
+            std::array<QueueManager::ResourceRetention, maxBindingSets + 1> dependencies{};
+            std::size_t dependencyCount = 0;
             std::array<InPlacePublicationReference, maxBindingSets> inPlacePublications{};
             std::size_t inPlaceResidencyCount = 0;
-            for (const auto& set : prepared->activeSets())
+            for (const auto& set : prepared.activeSets())
             {
+                dependencies[dependencyCount++] = {.owner = set.owner};
                 if (set.inPlacePublication != nullptr)
                 {
                     inPlacePublications[inPlaceResidencyCount++] = set.inPlacePublication;
                 }
             }
+            dependencies[dependencyCount++] = {.owner = prepared.internalOwner,
+                                               .residencySet = prepared.residencySpan(),
+                                               .internal = true,
+                                               .sparseLeases = prepared.internalOwner->sparseMappingOwners.span()};
             return queues.retainCommandDependencies(commandBuffer,
-                                                    dependencies,
-                                                    prepared.owner->swapchainImageLeases.span(),
-                                                    prepared.owner->sparseMappingDependencies.span(),
+                                                    std::span(dependencies).first(dependencyCount),
+                                                    prepared.swapchainImageLeases.span(),
+                                                    prepared.sparseMappingDependencies.span(),
                                                     std::span{inPlacePublications}.first(inPlaceResidencyCount));
         }
 
@@ -1565,11 +1555,19 @@ namespace rachis::d3d12
             });
         }
         auto* const pipeline = static_cast<ComputePipelineRecord*>(state.pipelineOwner.get());
-        auto prepared = prepareBindingSetBatch(
-            queues, commandBuffer, bindings, resources, pipeline->layout->slots, firstSet, bindingSets, dynamicOffsets);
-        if (!prepared)
+        PreparedBindingSetBatch prepared;
+        auto preparation = prepareBindingSetBatch(prepared,
+                                                  queues,
+                                                  commandBuffer,
+                                                  bindings,
+                                                  resources,
+                                                  pipeline->layout->slots,
+                                                  firstSet,
+                                                  bindingSets,
+                                                  dynamicOffsets);
+        if (!preparation)
         {
-            return std::unexpected(std::move(prepared.error()));
+            return preparation;
         }
 
         auto commandList = queues.commandList(commandBuffer);
@@ -1577,12 +1575,12 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(commandList.error()));
         }
-        auto retained = retainBindingSetBatchDependencies(queues, commandBuffer, *prepared);
+        auto retained = retainBindingSetBatchDependencies(queues, commandBuffer, prepared);
         if (!retained)
         {
             return retained;
         }
-        const auto activeSets = (*prepared)->activeSets();
+        const auto activeSets = prepared.activeSets();
         for (std::size_t index = 0; index < activeSets.size(); ++index)
         {
             const auto& slot = pipeline->layout->slots[firstSet + index];
@@ -2176,23 +2174,31 @@ namespace rachis::d3d12
             });
         }
         auto* const pipeline = static_cast<GraphicsPipelineRecord*>(state.pipelineOwner.get());
-        auto prepared = prepareBindingSetBatch(
-            queues, commandBuffer, bindings, resources, pipeline->layout->slots, firstSet, bindingSets, dynamicOffsets);
-        if (!prepared)
+        PreparedBindingSetBatch prepared;
+        auto preparation = prepareBindingSetBatch(prepared,
+                                                  queues,
+                                                  commandBuffer,
+                                                  bindings,
+                                                  resources,
+                                                  pipeline->layout->slots,
+                                                  firstSet,
+                                                  bindingSets,
+                                                  dynamicOffsets);
+        if (!preparation)
         {
-            return std::unexpected(std::move(prepared.error()));
+            return preparation;
         }
         auto commandList = queues.commandList(commandBuffer);
         if (!commandList)
         {
             return std::unexpected(std::move(commandList.error()));
         }
-        auto retained = retainBindingSetBatchDependencies(queues, commandBuffer, *prepared);
+        auto retained = retainBindingSetBatchDependencies(queues, commandBuffer, prepared);
         if (!retained)
         {
             return retained;
         }
-        const auto activeSets = (*prepared)->activeSets();
+        const auto activeSets = prepared.activeSets();
         for (std::size_t index = 0; index < activeSets.size(); ++index)
         {
             const auto& slot = pipeline->layout->slots[firstSet + index];
