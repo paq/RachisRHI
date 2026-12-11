@@ -211,15 +211,23 @@ TEST_CASE("Direct3D 12 rejects ray-tracing library entries that read the draw in
     for (const auto& entry : entries)
     {
         INFO("Entry point: " << entry.name);
+        constexpr std::array output{
+            rachis::ShaderBindingRequirement{0, 0, rachis::ShaderResourceType::storageBuffer, 1}};
+        const rachis::ShaderInterfaceDesc shaderInterface{
+            .bindings = entry.stage == rachis::ShaderStage::rayGeneration
+                            ? std::span<const rachis::ShaderBindingRequirement>(output)
+                            : std::span<const rachis::ShaderBindingRequirement>{}};
         auto direct = device.createShaderModule({
             .stage = entry.stage,
             .bytecode = library,
             .entryPoint = entry.name,
+            .shaderInterface = shaderInterface,
         });
         auto fromLibrary = device.createShaderModule({
             .stage = entry.stage,
             .entryPoint = entry.name,
             .library = *shaderLibrary,
+            .shaderInterface = shaderInterface,
         });
         for (auto* module : {&direct, &fromLibrary})
         {

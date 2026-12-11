@@ -119,7 +119,7 @@ TEST_CASE("pipeline compilation retains inputs and publishes each result once",
         .stage = rachis::ShaderStage::vertex,
         .bytecode = computeBytecode,
         .entryPoint = "main",
-        .shaderInterface = {},
+        .shaderInterface = {.bindings = rachis::test::computeWriteShaderInterface().bindings},
     });
     auto failureLayout = device.createPipelineLayout({});
     REQUIRE(wrongStageShader.has_value());

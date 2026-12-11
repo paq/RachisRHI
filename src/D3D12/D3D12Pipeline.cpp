@@ -626,6 +626,7 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status validateDxilInterface(std::span<const std::byte> bytecode,
                                                    std::string_view entryPoint,
+                                                   ShaderStage stage,
                                                    const ShaderInterfaceRecord& declared)
         {
             auto drawIndex = dxil::validateDrawIndexDeclaration(
@@ -638,18 +639,17 @@ namespace rachis::d3d12
             for (const auto& range : *ranges)
             {
                 if (range.type == dxil_resources::dxilConstantBufferType &&
-                    ((range.space == pushConstantRegisterSpace && range.lowerBound == pushConstantRegister) ||
+                    ((hasAny(stage, ShaderStage::allRayTracing) && range.space >= maxBindingSets) ||
+                     (range.space == pushConstantRegisterSpace && range.lowerBound == pushConstantRegister) ||
                      (range.space == drawIndexRegisterSpace && range.lowerBound == drawIndexRegister) ||
                      (declared.shaderRecordConstants && range.space == declared.shaderRecordConstants->registerSpace &&
                       range.lowerBound == declared.shaderRecordConstants->shaderRegister)))
                     continue;
                 const auto match = std::ranges::find_if(declared.bindings, [&](const auto& binding) {
-                    return range.space == binding.set && range.lowerBound == binding.binding &&
+                    return range.space == binding.set && range.lowerBound >= binding.binding &&
                            range.upperBound >= range.lowerBound &&
-                           (binding.count == unboundedBindingCount
-                                ? range.upperBound == UINT32_MAX
-                                : static_cast<std::uint64_t>(range.upperBound) - range.lowerBound + 1 ==
-                                      binding.count) &&
+                           (binding.count == unboundedBindingCount ||
+                            static_cast<std::uint64_t>(range.upperBound) - binding.binding < binding.count) &&
                            dxilBindingTypeMatches(range, binding.type);
                 });
                 if (match == declared.bindings.end())
@@ -2784,8 +2784,8 @@ namespace rachis::d3d12
                             "values.",
                         });
                     }
-                    if (auto drawIndex =
-                            validateDxilInterface(foundEntry->bytecode, stage.entryPoint, stage.shaderInterface);
+                    if (auto drawIndex = validateDxilInterface(
+                            foundEntry->bytecode, stage.entryPoint, stage.stage, stage.shaderInterface);
                         !drawIndex)
                     {
                         return std::unexpected(std::move(drawIndex.error()));
@@ -2946,7 +2946,8 @@ namespace rachis::d3d12
 
         if (!hasLibrary)
         {
-            if (auto drawIndex = validateDxilInterface(desc.bytecode, desc.entryPoint, record->shaderInterface);
+            if (auto drawIndex =
+                    validateDxilInterface(desc.bytecode, desc.entryPoint, desc.stage, record->shaderInterface);
                 !drawIndex)
             {
                 return std::unexpected(std::move(drawIndex.error()));
@@ -2984,7 +2985,8 @@ namespace rachis::d3d12
                 "The shader library does not contain the requested stage, entry point, and specialization values.",
             });
         }
-        if (auto drawIndex = validateDxilInterface(foundEntry->bytecode, desc.entryPoint, record->shaderInterface);
+        if (auto drawIndex =
+                validateDxilInterface(foundEntry->bytecode, desc.entryPoint, desc.stage, record->shaderInterface);
             !drawIndex)
         {
             return std::unexpected(std::move(drawIndex.error()));
