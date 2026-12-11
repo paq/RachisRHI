@@ -293,16 +293,17 @@ namespace
                                  {.width = static_cast<float>(targetSize), .height = static_cast<float>(targetSize)})
                     .has_value());
         REQUIRE(device.setScissor(*command, {.width = targetSize, .height = targetSize}).has_value());
+        const std::array bindings{
+            rachis::VertexBufferBinding{.buffer = *positions},
+            rachis::VertexBufferBinding{.buffer = *constants},
+            rachis::VertexBufferBinding{.buffer = *constants},
+        };
+        REQUIRE(device.bindVertexBuffers(*command, 0, bindings).has_value());
         REQUIRE(device.bindGraphicsPipeline(*command, pipeline).has_value());
         if (set)
         {
             REQUIRE(device.bindGraphicsBindingSet(*command, 0, *set));
         }
-        const std::array bindings{
-            rachis::VertexBufferBinding{.buffer = *positions},
-            rachis::VertexBufferBinding{.buffer = *constants},
-        };
-        REQUIRE(device.bindVertexBuffers(*command, 0, bindings).has_value());
         REQUIRE(device.setGraphicsPushConstants(*command, sharedPushStages, 0, std::as_bytes(std::span(pixelAddend)))
                     .has_value());
         REQUIRE(device

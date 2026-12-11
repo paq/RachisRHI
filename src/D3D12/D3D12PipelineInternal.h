@@ -490,7 +490,7 @@ namespace rachis::d3d12
 
         inline void applyComputeRootBindings(ID3D12GraphicsCommandList& commandList,
                                              const NativePipelineLayoutSlot& slot,
-                                             const NativeBindingSet& nativeSet) noexcept
+                                             const NativeRootBindings& nativeSet) noexcept
         {
             for (std::uint32_t index = 0; index < nativeSet.rootBufferCount; ++index)
             {
@@ -527,7 +527,7 @@ namespace rachis::d3d12
 
         inline void applyGraphicsRootBindings(ID3D12GraphicsCommandList& commandList,
                                               const NativePipelineLayoutSlot& slot,
-                                              const NativeBindingSet& nativeSet) noexcept
+                                              const NativeRootBindings& nativeSet) noexcept
         {
             for (std::uint32_t index = 0; index < nativeSet.rootBufferCount; ++index)
             {

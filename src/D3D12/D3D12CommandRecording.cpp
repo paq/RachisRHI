@@ -462,6 +462,8 @@ namespace rachis::d3d12
                 TextureAspect aspect = TextureAspect::color;
             };
 
+            std::array<NativeRootBindings, maxBindingSets> rootBindings{};
+            std::array<D3D12_VERTEX_BUFFER_VIEW, maxVertexBuffers> vertexViews{};
             std::vector<QueueManager::ResourceRetention> dependencies;
             std::vector<std::shared_ptr<SwapchainImageLeaseState>> attachmentSwapchainLeases;
             std::vector<DiscardAttachment> storeDiscards;
@@ -1342,7 +1344,7 @@ namespace rachis::d3d12
         for (std::size_t index = 0; index < activeSets.size(); ++index)
         {
             const auto& slot = pipeline->layout->slots[firstSet + index];
-            applyComputeRootBindings(**commandList, slot, activeSets[index]);
+            applyComputeRootBindings(**commandList, slot, activeSets[index].roots);
             state.boundBindingSets[firstSet + index] = true;
         }
         return {};
@@ -1843,16 +1845,47 @@ namespace rachis::d3d12
             test::noteStreamOutputClear();
         }
 
+        const auto* previous = static_cast<const GraphicsPipelineRecord*>(state.pipelineOwner.get());
+        const bool sameLayout = previous && previous->layout == record->layout;
+        const auto prefix = previous
+                                ? detail::compatibleSetPrefix(
+                                      previous->layout->slots,
+                                      record->layout->slots,
+                                      previous->layout->pushConstantRanges,
+                                      record->layout->pushConstantRanges,
+                                      [](const auto& a, const auto& b) {
+                                          return a.bindingLayoutOwner == b.bindingLayoutOwner &&
+                                                 a.rootPlan.dynamicRootParameters == b.rootPlan.dynamicRootParameters &&
+                                                 a.rootPlan.dynamicTableOffsets == b.rootPlan.dynamicTableOffsets;
+                                      })
+                                : 0;
+        const auto oldSets = state.boundBindingSets;
         state.pipelineOwner = std::move(record);
         auto* const activePipeline = static_cast<GraphicsPipelineRecord*>(state.pipelineOwner.get());
         state.boundBindingSets.clear();
-        for (const auto& slot : activePipeline->layout->slots)
+        for (std::size_t i = 0; i < activePipeline->layout->slots.size(); ++i)
         {
-            state.boundBindingSets.push_back(!slot.requiresBindingSet);
+            const auto& slot = activePipeline->layout->slots[i];
+            const bool retainedSet = i < prefix && oldSets[i];
+            if (!sameLayout && retainedSet && slot.requiresBindingSet)
+            {
+                applyGraphicsRootBindings(**commandList, slot, rendering->rootBindings[i]);
+            }
+            state.boundBindingSets.push_back(!slot.requiresBindingSet || retainedSet);
         }
-        state.boundVertexBuffers.assign(activePipeline->vertexStrides.size(), false);
+        state.selectVertexSlots(activePipeline->vertexAlignments);
+        for (std::uint32_t slot = 0; slot < activePipeline->vertexStrides.size(); ++slot)
+        {
+            if (!state.boundVertexBuffers[slot])
+                continue;
+            auto& view = rendering->vertexViews[slot];
+            view.StrideInBytes = activePipeline->vertexStrides[slot];
+            (*commandList)->IASetVertexBuffers(slot, 1, &view);
+        }
         state.boundStreamOutputBuffers.assign(activePipeline->streamOutputStrides.size(), false);
-        state.indexBufferBound = false;
+        state.indexBufferBound =
+            state.indexFormat.has_value() &&
+            (!activePipeline->stripIndexFormat.has_value() || activePipeline->stripIndexFormat == *state.indexFormat);
         state.blendConstantsRequired = activePipeline->usesBlendConstants;
         state.depthBiasRequired = activePipeline->dynamicDepthBias;
         state.depthBiasSet = false;
@@ -1915,7 +1948,9 @@ namespace rachis::d3d12
         for (std::size_t index = 0; index < activeSets.size(); ++index)
         {
             const auto& slot = pipeline->layout->slots[firstSet + index];
-            applyGraphicsRootBindings(**commandList, slot, activeSets[index]);
+            static_cast<RenderingRecord*>(state.renderingOwner.get())->rootBindings[firstSet + index] =
+                activeSets[index].roots;
+            applyGraphicsRootBindings(**commandList, slot, activeSets[index].roots);
             state.boundBindingSets[firstSet + index] = true;
         }
         return {};
@@ -2361,21 +2396,25 @@ namespace rachis::d3d12
                                               std::span<const VertexBufferBinding> bindings)
     {
         auto& state = commandBuffer.graphicsState();
-        if (state.renderingOwner == nullptr || state.pipelineOwner == nullptr)
+        if (state.renderingOwner == nullptr)
         {
-            return std::unexpected(Error{ErrorCode::invalidState, 0, "A graphics pipeline must be bound first."});
+            return std::unexpected(
+                Error{ErrorCode::invalidState, 0, "Vertex buffers require an active rendering scope."});
         }
         auto* const pipeline = static_cast<GraphicsPipelineRecord*>(state.pipelineOwner.get());
-        if (pipeline->meshShader != nullptr || bindings.empty() || firstSlot >= pipeline->vertexStrides.size() ||
-            bindings.size() > pipeline->vertexStrides.size() - firstSlot)
+        if (bindings.empty() || firstSlot >= maxVertexBuffers || bindings.size() > maxVertexBuffers - firstSlot)
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
                 0,
-                "Vertex-buffer batches must be non-empty and fit contiguous declared slots.",
+                "Vertex-buffer batches must be non-empty and fit the portable vertex-buffer slot limit.",
             });
         }
-        if (auto aligned = detail::validateVertexBufferOffsetAlignment(pipeline->vertexAlignments, firstSlot, bindings);
+        if (auto aligned = detail::validateVertexBufferOffsetAlignment(
+                pipeline ? std::span<const std::uint32_t>(pipeline->vertexAlignments)
+                         : std::span<const std::uint32_t>{},
+                firstSlot,
+                bindings);
             !aligned)
         {
             return aligned;
@@ -2408,7 +2447,9 @@ namespace rachis::d3d12
                 views.push_back(D3D12_VERTEX_BUFFER_VIEW{
                     source->resource->GetGPUVirtualAddress() + binding.offset,
                     static_cast<UINT>(remaining),
-                    pipeline->vertexStrides[firstSlot + index],
+                    pipeline && firstSlot + index < pipeline->vertexStrides.size()
+                        ? pipeline->vertexStrides[firstSlot + index]
+                        : 0U,
                 });
                 const bool duplicateOwner = std::ranges::any_of(
                     retentions.span(), [raw = source->owner.get()](const QueueManager::ResourceRetention& existing) {
@@ -2445,7 +2486,8 @@ namespace rachis::d3d12
         (*commandList)->IASetVertexBuffers(firstSlot, static_cast<UINT>(views.size()), views.data());
         for (std::size_t index = 0; index < bindings.size(); ++index)
         {
-            state.boundVertexBuffers[firstSlot + index] = true;
+            static_cast<RenderingRecord*>(state.renderingOwner.get())->vertexViews[firstSlot + index] = views[index];
+            state.setVertexSlot(firstSlot + index, bindings[index]);
         }
         return {};
     }
@@ -2514,7 +2556,7 @@ namespace rachis::d3d12
                                             std::uint64_t offset)
     {
         auto& state = commandBuffer.graphicsState();
-        if (state.renderingOwner == nullptr || state.pipelineOwner == nullptr || !isValidIndexFormat(format))
+        if (state.renderingOwner == nullptr || !isValidIndexFormat(format))
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -2523,7 +2565,7 @@ namespace rachis::d3d12
             });
         }
         auto* const pipeline = static_cast<GraphicsPipelineRecord*>(state.pipelineOwner.get());
-        if (pipeline->meshShader != nullptr)
+        if (pipeline && pipeline->meshShader != nullptr)
         {
             return std::unexpected(Error{
                 ErrorCode::invalidState,
@@ -2531,7 +2573,7 @@ namespace rachis::d3d12
                 "Mesh pipelines do not consume input-assembler index buffers.",
             });
         }
-        if (pipeline->stripIndexFormat.has_value() && pipeline->stripIndexFormat != format)
+        if (pipeline && pipeline->stripIndexFormat.has_value() && pipeline->stripIndexFormat != format)
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -2550,7 +2592,7 @@ namespace rachis::d3d12
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
                 0,
-                "Index buffers require a bound graphics pipeline, index usage, and an aligned in-bounds offset.",
+                "Index buffers require an active rendering scope, index usage, and an aligned in-bounds offset.",
             });
         }
         auto commandList = queues.commandList(commandBuffer);
@@ -2570,6 +2612,7 @@ namespace rachis::d3d12
             format == IndexFormat::uint16 ? DXGI_FORMAT_R16_UINT : DXGI_FORMAT_R32_UINT,
         };
         (*commandList)->IASetIndexBuffer(&native);
+        state.indexFormat = format;
         state.indexBufferBound = true;
         return {};
     }

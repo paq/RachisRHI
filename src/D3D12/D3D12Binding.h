@@ -56,6 +56,15 @@ namespace rachis::d3d12
         D3D12_GPU_VIRTUAL_ADDRESS gpuVirtualAddress = 0;
     };
 
+    struct NativeRootBindings
+    {
+        std::array<NativeRootBufferBinding, maxDynamicBufferOffsetsPerBindingSet> rootBuffers{};
+        std::uint32_t rootBufferCount = 0;
+        D3D12_GPU_DESCRIPTOR_HANDLE resources{};
+        D3D12_GPU_DESCRIPTOR_HANDLE samplers{};
+        D3D12_GPU_DESCRIPTOR_HANDLE dynamicResources{};
+    };
+
     struct NativeBindingSet final
     {
         std::shared_ptr<void> owner;
@@ -72,11 +81,7 @@ namespace rachis::d3d12
         SmallVector<TimelinePoint, 4> sparseMappingDependencies;
         SmallVector<std::shared_ptr<void>, 4> accelerationStructureOwners;
         SmallVector<AccelerationStructureExecutionLease, 4> accelerationStructureLeases;
-        std::array<NativeRootBufferBinding, maxDynamicBufferOffsetsPerBindingSet> rootBuffers{};
-        std::uint32_t rootBufferCount = 0;
-        D3D12_GPU_DESCRIPTOR_HANDLE resources{};
-        D3D12_GPU_DESCRIPTOR_HANDLE samplers{};
-        D3D12_GPU_DESCRIPTOR_HANDLE dynamicResources{};
+        NativeRootBindings roots{};
         std::uint32_t resourceDescriptorCount = 0;
         std::uint32_t samplerDescriptorCount = 0;
         std::uint32_t dynamicDescriptorCount = 0;

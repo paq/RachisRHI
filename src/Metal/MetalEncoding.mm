@@ -2748,16 +2748,26 @@ namespace rachis::metal
             metalApplyGraphicsRasterState(*entry, *record);
             entry->activeGraphicsPipeline = record.get();
         }
-        state.pipelineOwner = record;
-        state.boundBindingSets.clear();
-        state.boundBindingSets.reserve(record->setRequired.size());
-        for (const auto required : record->setRequired)
+        const auto* previous = static_cast<const MetalPipelineRecord*>(state.pipelineOwner.get());
+        const auto prefix = previous ? detail::compatibleSetPrefix(previous->layout->sets,
+                                                                   record->layout->sets,
+                                                                   previous->layout->pushConstantRanges,
+                                                                   record->layout->pushConstantRanges)
+                                     : 0;
+        if (entry->boundGraphicsVersions.size() > prefix)
         {
-            state.boundBindingSets.push_back(required == 0);
+            entry->boundGraphicsVersions.resize(prefix);
         }
-        state.boundVertexBuffers.assign(raster.vertexBufferCount, false);
+        state.pipelineOwner = record;
+        const auto oldSets = state.boundBindingSets;
+        state.boundBindingSets.clear();
+        for (std::size_t i = 0; i < record->setRequired.size(); ++i)
+        {
+            state.boundBindingSets.push_back(record->setRequired[i] == 0 || (i < prefix && oldSets[i]));
+        }
+        state.selectVertexSlots(raster.vertexBufferAlignments);
         state.boundStreamOutputBuffers.clear();
-        state.indexBufferBound = false;
+        state.indexBufferBound = entry->indexBuffer.buffer != nil;
         state.blendConstantsRequired = raster.usesBlendConstants;
         state.blendConstantsSet = false;
         state.depthBiasRequired = false;
@@ -3192,15 +3202,13 @@ namespace rachis::metal
         }
         const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
-        if (state.renderingOwner == nullptr || state.pipelineOwner == nullptr ||
-            firstSlot + bindings.size() > state.boundVertexBuffers.size())
+        if (state.renderingOwner == nullptr)
         {
             return std::unexpected(
-                metalSelectionError(ErrorCode::invalidState,
-                                    "Vertex buffers require a bound graphics pipeline and matching vertex slots."));
+                metalSelectionError(ErrorCode::invalidState, "Vertex buffers require an active rendering scope."));
         }
         auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
-        if (pipeline->graphicsState.has_value())
+        if (pipeline && pipeline->graphicsState.has_value())
         {
             if (auto aligned = detail::validateVertexBufferOffsetAlignment(
                     pipeline->graphicsState->vertexBufferAlignments, firstSlot, bindings);
@@ -3226,7 +3234,7 @@ namespace rachis::metal
         {
             entry->vertexBuffers[firstSlot + index] = resolved[index];
             metalRetainResidency(*entry, resolved[index].buffer);
-            state.boundVertexBuffers[firstSlot + index] = true;
+            state.setVertexSlot(firstSlot + index, bindings[index]);
         }
         entry->vertexTableDirty = true;
         return {};
@@ -3265,7 +3273,7 @@ namespace rachis::metal
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument,
-                    "Index buffers require a bound graphics pipeline, index usage, and an aligned in-bounds offset."));
+                    "Index buffers require an active rendering scope, index usage, and an aligned in-bounds offset."));
             }
             resolved.buffer = found->buffer;
             resolved.offset = offset;
@@ -3285,14 +3293,14 @@ namespace rachis::metal
         }
         const std::scoped_lock lock(native->owner()->mutex);
         auto& state = native->graphicsState();
-        if (state.renderingOwner == nullptr || state.pipelineOwner == nullptr)
+        if (state.renderingOwner == nullptr)
         {
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument,
-                "Index buffers require a bound graphics pipeline, index usage, and an aligned in-bounds offset."));
+                "Index buffers require an active rendering scope, index usage, and an aligned in-bounds offset."));
         }
         auto* const pipeline = static_cast<MetalPipelineRecord*>(state.pipelineOwner.get());
-        if (pipeline->graphicsState.has_value())
+        if (pipeline && pipeline->graphicsState.has_value())
         {
             if (auto restart = metalValidateRestartIndexFormat(*pipeline->graphicsState, format); !restart)
             {

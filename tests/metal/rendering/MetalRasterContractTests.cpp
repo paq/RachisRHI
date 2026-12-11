@@ -827,7 +827,7 @@ TEST_CASE("Metal indexed draws reject index ranges outside the bound index buffe
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
-TEST_CASE("Metal indexed indirect draws require an index buffer bound after the current pipeline",
+TEST_CASE("Metal indexed indirect draws retain index buffers across graphics pipeline changes",
           "[size:large][rhi][metal][graphics][validation][index][indirect][regression]")
 {
     auto created = rachis::createDevice(metalDesc());
@@ -883,23 +883,17 @@ TEST_CASE("Metal indexed indirect draws require an index buffer bound after the 
         .clearValue = {.alpha = 1.0F},
     }};
     REQUIRE(device.beginRendering(*command, {.colorAttachments = attachment}).has_value());
+    REQUIRE(device.bindIndexBuffer(*command, *staleBuffer, rachis::IndexFormat::uint16, 0).has_value());
     REQUIRE(device.bindGraphicsPipeline(*command, firstPipeline).has_value());
     bindDefaultDrawState(device, *command);
-    REQUIRE(device.bindIndexBuffer(*command, *staleBuffer, rachis::IndexFormat::uint16, 0).has_value());
     REQUIRE(device.drawIndexed(*command, 3, 1, 0, 0, 0).has_value());
     REQUIRE(device.drawIndexedIndirect(*command, {.argumentBuffer = *arguments}).has_value());
 
     REQUIRE(device.bindGraphicsPipeline(*command, secondPipeline).has_value());
     bindDefaultDrawState(device, *command);
-    auto indirect = device.drawIndexedIndirect(*command, {.argumentBuffer = *arguments});
-    REQUIRE_FALSE(indirect);
-    CHECK(indirect.error().code == rachis::ErrorCode::invalidState);
-    auto empty = device.drawIndexedIndirect(*command, {.argumentBuffer = *arguments, .maxDrawCount = 0});
-    REQUIRE_FALSE(empty);
-    CHECK(empty.error().code == rachis::ErrorCode::invalidState);
-    auto direct = device.drawIndexed(*command, 3, 1, 0, 0, 0);
-    REQUIRE_FALSE(direct);
-    CHECK(direct.error().code == rachis::ErrorCode::invalidState);
+    REQUIRE(device.drawIndexedIndirect(*command, {.argumentBuffer = *arguments}).has_value());
+    REQUIRE(device.drawIndexedIndirect(*command, {.argumentBuffer = *arguments, .maxDrawCount = 0}).has_value());
+    REQUIRE(device.drawIndexed(*command, 3, 1, 0, 0, 0).has_value());
 
     REQUIRE(device.bindIndexBuffer(*command, *freshBuffer, rachis::IndexFormat::uint32, 4).has_value());
     REQUIRE(device.drawIndexedIndirect(*command, {.argumentBuffer = *arguments, .maxDrawCount = 0}).has_value());
@@ -933,6 +927,9 @@ TEST_CASE("Metal graphics binding sets must match the bound pipeline layout when
     auto layout = device.createPipelineLayout({.bindingLayouts = std::array{*bindings}});
     REQUIRE(layout);
     auto pipeline = makeTrianglePipeline(device, *layout);
+    auto extendedLayout = device.createPipelineLayout({.bindingLayouts = std::array{*bindings, *otherBindings}});
+    REQUIRE(extendedLayout);
+    auto extendedPipeline = makeTrianglePipeline(device, *extendedLayout);
     auto uniforms = device.createBuffer(rachis::BufferDesc{
         .size = 256,
         .usage = rachis::BufferUsage::constant,
@@ -989,6 +986,11 @@ TEST_CASE("Metal graphics binding sets must match the bound pipeline layout when
     REQUIRE_FALSE(replaced);
     CHECK(replaced.error().code == rachis::ErrorCode::invalidArgument);
     REQUIRE(device.draw(*command, 3, 1, 0, 0).has_value());
+    REQUIRE(device.bindGraphicsPipeline(*command, extendedPipeline));
+    bindDefaultDrawState(device, *command);
+    REQUIRE_FALSE(device.draw(*command, 3, 1, 0, 0));
+    REQUIRE(device.bindGraphicsBindingSet(*command, 1, *otherSet));
+    REQUIRE(device.draw(*command, 3, 1, 0, 0));
     REQUIRE(device.endRendering(*command).has_value());
     copyColorToReadback(device, *command, color);
     auto submitted = device.submit(std::move(*command));

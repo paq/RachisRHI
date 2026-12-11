@@ -329,7 +329,8 @@ TEST_CASE("vertex input batches are atomic and support packed instanced streams"
         rachis::VertexBufferBinding{.buffer = *vertexBuffer},
         rachis::VertexBufferBinding{.buffer = *instanceBuffer},
     };
-    CHECK_FALSE(device.bindVertexBuffers(*command, 1, overflowingBindings).has_value());
+    CHECK(device.bindVertexBuffers(*command, 1, overflowingBindings).has_value());
+    CHECK_FALSE(device.bindVertexBuffers(*command, rachis::maxVertexBuffers - 1, overflowingBindings).has_value());
     const std::array staleBindings{
         rachis::VertexBufferBinding{.buffer = *vertexBuffer},
         rachis::VertexBufferBinding{.buffer = staleHandle},
@@ -852,7 +853,7 @@ TEST_CASE("vertex input rejects strides and offsets that break format alignment"
     const auto oddPacked = device.bindVertexBuffer(*command, 0, *packedVertices, 1);
     REQUIRE_FALSE(oddPacked.has_value());
     CHECK(oddPacked.error().code == rachis::ErrorCode::invalidArgument);
-    CHECK_FALSE(device.draw(*command, 3).has_value());
+    CHECK(device.draw(*command, 3).has_value());
     REQUIRE(device.bindVertexBuffer(*command, 0, *packedVertices, 2).has_value());
     REQUIRE(device.draw(*command, 3).has_value());
     REQUIRE(device.endRendering(*command).has_value());
