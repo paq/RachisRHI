@@ -581,6 +581,7 @@ TEST_CASE("texture views validate subresources and retain their textures", "[siz
                         .texture = *color,
                         .usage = rachis::TextureViewUsage::sampled,
                         .dimension = rachis::TextureViewDimension::texture2D,
+                        .arrayLayerCount = 2,
                     })
                     .has_value());
     CHECK_FALSE(device
@@ -667,7 +668,7 @@ TEST_CASE("texture views validate subresources and retain their textures", "[siz
                         .texture = *cubeTexture,
                         .usage = rachis::TextureViewUsage::sampled,
                         .dimension = rachis::TextureViewDimension::cube,
-                        .firstArrayLayer = 6,
+                        .firstArrayLayer = 5,
                         .arrayLayerCount = 6,
                     })
                     .has_value());

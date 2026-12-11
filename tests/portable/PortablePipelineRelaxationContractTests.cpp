@@ -546,7 +546,7 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
 {
     constexpr std::uint32_t faceSize = 4;
     constexpr std::uint32_t layerCount = 12;
-    constexpr std::uint32_t sampleCount = 12;
+    constexpr std::uint32_t sampleCount = 13;
     constexpr std::uint64_t outputBytes = sampleCount * 4 * sizeof(float);
     // Layer L is filled with (L * 20, 255 - L * 20, L, 255).
     const auto layerColor = [](std::uint32_t layer) {
@@ -581,6 +581,7 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
             .texture = *texture,
             .usage = rachis::TextureViewUsage::sampled,
             .dimension = rachis::TextureViewDimension::cube,
+            .firstArrayLayer = 6,
             .arrayLayerCount = 6,
             .label = "Cube view",
         });
@@ -595,6 +596,30 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
         });
         INFO("cube-array view: " << (cubeArrayView ? std::string{} : cubeArrayView.error().message));
         REQUIRE(cubeArrayView.has_value());
+        auto face = device.createTextureView({
+            .texture = *texture,
+            .dimension = rachis::TextureViewDimension::texture2D,
+            .firstArrayLayer = 9,
+        });
+        REQUIRE(face.has_value());
+
+        auto depth = device.createTexture({
+            .width = faceSize,
+            .height = faceSize,
+            .depthOrArrayLayers = 6,
+            .format = rachis::Format::d32Float,
+            .usage = rachis::TextureUsage::sampled | rachis::TextureUsage::depthStencil,
+        });
+        REQUIRE(depth.has_value());
+        auto depthCube = device.createTextureView({
+            .texture = *depth,
+            .dimension = rachis::TextureViewDimension::cube,
+            .aspect = rachis::TextureAspect::depth,
+        });
+        INFO("depth cube: " << (depthCube ? std::string{} : depthCube.error().message));
+        REQUIRE(depthCube.has_value());
+        REQUIRE(device.destroyTextureView(*depthCube).has_value());
+        REQUIRE(device.destroyTexture(*depth).has_value());
         auto sampler = device.createSampler({});
         REQUIRE(sampler.has_value());
 
@@ -651,16 +676,17 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
         REQUIRE(output.has_value());
         REQUIRE(readback.has_value());
 
-        // Textures bind in register order: the cube view, then the cube-array view.
+        // Texture entries follow shader register order.
         std::vector<rachis::BindingWrite> writes;
-        bool cubeBound = false;
+        const std::array views{*cubeView, *cubeArrayView, *face};
+        std::size_t textureIndex = 0;
         for (const auto& entry : entries)
         {
             switch (entry.type)
             {
             case rachis::BindingType::sampledTexture:
-                writes.push_back({.binding = entry.binding, .resource = cubeBound ? *cubeArrayView : *cubeView});
-                cubeBound = true;
+                REQUIRE(textureIndex < views.size());
+                writes.push_back({.binding = entry.binding, .resource = views[textureIndex++]});
                 break;
             case rachis::BindingType::sampler:
                 writes.push_back({.binding = entry.binding, .resource = *sampler});
@@ -753,12 +779,11 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
         std::vector<std::byte> bytes(outputBytes);
         REQUIRE(device.readBuffer(*readback, 0, bytes).has_value());
         std::memcpy(sampled.data(), bytes.data(), bytes.size());
-        // Samples 0-5 hit faces +X, -X, +Y, -Y, +Z, -Z of the cube view (layers 0-5); samples 6-11 hit the same
-        // faces of cube 1 in the cube-array view (layers 6-11).
+        // Both views select faces +X through -Z of the second cube.
         std::uint32_t mismatches = 0;
         for (std::uint32_t sample = 0; sample < sampleCount; ++sample)
         {
-            const auto color = layerColor(sample);
+            const auto color = layerColor(sample == 12 ? 9 : 6 + sample % 6);
             for (std::uint32_t channel = 0; channel < 4; ++channel)
             {
                 const float expected = static_cast<float>(color[channel]) / 255.0F;
@@ -782,6 +807,7 @@ TEST_CASE("Portable cube and cube-array views of 2D array textures sample each f
         REQUIRE(device.destroyShaderModule(*module).has_value());
         REQUIRE(device.destroyBuffer(*upload).has_value());
         REQUIRE(device.destroySampler(*sampler).has_value());
+        REQUIRE(device.destroyTextureView(*face).has_value());
         REQUIRE(device.destroyTextureView(*cubeArrayView).has_value());
         REQUIRE(device.destroyTextureView(*cubeView).has_value());
         REQUIRE(device.destroyTexture(*texture).has_value());

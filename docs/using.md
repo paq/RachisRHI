@@ -425,7 +425,7 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
 
 ## Cube texture views
 
-A square 2D texture with `6n` array layers can be sampled through a `TextureViewDimension::cube` view (six layers starting at layer `0`, in the order +X, -X, +Y, -Y, +Z, -Z) or a `TextureViewDimension::cubeArray` view (a multiple of six layers starting at a multiple of six). `createTexture` makes every such texture cube-compatible itself (`VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT` on Vulkan, a cube or cube-array `MTLTexture` on Metal), so `TextureDesc` needs no extra flag. Cube views are sampled-only; other usages fail with `ErrorCode::invalidArgument`. On Metal, depth-format textures are not cube-compatible and cube views of them fail with `ErrorCode::invalidArgument`.
+A square, single-sampled 2D texture with a multiple of six array layers supports sampled cube and cube-array views, including depth-aspect views of depth textures. Set `firstArrayLayer` to a multiple of six. A cube view selects six faces in +X, -X, +Y, -Y, +Z, -Z order. A cube-array view selects one or more consecutive cubes. A 1D or 2D view of an array selects one layer at `firstArrayLayer`.
 
 ---
 

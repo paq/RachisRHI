@@ -407,9 +407,9 @@ namespace rachis::d3d12
 
             const bool layerRangeEmptyOrOutsideTexture = desc.firstArrayLayer >= textureArraySize || arrayCount == 0 ||
                                                          arrayCount > textureArraySize - desc.firstArrayLayer;
-            const bool singleLayerViewOfMultipleLayers = singleLayer && (textureArraySize != 1 || arrayCount != 1);
+            const bool singleLayerViewOfMultipleLayers = singleLayer && arrayCount != 1;
             const bool incompleteCube =
-                desc.dimension == TextureViewDimension::cube && (desc.firstArrayLayer != 0 || arrayCount != 6);
+                desc.dimension == TextureViewDimension::cube && (desc.firstArrayLayer % 6 != 0 || arrayCount != 6);
             const bool misalignedCubeArray = desc.dimension == TextureViewDimension::cubeArray &&
                                              (desc.firstArrayLayer % 6 != 0 || arrayCount % 6 != 0);
             const bool layerOffsetIntoVolume =
@@ -478,6 +478,30 @@ namespace rachis::d3d12
             bool externallyOwned = false;
         };
 
+        [[nodiscard]] TextureViewDimension nativeDimension(const TextureViewSource& source,
+                                                           const ResolvedViewDesc& view) noexcept
+        {
+            if (source.desc.depthOrArrayLayers > 1)
+            {
+                switch (view.desc.dimension)
+                {
+                case TextureViewDimension::texture1D:
+                    return TextureViewDimension::texture1DArray;
+                case TextureViewDimension::texture2D:
+                    return TextureViewDimension::texture2DArray;
+                case TextureViewDimension::cube:
+                    if (view.desc.firstArrayLayer != 0)
+                    {
+                        return TextureViewDimension::cubeArray;
+                    }
+                    break;
+                default:
+                    break;
+                }
+            }
+            return view.desc.dimension;
+        }
+
         void createSampledView(ID3D12Device& device,
                                const TextureViewSource& source,
                                const ResolvedViewDesc& view,
@@ -486,7 +510,7 @@ namespace rachis::d3d12
             D3D12_SHADER_RESOURCE_VIEW_DESC native{};
             native.Format = nativeViewFormat(view.format, view.desc.usage, view.desc.aspect);
             native.Shader4ComponentMapping = nativeComponentMapping(view.desc.components);
-            switch (view.desc.dimension)
+            switch (nativeDimension(source, view))
             {
             case TextureViewDimension::texture1D:
                 native.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE1D;
@@ -551,7 +575,7 @@ namespace rachis::d3d12
         {
             D3D12_UNORDERED_ACCESS_VIEW_DESC native{};
             native.Format = nativeViewFormat(view.format, view.desc.usage, view.desc.aspect);
-            switch (view.desc.dimension)
+            switch (nativeDimension(source, view))
             {
             case TextureViewDimension::texture1D:
                 native.ViewDimension = D3D12_UAV_DIMENSION_TEXTURE1D;
@@ -599,7 +623,7 @@ namespace rachis::d3d12
         {
             D3D12_RENDER_TARGET_VIEW_DESC native{};
             native.Format = nativeViewFormat(view.format, view.desc.usage, view.desc.aspect);
-            switch (view.desc.dimension)
+            switch (nativeDimension(source, view))
             {
             case TextureViewDimension::texture1D:
                 native.ViewDimension = D3D12_RTV_DIMENSION_TEXTURE1D;
@@ -663,7 +687,7 @@ namespace rachis::d3d12
             D3D12_DEPTH_STENCIL_VIEW_DESC native{};
             native.Format = nativeViewFormat(view.format, view.desc.usage, view.desc.aspect);
             native.Flags = D3D12_DSV_FLAG_NONE;
-            switch (view.desc.dimension)
+            switch (nativeDimension(source, view))
             {
             case TextureViewDimension::texture1D:
                 native.ViewDimension = D3D12_DSV_DIMENSION_TEXTURE1D;
