@@ -457,6 +457,8 @@ namespace rachis::shader_tool
                 {
                     return ResourceShape{writable ? "storageBuffer" : "readOnlyStorageBuffer", count};
                 }
+                if (shape == "textureBuffer")
+                    return ResourceShape{writable ? "storageTexelBuffer" : "uniformTexelBuffer", count};
                 if (isTextureShape(shape))
                 {
                     return ResourceShape{writable ? "storageTexture" : "sampledTexture", count};
@@ -866,7 +868,7 @@ namespace rachis::shader_tool
             {
                 return rangeType == dxilSamplerType;
             }
-            if (type == "storageBuffer" || type == "storageTexture")
+            if (type == "storageBuffer" || type == "storageTexture" || type == "storageTexelBuffer")
             {
                 return rangeType >= dxilFirstUnorderedAccessType && rangeType <= dxilLastUnorderedAccessType;
             }

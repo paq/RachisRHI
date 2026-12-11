@@ -1062,15 +1062,26 @@ namespace rachis::shader_tool
                     type = "sampler";
                     break;
                 case opTypeSampledImage:
+                    if (const auto* image = typeOf(element->operands.at(0));
+                        image && image->opcode == opTypeImage && image->operands.at(1) == imageDimBuffer)
+                    {
+                        type = "uniformTexelBuffer";
+                        break;
+                    }
                     return std::unexpected("The resource '" + name +
                                            "' combines a texture and a sampler, which RachisRHI cannot bind. Declare "
                                            "a texture and a sampler and combine them in the shader.");
                 case opTypeImage: {
                     const auto dim = element->operands.at(1);
-                    if (dim == imageDimBuffer || dim == imageDimSubpassData)
+                    if (dim == imageDimBuffer)
+                    {
+                        type = element->operands.at(5) == 2 ? "storageTexelBuffer" : "uniformTexelBuffer";
+                        break;
+                    }
+                    if (dim == imageDimSubpassData)
                     {
                         return std::unexpected("The resource '" + name +
-                                               "' is a texel buffer or subpass input, which RachisRHI cannot bind.");
+                                               "' is a subpass input that requires a runtime shader module.");
                     }
                     type = element->operands.at(5) == 2 ? "storageTexture" : "sampledTexture";
                     break;

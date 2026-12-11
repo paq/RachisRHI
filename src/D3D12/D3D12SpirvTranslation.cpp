@@ -112,12 +112,6 @@ namespace rachis::d3d12
 
         [[nodiscard]] Status rejectUnsupportedResources(const sc::ShaderResources& resources)
         {
-            if (!resources.sampled_images.empty())
-            {
-                return std::unexpected(translationError(
-                    ErrorCode::invalidArgument,
-                    "Combined image samplers are not supported; declare a separate texture and sampler."));
-            }
             if (!resources.atomic_counters.empty() || !resources.acceleration_structures.empty() ||
                 !resources.shader_record_buffers.empty() || !resources.gl_plain_uniforms.empty() ||
                 !resources.tensors.empty())
@@ -196,12 +190,23 @@ namespace rachis::d3d12
             }
             const auto texture = [](ShaderResourceType type, const sc::SPIRType& base) -> Result<ShaderResourceType> {
                 if (base.image.dim == spv::DimBuffer)
-                {
-                    return std::unexpected(translationError(ErrorCode::unsupported,
-                                                            "Direct3D 12 does not translate SPIR-V texel buffers."));
-                }
+                    return type == ShaderResourceType::sampledTexture ? ShaderResourceType::uniformTexelBuffer
+                                                                      : ShaderResourceType::storageTexelBuffer;
                 return type;
             };
+            if (auto status =
+                    appendBindings(compiler,
+                                   resources.sampled_images,
+                                   bindings,
+                                   [](const sc::Resource&, const sc::SPIRType& base) -> Result<ShaderResourceType> {
+                                       if (base.image.dim == spv::DimBuffer)
+                                           return ShaderResourceType::uniformTexelBuffer;
+                                       return std::unexpected(translationError(
+                                           ErrorCode::invalidArgument,
+                                           "Combined image samplers require a separate texture and sampler."));
+                                   });
+                !status)
+                return std::unexpected(std::move(status.error()));
             if (auto status =
                     appendBindings(compiler,
                                    resources.subpass_inputs,

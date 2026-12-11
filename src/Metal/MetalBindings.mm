@@ -2,6 +2,7 @@
 
 #include "Common/BindingPoolAccounting.h"
 #include "Common/VectorReserve.h"
+#include "Internal/TexelBuffer.h"
 
 namespace rachis::metal
 {
@@ -385,6 +386,45 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(size.error()));
             }
+            if (isTexelBufferBinding(slot.type))
+            {
+                const auto stride = detail::texelBufferElementSize(binding->texelFormat);
+                const auto format = metalPixelFormat(binding->texelFormat);
+                if (!hasAny(record->desc.usage, BufferUsage::storage) || stride == 0 ||
+                    format == MTLPixelFormatInvalid || binding->structureByteStride || *size % stride)
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::invalidArgument,
+                        "Texel buffers require storage usage, a typed format and a whole number of elements."));
+                const auto alignment = [native.device minimumTextureBufferAlignmentForPixelFormat:format];
+                if (!alignment || binding->offset % alignment)
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::invalidArgument, "Unaligned texel buffer offset."));
+                const auto usage = slot.type == BindingType::uniformTexelBuffer
+                                       ? MTLTextureUsageShaderRead
+                                       : MTLTextureUsageShaderRead | MTLTextureUsageShaderWrite;
+                MTLTextureDescriptor* descriptor =
+                    [MTLTextureDescriptor textureBufferDescriptorWithPixelFormat:format
+                                                                           width:*size / stride
+                                                                 resourceOptions:record->buffer.resourceOptions
+                                                                           usage:usage];
+                id<MTLTexture> texture = [record->buffer newTextureWithDescriptor:descriptor
+                                                                           offset:binding->offset
+                                                                      bytesPerRow:*size];
+                if (!texture)
+                    return std::unexpected(
+                        metalSelectionError(ErrorCode::unsupported, "Metal could not create this texel buffer view."));
+                struct ViewOwner
+                {
+                    std::shared_ptr<MetalBufferOwner> buffer;
+                    __strong id<MTLTexture> texture;
+                };
+                slot.keepAlive = std::make_shared<ViewOwner>(ViewOwner{record->owner, texture});
+                slot.resource = *binding;
+                slot.texture = texture;
+                slot.buffer = nil;
+                slot.sampler = nil;
+                return {};
+            }
             auto valid = metalValidateBufferBinding(record->desc, slot.type, *binding, *size);
             if (!valid)
             {
@@ -482,11 +522,12 @@ namespace rachis::metal
             {
                 return metalClearSlot(entries, write, slot);
             }
-            if (metalIsBufferType(slot.type))
+            if (metalIsBufferType(slot.type) || isTexelBufferBinding(slot.type))
             {
                 return metalWriteBufferSlot(native, write, slot);
             }
-            if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture)
+            if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
+                isTexelBufferBinding(slot.type))
             {
                 return metalWriteTextureSlot(native, write, slot);
             }
@@ -608,7 +649,8 @@ namespace rachis::metal
             {
                 return slot.buffer;
             }
-            if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture)
+            if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
+                isTexelBufferBinding(slot.type))
             {
                 return slot.texture;
             }
@@ -626,7 +668,8 @@ namespace rachis::metal
             {
                 word = slot.gpuAddress + slot.offset;
             }
-            else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture) &&
+            else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
+                      isTexelBufferBinding(slot.type)) &&
                      slot.texture != nil)
             {
                 const MTLResourceID identifier = slot.texture.gpuResourceID;

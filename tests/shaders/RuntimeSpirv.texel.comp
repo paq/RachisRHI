@@ -1,0 +1,9 @@
+#version 450
+layout(local_size_x = 64) in;
+layout(set = 0, binding = 0) uniform usamplerBuffer source;
+layout(set = 0, binding = 1, r32ui) uniform writeonly uimageBuffer destination;
+void main()
+{
+    int index = int(gl_GlobalInvocationID.x);
+    imageStore(destination, index, uvec4(texelFetch(source, index).r * 3u + 11u));
+}

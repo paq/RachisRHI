@@ -43,7 +43,8 @@ namespace rachis::vulkan
                    type == ShaderResourceType::storageBuffer || type == ShaderResourceType::sampledTexture ||
                    type == ShaderResourceType::storageTexture || type == ShaderResourceType::sampler ||
                    type == ShaderResourceType::accelerationStructure || type == ShaderResourceType::minMipFeedback ||
-                   type == ShaderResourceType::mipRegionUsedFeedback;
+                   type == ShaderResourceType::mipRegionUsedFeedback ||
+                   type == ShaderResourceType::uniformTexelBuffer || type == ShaderResourceType::storageTexelBuffer;
         }
 
         [[nodiscard]] constexpr bool pushConstantRequirementsOverlap(
@@ -677,6 +678,7 @@ namespace rachis::vulkan
             std::uint32_t storageClass = 0;
             std::uint32_t element = 0;
             std::uint32_t sampled = 0;
+            std::uint32_t imageDimension = 0;
             std::uint32_t arrayLength = 1;
             std::uint32_t arrayLengthId = 0;
             std::uint32_t scalarBytes = 0;
@@ -1922,6 +1924,7 @@ namespace rachis::vulkan
                     type.kind = TypeInfo::Kind::image;
                     if (wordCount >= 8)
                     {
+                        type.imageDimension = words[3];
                         type.sampled = words[7];
                     }
                 }
@@ -3214,9 +3217,16 @@ namespace rachis::vulkan
             {
             case TypeInfo::Kind::sampler:
                 return ShaderResourceType::sampler;
-            case TypeInfo::Kind::sampledImage:
+            case TypeInfo::Kind::sampledImage: {
+                const auto image = module.types.find(shape.element->element);
+                if (image != module.types.end() && image->second.imageDimension == 5) // SPIR-V DimBuffer
+                    return ShaderResourceType::uniformTexelBuffer;
                 return ShaderResourceType::sampledTexture;
+            }
             case TypeInfo::Kind::image:
+                if (shape.element->imageDimension == 5)
+                    return shape.element->sampled == 2 ? ShaderResourceType::storageTexelBuffer
+                                                       : ShaderResourceType::uniformTexelBuffer;
                 return shape.element->sampled == 2 ? ShaderResourceType::storageTexture
                                                    : ShaderResourceType::sampledTexture;
             case TypeInfo::Kind::acceleration:

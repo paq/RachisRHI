@@ -388,6 +388,9 @@ namespace
     static_assert(bitsOf(RACHIS_TEXTURE_3D) == bitsOf(rachis::TextureDimension::texture3D));
     static_assert(bitsOf(RACHIS_BINDING_SAMPLED_TEXTURE) == bitsOf(rachis::BindingType::sampledTexture));
     static_assert(bitsOf(RACHIS_BINDING_STORAGE_TEXTURE) == bitsOf(rachis::BindingType::storageTexture));
+    static_assert(bitsOf(RACHIS_BINDING_UNIFORM_TEXEL_BUFFER) == bitsOf(rachis::BindingType::uniformTexelBuffer));
+    static_assert(bitsOf(RACHIS_BINDING_STORAGE_TEXEL_BUFFER) ==
+                  bitsOf(rachis::ShaderResourceType::storageTexelBuffer));
     static_assert(bitsOf(RACHIS_BINDING_SAMPLER) == bitsOf(rachis::BindingType::sampler));
     static_assert(bitsOf(RACHIS_BINDING_FLAG_PARTIALLY_BOUND) == bitsOf(rachis::BindingFlag::partiallyBound));
     static_assert(bitsOf(RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT) ==
@@ -590,6 +593,12 @@ namespace
             return RACHIS_PRESENT_STATUS_SURFACE_OUT_OF_DATE;
         }
         return RACHIS_PRESENT_STATUS_SURFACE_OUT_OF_DATE;
+    }
+
+    [[nodiscard]] constexpr bool validBindingType(std::uint32_t type) noexcept
+    {
+        return type <= RACHIS_BINDING_SAMPLER || type == RACHIS_BINDING_UNIFORM_TEXEL_BUFFER ||
+               type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER;
     }
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
@@ -1297,17 +1306,21 @@ namespace
                 writes.push_back({.binding = value.binding, .arrayElement = value.array_element});
                 continue;
             }
+            if (value.texel_format != RACHIS_FORMAT_UNKNOWN && !nativeFormat(value.texel_format))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid texel buffer format");
             const auto* buffer = findBuffer(device.tokens, value.buffer);
             if (buffer == nullptr)
             {
                 return invalidHandle(error);
             }
-            writes.push_back({.binding = value.binding,
-                              .arrayElement = value.array_element,
-                              .resource = rachis::BufferBinding{.buffer = rachis::BufferHandle{buffer->native},
-                                                                .offset = value.offset,
-                                                                .size = value.size,
-                                                                .structureByteStride = value.structure_byte_stride}});
+            writes.push_back(
+                {.binding = value.binding,
+                 .arrayElement = value.array_element,
+                 .resource = rachis::BufferBinding{.buffer = rachis::BufferHandle{buffer->native},
+                                                   .offset = value.offset,
+                                                   .size = value.size,
+                                                   .structureByteStride = value.structure_byte_stride,
+                                                   .texelFormat = static_cast<rachis::Format>(value.texel_format)}});
         }
         for (const auto& value : textures)
         {
@@ -3285,7 +3298,7 @@ extern "C"
             for (std::uint32_t i = 0; i < desc->entry_count; ++i)
             {
                 const auto& value = desc->entries[i];
-                if (value.type > RACHIS_BINDING_SAMPLER || value.count == 0 || value.visibility == 0 ||
+                if (!validBindingType(value.type) || value.count == 0 || value.visibility == 0 ||
                     (value.visibility & ~RACHIS_SHADER_ALL) != 0 || (value.flags & ~knownBindingFlags) != 0)
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid binding layout entry");
@@ -3366,7 +3379,7 @@ extern "C"
             for (std::uint32_t i = 0; i < desc->size_count; ++i)
             {
                 const auto& value = desc->sizes[i];
-                if (value.type > RACHIS_BINDING_SAMPLER)
+                if (!validBindingType(value.type))
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid binding pool type");
                 }
@@ -3754,7 +3767,7 @@ extern "C"
             for (std::uint32_t i = 0; i < desc->binding_count; ++i)
             {
                 const auto& value = desc->bindings[i];
-                if (value.type > RACHIS_BINDING_SAMPLER || value.count == 0)
+                if (!validBindingType(value.type) || value.count == 0)
                 {
                     return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader binding requirement");
                 }

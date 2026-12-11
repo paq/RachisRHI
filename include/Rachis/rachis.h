@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 19U
+#define RACHIS_ABI_VERSION 20U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -405,7 +405,9 @@ extern "C"
         RACHIS_BINDING_STORAGE_BUFFER = 2,
         RACHIS_BINDING_SAMPLED_TEXTURE = 3,
         RACHIS_BINDING_STORAGE_TEXTURE = 4,
-        RACHIS_BINDING_SAMPLER = 5
+        RACHIS_BINDING_SAMPLER = 5,
+        RACHIS_BINDING_UNIFORM_TEXEL_BUFFER = 12,
+        RACHIS_BINDING_STORAGE_TEXEL_BUFFER = 13
     };
     enum
     {
@@ -1039,6 +1041,7 @@ extern "C"
         uint64_t offset;
         uint64_t size;
         uint32_t structure_byte_stride;
+        uint32_t texel_format;
     } rachis_buffer_binding;
 
     typedef struct rachis_texture_binding

@@ -69,6 +69,10 @@ namespace rachis::vulkan
             case BindingType::dynamicReadOnlyStorageBuffer:
             case BindingType::dynamicStorageBuffer:
                 return VK_DESCRIPTOR_TYPE_STORAGE_BUFFER_DYNAMIC;
+            case BindingType::uniformTexelBuffer:
+                return VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
+            case BindingType::storageTexelBuffer:
+                return VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
             case BindingType::sampledTexture:
                 return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             case BindingType::storageTexture:
@@ -644,8 +648,10 @@ namespace rachis::vulkan
             case BindingType::readOnlyStorageBuffer:
             case BindingType::storageBuffer:
                 return DescriptorLimitClass::storageBuffer;
+            case BindingType::uniformTexelBuffer:
             case BindingType::sampledTexture:
                 return DescriptorLimitClass::sampledImage;
+            case BindingType::storageTexelBuffer:
             case BindingType::storageTexture:
                 return DescriptorLimitClass::storageImage;
             case BindingType::accelerationStructure:
@@ -1293,6 +1299,7 @@ namespace rachis::vulkan
                 });
             }
             slot.resource = std::monostate{};
+            slot.texelView = VK_NULL_HANDLE;
             slot.swapchainView = false;
             slot.keepAlive.reset();
             slot.buffer = VK_NULL_HANDLE;
@@ -1328,6 +1335,16 @@ namespace rachis::vulkan
             if (!size)
             {
                 return std::unexpected(std::move(size.error()));
+            }
+            if (isTexelBufferBinding(slot.type))
+            {
+                auto view = resources.createTexelBufferView(*source, slot.type, *binding, *size);
+                if (!view)
+                    return std::unexpected(std::move(view.error()));
+                slot.resource = *binding;
+                slot.texelView = (*view)->view;
+                slot.keepAlive = std::move(*view);
+                return {};
             }
             auto valid = validateBufferBinding(source->desc, slot.type, *binding, *size, bufferLimits);
             if (!valid)
@@ -1497,7 +1514,7 @@ namespace rachis::vulkan
                                           const BindingWrite& write,
                                           VulkanBindingManager::BindingSlot& slot)
         {
-            if (isBufferType(slot.type))
+            if (isBufferType(slot.type) || isTexelBufferBinding(slot.type))
             {
                 return bindBuffer(sources.resources, write, sources.bufferLimits, slot);
             }
@@ -1743,7 +1760,11 @@ namespace rachis::vulkan
                 write.descriptorCount = 1;
                 write.descriptorType = nativeDescriptorType(entry.type);
 
-                if (isBufferType(entry.type))
+                if (isTexelBufferBinding(entry.type))
+                {
+                    write.pTexelBufferView = &slot.texelView;
+                }
+                else if (isBufferType(entry.type))
                 {
                     buffers_[storageIndex] = VkDescriptorBufferInfo{
                         .buffer = slot.buffer,

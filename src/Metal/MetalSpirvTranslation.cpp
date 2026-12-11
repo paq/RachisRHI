@@ -185,10 +185,10 @@ namespace rachis::metal
             }
             const auto texture = [](ShaderResourceType type, const sc::SPIRType& base) -> Result<ResourceKind> {
                 if (base.image.dim == spv::DimBuffer)
-                {
-                    return std::unexpected(
-                        translationError(ErrorCode::unsupported, "Metal does not translate SPIR-V texel buffers."));
-                }
+                    return ResourceKind{type == ShaderResourceType::storageTexture
+                                            ? ShaderResourceType::storageTexelBuffer
+                                            : ShaderResourceType::uniformTexelBuffer,
+                                        MetalArgumentClass::texture};
                 if (base.image.dim == spv::DimSubpassData)
                 {
                     return std::unexpected(
@@ -201,9 +201,8 @@ namespace rachis::metal
                                              bindings,
                                              [](const sc::Resource&, const sc::SPIRType& base) -> Result<ResourceKind> {
                                                  if (base.image.dim == spv::DimBuffer)
-                                                     return std::unexpected(
-                                                         translationError(ErrorCode::unsupported,
-                                                                          "Combined texel buffers are unsupported."));
+                                                     return ResourceKind{ShaderResourceType::uniformTexelBuffer,
+                                                                         MetalArgumentClass::texture};
                                                  return ResourceKind{ShaderResourceType::sampledTexture,
                                                                      MetalArgumentClass::combinedImageSampler};
                                              });
@@ -796,6 +795,7 @@ namespace rachis::metal
             options.enable_decoration_binding = false;
             options.argument_buffers = false;
             options.use_framebuffer_fetch_subpasses = framebufferFetch;
+            options.texture_buffer_native = true;
             options.argument_buffers_tier = sc::CompilerMSL::Options::ArgumentBuffersTier::Tier2;
             compiler.set_msl_options(options);
 

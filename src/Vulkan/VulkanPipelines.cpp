@@ -165,6 +165,10 @@ namespace rachis::vulkan
             case BindingType::storageBuffer:
             case BindingType::dynamicStorageBuffer:
                 return ShaderResourceType::storageBuffer;
+            case BindingType::uniformTexelBuffer:
+                return ShaderResourceType::uniformTexelBuffer;
+            case BindingType::storageTexelBuffer:
+                return ShaderResourceType::storageTexelBuffer;
             case BindingType::sampledTexture:
                 return ShaderResourceType::sampledTexture;
             case BindingType::storageTexture:

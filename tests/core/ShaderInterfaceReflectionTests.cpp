@@ -396,8 +396,10 @@ TEST_CASE("Shader interface reflection rejects what RachisRHI cannot bind",
         "entryPoints": [{"name": "main", "threadGroupSize": [1, 1, 1], "bindings": [
             {"name": "texels", "binding": {"kind": "shaderResource", "index": 0, "used": 1}}]}]
     })";
-    CHECK_FALSE(
-        reflectShaderInterface(typedBuffer, InterfaceBackend::vulkan, "main", InterfaceStage::compute).has_value());
+    auto texels = reflectShaderInterface(typedBuffer, InterfaceBackend::vulkan, "main", InterfaceStage::compute);
+    REQUIRE(texels);
+    REQUIRE(texels->bindings.size() == 1);
+    CHECK(texels->bindings.front().type == "uniformTexelBuffer");
 
     constexpr std::string_view sharedSlot = R"({
         "parameters": [

@@ -711,6 +711,66 @@ TEST_CASE("Metal runtime SPIR-V indexes a variable descriptor array", RACHIS_RUN
     }
 }
 
+TEST_CASE("Runtime SPIR-V reads and writes typed buffer views", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    for (const auto& spec : runtimeBackends())
+    {
+        CAPTURE(spec.name);
+        auto created = createDevice(spec.desc);
+        if (!created && spec.skipWhenUnavailable)
+            continue;
+        REQUIRE(created);
+        auto& device = *created;
+        auto module = device.createShaderModule(
+            spirvModule(ShaderStage::compute, spirvBytes(spirv::texelCompute), "Texel arithmetic"));
+        if (!module)
+            FAIL(module.error().message);
+        auto layout = createDerivedLayout(device, std::array{*module});
+        auto pipeline = device.createComputePipeline({.layout = layout.pipelineLayout, .computeShader = *module});
+        if (!pipeline)
+            FAIL(pipeline.error().message);
+        std::array<std::uint32_t, computeCount> values{};
+        for (std::uint32_t i = 0; i < computeCount; ++i)
+            values[i] = i;
+        auto upload = device.createBuffer(
+            {.size = sizeof(values), .usage = BufferUsage::copySource, .memoryType = MemoryType::upload});
+        REQUIRE(upload);
+        REQUIRE(device.writeBuffer(*upload, 0, std::as_bytes(std::span{values})));
+        auto input =
+            device.createBuffer({.size = sizeof(values), .usage = BufferUsage::storage | BufferUsage::copyDestination});
+        REQUIRE(input);
+        auto command = rachis::test::acquireCommandBuffer(device, QueueType::graphics);
+        REQUIRE(command);
+        REQUIRE(device.copyBuffer(*command, {.source = *upload, .destination = *input, .size = sizeof(values)}));
+        REQUIRE(device.bufferBarrier(*command,
+                                     {.buffer = *input,
+                                      .stagesBefore = PipelineStage::copy,
+                                      .stagesAfter = PipelineStage::computeShader,
+                                      .accessBefore = Access::copyDestination,
+                                      .accessAfter = Access::shaderResource}));
+        auto point = device.submit(std::move(*command));
+        REQUIRE(point);
+        REQUIRE(device.wait(*point));
+        auto output = createComputeOutput(device);
+        const std::array writes{
+            BindingWrite{.binding = 0, .resource = BufferBinding{.buffer = *input, .texelFormat = Format::r32Uint}},
+            BindingWrite{.binding = 1, .resource = BufferBinding{.buffer = output, .texelFormat = Format::r32Uint}}};
+        const auto set = createSet(device, layout, 0, writes);
+        for (const auto invalid : {BufferBinding{.buffer = *input},
+                                   BufferBinding{.buffer = *input, .size = 3, .texelFormat = Format::r32Uint}})
+        {
+            const std::array update{BindingWrite{.binding = 0, .resource = invalid}};
+            const auto rejected = device.updateBindingSet(set.set, update);
+            REQUIRE_FALSE(rejected);
+            CHECK(rejected.error().code == ErrorCode::invalidArgument);
+        }
+        REQUIRE(device.destroyBuffer(*input));
+        checkMultiplier(dispatchAndRead(device, *pipeline, set.set, output), 3);
+        CHECK(device.diagnosticCounts().errors == 0);
+    }
+}
+
 TEST_CASE("Metal SPIR-V compute pipelines specialize their threadgroup dimensions", RACHIS_RUNTIME_SHADER_TAGS)
 {
     using namespace rachis;
