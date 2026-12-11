@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 14U
+#define RACHIS_ABI_VERSION 15U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -33,6 +33,8 @@ extern "C"
 
 #define RACHIS_WHOLE_SIZE 0xffffffffffffffffull
 
+    typedef struct rachis_instance rachis_instance;
+    typedef struct rachis_instance_surface rachis_instance_surface;
     typedef struct rachis_device rachis_device;
     typedef uint64_t rachis_handle;
     typedef uint32_t rachis_status;
@@ -1502,6 +1504,29 @@ extern "C"
                                                              rachis_error* error);
 
     RACHIS_API rachis_status rachis_device_backend(rachis_device* device, uint32_t* output, rachis_error* error);
+    RACHIS_API rachis_status rachis_instance_create(const rachis_device_desc* defaults,
+                                                    rachis_instance** output,
+                                                    rachis_error* error);
+    RACHIS_API void rachis_instance_destroy(rachis_instance* instance);
+    RACHIS_API rachis_status rachis_instance_enumerate_adapters(rachis_instance* instance,
+                                                                const rachis_instance_surface* surface,
+                                                                rachis_adapter_info* adapters,
+                                                                uint32_t capacity,
+                                                                uint32_t* count,
+                                                                rachis_error* error);
+    RACHIS_API rachis_status rachis_instance_surface_create(rachis_instance* instance,
+                                                            const rachis_surface_desc* desc,
+                                                            rachis_instance_surface** output,
+                                                            rachis_error* error);
+    RACHIS_API void rachis_instance_surface_destroy(rachis_instance_surface* surface);
+    RACHIS_API rachis_status rachis_instance_device_create(rachis_instance* instance,
+                                                           uint64_t adapter_id,
+                                                           rachis_device** output,
+                                                           rachis_error* error);
+    RACHIS_API rachis_status rachis_device_attach_surface(rachis_device* device,
+                                                          rachis_instance_surface* surface,
+                                                          rachis_handle* output,
+                                                          rachis_error* error);
     RACHIS_API rachis_status rachis_enumerate_adapters(
         uint32_t backend, rachis_adapter_info* adapters, uint32_t capacity, uint32_t* count, rachis_error* error);
     RACHIS_API rachis_status rachis_command_submit_with_waits(rachis_device* device,

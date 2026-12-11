@@ -853,10 +853,27 @@ namespace
 
 } // namespace
 
+struct DiagnosticContext final
+{
+    rachis_diagnostic_callback callback;
+    void* callbackUserData;
+};
+
+struct rachis_instance final
+{
+    std::shared_ptr<DiagnosticContext> diagnostics;
+    rachis::Instance native;
+};
+
+struct rachis_instance_surface final
+{
+    std::shared_ptr<DiagnosticContext> diagnostics;
+    rachis::InstanceSurface native;
+};
+
 struct rachis_device final
 {
-    rachis_diagnostic_callback callback = nullptr;
-    void* callbackUserData = nullptr;
+    std::shared_ptr<DiagnosticContext> diagnostics;
     rachis::Device native;
 
     rachis::cabi::detail::CAbiDeviceMutex mutex;
@@ -946,8 +963,8 @@ namespace
 
     void onDiagnostic(const rachis::DiagnosticMessage& message, void* userData) noexcept
     {
-        auto* device = static_cast<rachis_device*>(userData);
-        if (device == nullptr || device->callback == nullptr)
+        auto* context = static_cast<DiagnosticContext*>(userData);
+        if (context == nullptr || context->callback == nullptr)
         {
             return;
         }
@@ -968,7 +985,8 @@ namespace
         }
         try
         {
-            device->callback(diagnosticSeverityOf(message.severity), message.nativeId, text, device->callbackUserData);
+            context->callback(
+                diagnosticSeverityOf(message.severity), message.nativeId, text, context->callbackUserData);
         }
 
         catch (...)
@@ -1475,6 +1493,73 @@ namespace
         return true;
     }
 
+    rachis_status readDeviceDesc(const rachis_device_desc* desc,
+                                 rachis::DeviceDesc& native,
+                                 std::shared_ptr<DiagnosticContext>& diagnostics,
+                                 rachis_error* error)
+    {
+        if (desc == nullptr)
+        {
+            return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "descriptor is null");
+        }
+        if (!validDesc(desc))
+        {
+            return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported device descriptor layout");
+        }
+        if (desc->backend > RACHIS_BACKEND_METAL || desc->adapter_preference > RACHIS_ADAPTER_WARP ||
+            desc->validation_level > RACHIS_VALIDATION_GPU)
+        {
+            return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid device enum value");
+        }
+
+        native.backend = static_cast<rachis::Backend>(desc->backend);
+        native.adapterPreference = static_cast<rachis::AdapterPreference>(desc->adapter_preference);
+        native.validation = static_cast<rachis::ValidationLevel>(desc->validation_level);
+        native.requireValidation = desc->require_validation != 0;
+        native.enableDred = desc->enable_dred != 0;
+        native.enableDeviceFault = desc->enable_device_fault != 0;
+        if (desc->adapter_id != 0)
+        {
+            native.adapterId = rachis::AdapterId{desc->adapter_id};
+        }
+        native.applicationName = optionalString(desc->application_name);
+        native.engineName = optionalString(desc->engine_name);
+        native.enableDlss = desc->enable_dlss != 0;
+        if (native.enableDlss)
+        {
+            if (desc->dlss_engine_type > RACHIS_DLSS_ENGINE_OMNIVERSE)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid DLSS engine type");
+            native.dlssEngineType = static_cast<rachis::DlssEngineType>(desc->dlss_engine_type);
+            native.dlssProjectId = optionalString(desc->dlss_project_id);
+            native.dlssDataPath = optionalString(desc->dlss_data_path);
+            native.dlssEngineVersion = optionalString(desc->dlss_engine_version);
+        }
+        if (desc->diagnostic_callback != nullptr)
+        {
+            native.diagnosticCallback = onDiagnostic;
+            diagnostics = std::make_shared<DiagnosticContext>(
+                DiagnosticContext{desc->diagnostic_callback, desc->diagnostic_user_data});
+            native.diagnosticUserData = diagnostics.get();
+        }
+        return RACHIS_STATUS_OK;
+    }
+
+    rachis_status copyAdapters(const std::vector<rachis::AdapterInfo>& found,
+                               rachis_adapter_info* adapters,
+                               uint32_t capacity,
+                               uint32_t* count,
+                               rachis_error* error)
+    {
+        const auto copied = std::min<std::size_t>(capacity, found.size());
+        for (std::size_t i = 0; i < copied; ++i)
+            if (adapters[i].struct_size != sizeof(rachis_adapter_info))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid adapter info layout");
+        for (std::size_t i = 0; i < copied; ++i)
+            writeAdapterInfo(adapters[i], found[i]);
+        *count = static_cast<uint32_t>(found.size());
+        return RACHIS_STATUS_OK;
+    }
+
 } // namespace
 
 extern "C"
@@ -1482,6 +1567,128 @@ extern "C"
     std::uint32_t rachis_abi_version(void)
     {
         return RACHIS_ABI_VERSION;
+    }
+
+    rachis_status rachis_instance_create(const rachis_device_desc* defaults,
+                                         rachis_instance** output,
+                                         rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!output)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output instance is null");
+            *output = nullptr;
+            auto instance = std::make_unique<rachis_instance>();
+            rachis::DeviceDesc desc;
+            const auto status = readDeviceDesc(defaults, desc, instance->diagnostics, error);
+            if (status != RACHIS_STATUS_OK)
+                return status;
+            auto created = rachis::createInstance(desc);
+            if (!created)
+                return result(error, created.error());
+            instance->native = std::move(*created);
+            *output = instance.release();
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    void rachis_instance_destroy(rachis_instance* instance)
+    {
+        delete instance;
+    }
+
+    rachis_status rachis_instance_enumerate_adapters(rachis_instance* instance,
+                                                     const rachis_instance_surface* surface,
+                                                     rachis_adapter_info* adapters,
+                                                     uint32_t capacity,
+                                                     uint32_t* count,
+                                                     rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!instance || !count || !validArray(adapters, capacity))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid instance adapter enumeration");
+            *count = 0;
+            auto found = instance->native.enumerateAdapters(surface ? &surface->native : nullptr);
+            if (!found)
+                return result(error, found.error());
+            return copyAdapters(*found, adapters, capacity, count, error);
+        });
+    }
+
+    rachis_status rachis_instance_surface_create(rachis_instance* instance,
+                                                 const rachis_surface_desc* desc,
+                                                 rachis_instance_surface** output,
+                                                 rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!output)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output surface is null");
+            *output = nullptr;
+            if (!instance || !desc)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "instance or descriptor is null");
+            if (!validDesc(desc))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported surface descriptor layout");
+            if (desc->kind > RACHIS_SURFACE_WIN32_COMPOSITION)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid surface kind");
+            auto surface = std::make_unique<rachis_instance_surface>();
+            auto prepared = instance->native.createSurface({.kind = static_cast<rachis::SurfaceKind>(desc->kind),
+                                                            .windowHandle = desc->window_handle,
+                                                            .displayHandle = desc->display_handle,
+                                                            .label = optionalString(desc->label)});
+            if (!prepared)
+                return result(error, prepared.error());
+            surface->native = std::move(*prepared);
+            surface->diagnostics = instance->diagnostics;
+            *output = surface.release();
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    void rachis_instance_surface_destroy(rachis_instance_surface* surface)
+    {
+        delete surface;
+    }
+
+    rachis_status rachis_instance_device_create(rachis_instance* instance,
+                                                uint64_t adapter_id,
+                                                rachis_device** output,
+                                                rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!output)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output device is null");
+            *output = nullptr;
+            if (!instance)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "instance is null");
+            auto device = std::make_unique<rachis_device>();
+            auto created =
+                instance->native.createDevice(adapter_id ? std::optional{rachis::AdapterId{adapter_id}} : std::nullopt);
+            if (!created)
+                return result(error, created.error());
+            device->native = std::move(*created);
+            device->diagnostics = instance->diagnostics;
+            *output = device.release();
+            return RACHIS_STATUS_OK;
+        });
+    }
+
+    rachis_status rachis_device_attach_surface(rachis_device* device,
+                                               rachis_instance_surface* surface,
+                                               rachis_handle* output,
+                                               rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!output)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output surface handle is null");
+            *output = 0;
+            if (!device || !surface)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or surface is null");
+            std::unique_lock lock(device->mutex);
+            if (auto lost = rejectLostDevice(*device, error))
+                return *lost;
+            return createToken(*device, lock, TokenKind::surface, output, error, [&] {
+                return device->native.attachSurface(std::move(surface->native));
+            });
+        });
     }
 
     rachis_status rachis_device_create(const rachis_device_desc* desc, rachis_device** output, rachis_error* error)
@@ -1492,50 +1699,11 @@ extern "C"
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "output device is null");
             }
             *output = nullptr;
-            if (desc == nullptr)
-            {
-                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "descriptor is null");
-            }
-            if (!validDesc(desc))
-            {
-                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported device descriptor layout");
-            }
-            if (desc->backend > RACHIS_BACKEND_METAL || desc->adapter_preference > RACHIS_ADAPTER_WARP ||
-                desc->validation_level > RACHIS_VALIDATION_GPU)
-            {
-                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid device enum value");
-            }
             auto device = std::make_unique<rachis_device>();
-            device->callback = desc->diagnostic_callback;
-            device->callbackUserData = desc->diagnostic_user_data;
-            rachis::DeviceDesc native{};
-            native.backend = static_cast<rachis::Backend>(desc->backend);
-            native.adapterPreference = static_cast<rachis::AdapterPreference>(desc->adapter_preference);
-            native.validation = static_cast<rachis::ValidationLevel>(desc->validation_level);
-            native.requireValidation = desc->require_validation != 0;
-            native.enableDred = desc->enable_dred != 0;
-            native.enableDeviceFault = desc->enable_device_fault != 0;
-            if (desc->adapter_id != 0)
-            {
-                native.adapterId = rachis::AdapterId{desc->adapter_id};
-            }
-            native.applicationName = optionalString(desc->application_name);
-            native.engineName = optionalString(desc->engine_name);
-            native.enableDlss = desc->enable_dlss != 0;
-            if (native.enableDlss)
-            {
-                if (desc->dlss_engine_type > RACHIS_DLSS_ENGINE_OMNIVERSE)
-                    return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid DLSS engine type");
-                native.dlssEngineType = static_cast<rachis::DlssEngineType>(desc->dlss_engine_type);
-                native.dlssProjectId = optionalString(desc->dlss_project_id);
-                native.dlssDataPath = optionalString(desc->dlss_data_path);
-                native.dlssEngineVersion = optionalString(desc->dlss_engine_version);
-            }
-            if (device->callback != nullptr)
-            {
-                native.diagnosticCallback = onDiagnostic;
-                native.diagnosticUserData = device.get();
-            }
+            rachis::DeviceDesc native;
+            const auto status = readDeviceDesc(desc, native, device->diagnostics, error);
+            if (status != RACHIS_STATUS_OK)
+                return status;
             auto created = rachis::createDevice(native);
             if (!created)
             {
@@ -1623,14 +1791,7 @@ extern "C"
             const auto found = rachis::enumerateAdapters(static_cast<rachis::Backend>(backend));
             if (!found)
                 return result(error, found.error());
-            const auto copied = std::min<std::size_t>(capacity, found->size());
-            for (std::size_t i = 0; i < copied; ++i)
-                if (adapters[i].struct_size != sizeof(rachis_adapter_info))
-                    return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid adapter info layout");
-            for (std::size_t i = 0; i < copied; ++i)
-                writeAdapterInfo(adapters[i], (*found)[i]);
-            *count = static_cast<uint32_t>(found->size());
-            return RACHIS_STATUS_OK;
+            return copyAdapters(*found, adapters, capacity, count, error);
         });
     }
 

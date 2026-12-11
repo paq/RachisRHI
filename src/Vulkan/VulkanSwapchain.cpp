@@ -1,4 +1,6 @@
 #include "Internal/VulkanSwapchain.h"
+#include "Internal/VulkanDevice.h"
+#include "Internal/VulkanFactory.h"
 
 #include "Internal/SwapchainViewFormats.h"
 #include "Internal/TimelinePointAccess.h"
@@ -753,16 +755,83 @@ namespace rachis::vulkan
         vkReleaseSwapchainImages_ = nullptr;
     }
 
+    namespace
+    {
+        struct PendingVulkanSurface final
+        {
+            VkInstance instance;
+            const VulkanInstanceTable* table;
+            VkSurfaceKHR surface = VK_NULL_HANDLE;
+            ~PendingVulkanSurface()
+            {
+                if (surface != VK_NULL_HANDLE && table && table->vkDestroySurfaceKHR)
+                    table->vkDestroySurfaceKHR(instance, surface, nullptr);
+            }
+        };
+
+        class VulkanInstanceSurface final : public detail::InstanceSurfaceState
+        {
+        public:
+            VulkanInstanceSurface(std::shared_ptr<VulkanInstanceInfo> instance, const SurfaceDesc& desc)
+                : InstanceSurfaceState(Backend::vulkan, desc), instance_(std::move(instance)),
+                  native{instance_->instance, &instance_->table}
+            {
+            }
+            Result<std::vector<AdapterInfo>> enumerateAdapters() const override
+            {
+                auto records = discoverVulkanPhysicalDevices(instance_->instance, instance_->table, instance_->report);
+                if (!records)
+                    return std::unexpected(std::move(records.error()));
+                std::vector<AdapterInfo> result;
+                for (auto& record : *records)
+                {
+                    if (record.report.translationLayer || record.queues.graphics == VK_QUEUE_FAMILY_IGNORED)
+                        continue;
+                    VkBool32 supported = VK_FALSE;
+                    auto queried = instance_->table.vkGetPhysicalDeviceSurfaceSupportKHR(
+                        record.physical, record.queues.graphics, native.surface, &supported);
+                    if (queried != VK_SUCCESS)
+                        return std::unexpected(makeVulkanError(
+                            vulkanResultErrorCode(queried), queried, "vkGetPhysicalDeviceSurfaceSupportKHR"));
+                    if (supported)
+                        result.push_back(std::move(record.adapter));
+                }
+                return result;
+            }
+            Result<SurfaceHandle> attach(detail::BackendDevice& device) override
+            {
+                auto attached = static_cast<VulkanDevice&>(device).attachInstanceSurface(native.surface, description());
+                if (attached)
+                    native.surface = VK_NULL_HANDLE;
+                return attached;
+            }
+
+        private:
+            std::shared_ptr<VulkanInstanceInfo> instance_;
+
+        public:
+            PendingVulkanSurface native;
+        };
+    } // namespace
+
+    Result<std::shared_ptr<detail::InstanceSurfaceState>> createInstanceSurface(
+        std::shared_ptr<VulkanInstanceInfo> instance, const SurfaceDesc& desc)
+    {
+        if (!instance->table.vkGetPhysicalDeviceSurfaceSupportKHR || !instance->table.vkDestroySurfaceKHR)
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "Vulkan surface queries are unavailable."});
+        auto record = std::make_shared<VulkanInstanceSurface>(instance, desc);
+        auto native = createNativeSurface(instance->instance, &instance->table, desc);
+        if (!native)
+            return std::unexpected(std::move(native.error()));
+        record->native.surface = *native;
+        return record;
+    }
+
     Result<SurfaceHandle> VulkanSwapchainManager::publishSurface(VkSurfaceKHR surface, const SurfaceDesc& desc)
     {
         if (instanceTable_ == nullptr || instanceTable_->vkGetPhysicalDeviceSurfaceSupportKHR == nullptr ||
             instanceTable_->vkDestroySurfaceKHR == nullptr)
         {
-            if (instance_ != VK_NULL_HANDLE && instanceTable_ != nullptr &&
-                instanceTable_->vkDestroySurfaceKHR != nullptr)
-            {
-                instanceTable_->vkDestroySurfaceKHR(instance_, surface, nullptr);
-            }
             return std::unexpected(Error{
                 ErrorCode::backendUnavailable,
                 0,
@@ -774,7 +843,7 @@ namespace rachis::vulkan
             instanceTable_->vkGetPhysicalDeviceSurfaceSupportKHR(physical_, graphicsFamily_, surface, &present);
         if (presentResult != VK_SUCCESS || present != VK_TRUE)
         {
-            instanceTable_->vkDestroySurfaceKHR(instance_, surface, nullptr);
+
             return std::unexpected(Error{
                 ErrorCode::unsupported,
                 0,
@@ -799,7 +868,11 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(surface.error()));
         }
-        return publishSurface(*surface, desc);
+        PendingVulkanSurface pending{instance_, instanceTable_, *surface};
+        auto published = publishSurface(*surface, desc);
+        if (published)
+            pending.surface = VK_NULL_HANDLE;
+        return published;
     }
 
     Result<SurfaceCapabilities> VulkanSwapchainManager::querySurfaceCapabilities(SurfaceHandle surface) const

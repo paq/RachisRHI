@@ -41,7 +41,8 @@ namespace rachis::vulkan
                      VolkDeviceTable table,
                      VulkanQueueHandles queues,
                      DeviceCapabilities capabilities,
-                     std::uint64_t deviceToken) noexcept;
+                     std::uint64_t deviceToken,
+                     std::shared_ptr<VulkanInstanceInfo> sharedInstance = {}) noexcept;
         ~VulkanDevice() override;
 
         [[nodiscard]] Result<UpscalerRenderSizes> queryUpscalerRenderSizes(UpscalerQuality quality,
@@ -51,6 +52,7 @@ namespace rachis::vulkan
         [[nodiscard]] Status upscale(detail::BackendCommandBuffer&, UpscalerHandle, const UpscaleDesc&) override;
         void initializeDlss(const DeviceDesc&);
         void adoptInstance(VulkanInstanceInfo instance) noexcept;
+        [[nodiscard]] Result<SurfaceHandle> attachInstanceSurface(VkSurfaceKHR surface, const SurfaceDesc& desc);
         [[nodiscard]] Status initializeResources();
 
         [[nodiscard]] std::string_view backendName() const noexcept override
@@ -456,7 +458,9 @@ namespace rachis::vulkan
             return result;
         }
 
-        VulkanInstanceInfo instance_{};
+        VulkanInstanceInfo localInstance_{};
+        std::shared_ptr<VulkanInstanceInfo> sharedInstance_;
+        VulkanInstanceInfo& instance_;
         VulkanPhysicalDeviceRecord record_{};
         VkDevice device_ = VK_NULL_HANDLE;
         VolkDeviceTable table_{};

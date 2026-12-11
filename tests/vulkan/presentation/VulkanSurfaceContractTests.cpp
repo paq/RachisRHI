@@ -78,7 +78,19 @@ namespace
 TEST_CASE("Vulkan Win32 surfaces reject malformed windows and expose capability-selected swapchains",
           "[size:medium][rhi][vulkan][surface]")
 {
-    auto created = rachis::createDevice(vulkanDesc());
+    auto instance = rachis::createInstance(vulkanDesc());
+    if (!instance && instance.error().code == rachis::ErrorCode::backendUnavailable)
+        SKIP(instance.error().message);
+    REQUIRE(instance);
+    TestWindow const window(false);
+    REQUIRE(window.get() != nullptr);
+    auto prepared = instance->createSurface({.kind = rachis::SurfaceKind::win32, .windowHandle = window.get()});
+    REQUIRE(prepared);
+    const auto adapters = instance->enumerateAdapters(&*prepared);
+    REQUIRE(adapters);
+    if (adapters->empty())
+        SKIP("No Vulkan adapter can present to this window.");
+    auto created = instance->createDevice();
     if (rachis::test::skipWithoutCreatedDevice(created))
     {
         return;
@@ -89,8 +101,6 @@ TEST_CASE("Vulkan Win32 surfaces reject malformed windows and expose capability-
 
     CHECK_FALSE(device.createSurface({.kind = rachis::SurfaceKind::win32}).has_value());
 
-    TestWindow const window(false);
-    REQUIRE(window.get() != nullptr);
     auto composition = device.createSurface({
         .kind = rachis::SurfaceKind::win32Composition,
         .windowHandle = window.get(),
@@ -99,12 +109,9 @@ TEST_CASE("Vulkan Win32 surfaces reject malformed windows and expose capability-
     REQUIRE_FALSE(composition.has_value());
     CHECK(composition.error().code == rachis::ErrorCode::unsupported);
 
-    auto surface = device.createSurface({
-        .kind = rachis::SurfaceKind::win32,
-        .windowHandle = window.get(),
-        .label = "Vulkan surface contract",
-    });
+    auto surface = device.attachSurface(std::move(*prepared));
     REQUIRE(surface);
+    CHECK_FALSE(*prepared);
     auto capabilities = device.querySurfaceCapabilities(*surface);
     REQUIRE(capabilities);
     CHECK(capabilities->minImageCount >= 1);
