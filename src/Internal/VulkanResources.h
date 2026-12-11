@@ -271,7 +271,8 @@ namespace rachis::vulkan
                                         std::uint32_t accelerationStructureScratchAlignment = 0,
                                         ShaderStage enabledShaderStages = coreShaderStages,
                                         bool imageViewFormatReinterpretation = true,
-                                        bool d3d12SharedHandles = false);
+                                        bool d3d12SharedHandles = false,
+                                        std::optional<bool> sharedTextures = {});
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
         [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
         void enableConditionalRendering(bool enabled) noexcept;
@@ -546,8 +547,7 @@ namespace rachis::vulkan
             bool shared = false;
             bool dedicatedAllocation = false;
             bool imported = false;
-            void* exportIdentity = nullptr;
-            SharedHandleType importType = SharedHandleType::windowsNt;
+            SharedHandleView exportIdentity{};
             std::shared_ptr<PlacedResourceLease> placement;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             VkDeviceAddress deviceAddress = 0;
@@ -573,8 +573,7 @@ namespace rachis::vulkan
             bool shared = false;
             bool dedicatedAllocation = false;
             bool imported = false;
-            void* exportIdentity = nullptr;
-            SharedHandleType importType = SharedHandleType::windowsNt;
+            SharedHandleView exportIdentity{};
             std::shared_ptr<PlacedResourceLease> placement;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
@@ -776,7 +775,8 @@ namespace rachis::vulkan
         bool samplerMinMaxReduction_ = false;
         bool textureViewComponentSwizzle_ = false;
         bool imageViewFormatReinterpretation_ = true;
-        bool sharedHandles_ = false;
+        bool sharedBufferHandles_ = false;
+        bool sharedTextureHandles_ = false;
         SharedHandleType exportType_ = SharedHandleType::windowsNt;
         bool memoryBudget_ = false;
         bool memoryPriority_ = false;

@@ -12,6 +12,7 @@ namespace rachis
         windowsNt,
         windowsD3D12,
         posixFd,
+        dmaBuf,
     };
 
     struct SharedHandleView final
@@ -26,6 +27,7 @@ namespace rachis
             case SharedHandleType::windowsD3D12:
             case SharedHandleType::windowsNt:
                 return value != 0 && value != std::numeric_limits<std::uintptr_t>::max();
+            case SharedHandleType::dmaBuf:
             case SharedHandleType::posixFd:
 #ifdef _WIN32
                 return false;

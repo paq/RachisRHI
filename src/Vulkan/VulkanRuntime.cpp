@@ -1916,9 +1916,9 @@ namespace rachis::vulkan
             }
         }
 
-#if defined(VK_KHR_external_memory_win32) && defined(VK_KHR_external_semaphore_win32)
-        [[nodiscard]] bool canShareBuffersAsWin32Handles(const PhysicalDeviceProbe& device,
-                                                         VkExternalMemoryHandleTypeFlagBits handleType) noexcept
+#if defined(VK_KHR_external_memory_win32) || defined(__linux__)
+        [[nodiscard]] bool canShareBuffers(const PhysicalDeviceProbe& device,
+                                           VkExternalMemoryHandleTypeFlagBits handleType) noexcept
         {
             VkPhysicalDeviceExternalBufferInfo const bufferInfo{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_BUFFER_INFO,
@@ -1939,8 +1939,8 @@ namespace rachis::vulkan
                    (bufferFeatures & VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) != 0;
         }
 
-        [[nodiscard]] bool canShareImagesAsWin32Handles(const PhysicalDeviceProbe& device,
-                                                        VkExternalMemoryHandleTypeFlagBits handleType) noexcept
+        [[nodiscard]] bool canShareImages(const PhysicalDeviceProbe& device,
+                                          VkExternalMemoryHandleTypeFlagBits handleType) noexcept
         {
             VkPhysicalDeviceExternalImageFormatInfo externalImage{
                 .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
@@ -2011,7 +2011,7 @@ namespace rachis::vulkan
                 table.vkGetPhysicalDeviceExternalBufferProperties && table.vkGetPhysicalDeviceImageFormatProperties2)
             {
                 const auto supportsMemory = [&](VkExternalMemoryHandleTypeFlagBits type) {
-                    return canShareBuffersAsWin32Handles(device, type) && canShareImagesAsWin32Handles(device, type);
+                    return canShareBuffers(device, type) && canShareImages(device, type);
                 };
                 record.d3d12SharedHandles = supportsMemory(VK_EXTERNAL_MEMORY_HANDLE_TYPE_D3D12_RESOURCE_BIT);
                 record.sharedBufferHandles =
@@ -2028,6 +2028,12 @@ namespace rachis::vulkan
                     canShareTimelineSemaphores(device, VK_EXTERNAL_SEMAPHORE_HANDLE_TYPE_OPAQUE_WIN32_BIT);
             }
 #elif defined(__linux__)
+            const bool dmaBuf = hasExtension(device.extensions, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME) &&
+                                hasExtension(device.extensions, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+            record.sharedBufferHandles = dmaBuf && device.instanceTable.vkGetPhysicalDeviceExternalBufferProperties &&
+                                         canShareBuffers(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
+            record.sharedTextureHandles = dmaBuf && device.instanceTable.vkGetPhysicalDeviceImageFormatProperties2 &&
+                                          canShareImages(device, VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT);
             record.sharedTimelineHandles =
                 hasExtension(device.extensions, VK_KHR_EXTERNAL_SEMAPHORE_FD_EXTENSION_NAME) &&
                 device.instanceTable.vkGetPhysicalDeviceExternalSemaphoreProperties &&
@@ -2565,6 +2571,13 @@ namespace rachis::vulkan
 #endif
 #ifdef VK_KHR_external_memory_win32
             appendIf(names, record.sharedBufferHandles, VK_KHR_EXTERNAL_MEMORY_WIN32_EXTENSION_NAME);
+#elif defined(__linux__)
+            appendIf(names,
+                     record.sharedBufferHandles || record.sharedTextureHandles,
+                     VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+            appendIf(names,
+                     record.sharedBufferHandles || record.sharedTextureHandles,
+                     VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
 #endif
 #ifdef VK_KHR_external_semaphore_win32
             appendIf(names, record.sharedTimelineHandles, VK_KHR_EXTERNAL_SEMAPHORE_WIN32_EXTENSION_NAME);

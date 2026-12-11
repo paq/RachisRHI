@@ -552,6 +552,36 @@ namespace
 } // namespace
 
 #ifdef __linux__
+TEST_CASE("Vulkan DMA-BUF imports retain the backing allocation after the caller closes its FD",
+          "[size:medium][rhi][vulkan][interop][buffer]")
+{
+    auto producer = rachis::createDevice(vulkanDesc());
+    auto consumer = rachis::createDevice(vulkanDesc());
+    if (rachis::test::skipWithoutCreatedDevice(producer) || rachis::test::skipWithoutCreatedDevice(consumer))
+        return;
+    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(*producer).sharedBufferHandles &&
+                                                rachis::test::requireCapabilities(*consumer).sharedBufferHandles,
+                                            "DMA-BUF buffers"))
+        return;
+    const rachis::BufferDesc desc{.size = bufferSize,
+                                  .usage = rachis::BufferUsage::copyDestination | rachis::BufferUsage::copySource};
+    auto buffer = producer->createSharedBuffer(desc);
+    REQUIRE(buffer);
+    auto original = producer->exportSharedBuffer(*buffer);
+    REQUIRE(original);
+    CHECK(original->view().type == rachis::SharedHandleType::dmaBuf);
+    auto imported = consumer->importSharedBuffer(original->view(), desc);
+    REQUIRE(imported);
+    original->reset();
+    REQUIRE(producer->destroyBuffer(*buffer));
+    auto reexport = consumer->exportSharedBuffer(*imported);
+    REQUIRE(reexport);
+    auto roundTrip = producer->importSharedBuffer(reexport->view(), desc);
+    REQUIRE(roundTrip);
+    REQUIRE(producer->destroyBuffer(*roundTrip));
+    REQUIRE(consumer->destroyBuffer(*imported));
+}
+
 TEST_CASE("Vulkan timeline FDs can be imported repeatedly and closed before a cross-device wait completes",
           "[size:medium][rhi][vulkan][interop][timeline]")
 {
@@ -592,8 +622,9 @@ TEST_CASE("Vulkan shared buffers use explicit cross-device timeline handoffs",
     }
     auto producer = std::move(*producerCreated);
     auto consumer = std::move(*consumerCreated);
-    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedBufferHandles,
-                                            "sharedBufferHandles"))
+    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedBufferHandles &&
+                                                rachis::test::requireCapabilities(producer).sharedTimelineHandles,
+                                            "sharedBufferHandles and sharedTimelineHandles"))
     {
         return;
     }
@@ -947,8 +978,9 @@ TEST_CASE("Vulkan shared textures use explicit cross-device timeline handoffs",
     }
     auto producer = std::move(*producerCreated);
     auto consumer = std::move(*consumerCreated);
-    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedTextureHandles,
-                                            "sharedTextureHandles"))
+    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedTextureHandles &&
+                                                rachis::test::requireCapabilities(producer).sharedTimelineHandles,
+                                            "sharedTextureHandles and sharedTimelineHandles"))
     {
         return;
     }
@@ -1849,8 +1881,9 @@ TEST_CASE("Vulkan re-exports of imported shared buffers return independent handl
     auto producer = std::move(*producerCreated);
     auto relay = std::move(*relayCreated);
     auto consumer = std::move(*consumerCreated);
-    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedBufferHandles,
-                                            "sharedBufferHandles"))
+    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedBufferHandles &&
+                                                rachis::test::requireCapabilities(producer).sharedTimelineHandles,
+                                            "sharedBufferHandles and sharedTimelineHandles"))
     {
         return;
     }
@@ -1946,8 +1979,9 @@ TEST_CASE("Vulkan re-exports of imported shared textures return independent hand
     auto producer = std::move(*producerCreated);
     auto relay = std::move(*relayCreated);
     auto consumer = std::move(*consumerCreated);
-    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedTextureHandles,
-                                            "sharedTextureHandles"))
+    if (rachis::test::skipWithoutCapability(rachis::test::requireCapabilities(producer).sharedTextureHandles &&
+                                                rachis::test::requireCapabilities(producer).sharedTimelineHandles,
+                                            "sharedTextureHandles and sharedTimelineHandles"))
     {
         return;
     }
