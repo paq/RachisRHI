@@ -381,6 +381,7 @@ namespace rachis::metal
         std::uint64_t entrySize = timestampQueryResultSize;
         std::string label;
         __strong id<MTL4CounterHeap> heap;
+        __strong id<MTLFence> resolveFence;
         mutable std::mutex stateMutex;
         std::vector<std::uint8_t> pendingSlots;
     };
@@ -1731,7 +1732,6 @@ namespace rachis::metal
     [[nodiscard]] Status validateMetalMarkerDesc(const DebugMarkerDesc& desc);
     void flushMetalComputePendingBarriers(MetalCommandEntry& entry) noexcept;
     void flushMetalRenderPendingBarriers(MetalCommandEntry& entry) noexcept;
-    [[nodiscard]] Status flushMetalDeferredBarriers(MetalCommandEntry& entry);
     void endMetalEncoders(MetalCommandEntry& entry) noexcept;
     void endMetalRecording(MetalCommandEntry& entry) noexcept;
     [[nodiscard]] Status resetMetalRecording(MetalCommandEntry& entry);
