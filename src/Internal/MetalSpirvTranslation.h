@@ -33,6 +33,7 @@ namespace rachis::metal
         std::string source;
         std::string entryPoint;
         std::vector<MetalSpirvBinding> bindings;
+        std::optional<std::uint32_t> drawIndexMetalIndex;
         std::uint32_t pushConstantBytes = 0;
         std::uint32_t pushConstantMetalIndex = 0;
         std::vector<std::uint32_t> vertexInputLocations;
