@@ -1101,8 +1101,15 @@ namespace rachis::metal
         bool swapchainClaimed = false;
     };
 
+    struct MetalDrawableSlot final
+    {
+        std::uint64_t resourceId = 0;
+        std::uint64_t lastAcquireId = 0;
+    };
+
     struct MetalInFlightPresent final
     {
+        std::uint32_t imageIndex = 0;
         std::uint64_t timelineValue = 0;
         __strong id<CAMetalDrawable> drawable = nil;
     };
@@ -1134,6 +1141,8 @@ namespace rachis::metal
         std::atomic<std::uint64_t> currentAcquireId{0};
         std::atomic<const void*> waitedDrawableToken{nullptr};
         std::uint64_t generation = 1;
+        std::array<MetalDrawableSlot, 3> drawableSlots{};
+        std::uint32_t acquiredImageIndex = 0;
         std::uint32_t inFlightPresents = 0;
         std::uint64_t lastAcquireNs = 0;
         std::uint64_t lastPresentSubmitNs = 0;

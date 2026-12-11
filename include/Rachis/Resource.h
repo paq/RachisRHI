@@ -6,6 +6,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <optional>
 #include <span>
 #include <string>
 #include <string_view>
@@ -607,6 +608,7 @@ namespace rachis
         ResourceAllocationFlag allocationFlags = ResourceAllocationFlag::none;
         TextureOptimizedClearValue optimizedClearValue = {};
         std::string_view label = {};
+        std::optional<bool> cubeCompatible = {};
     };
 
     struct Origin3D final

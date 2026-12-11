@@ -182,6 +182,10 @@ namespace rachis::d3d12
         {
             switch (format)
             {
+            case Format::rgb10a2Unorm:
+                return DXGI_FORMAT_R10G10B10A2_UNORM;
+            case Format::rgba16Float:
+                return DXGI_FORMAT_R16G16B16A16_FLOAT;
             case Format::rgba8Unorm:
             case Format::rgba8UnormSrgb:
                 return DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -212,7 +216,36 @@ namespace rachis::d3d12
             return DXGI_COLOR_SPACE_CUSTOM;
         }
 
-        [[nodiscard]] Result<SurfaceCapabilities> capabilitiesForSurface(const SurfaceRecord& surface,
+        [[nodiscard]] bool isHdrOutput(IDXGIFactory7& factory, HWND window)
+        {
+            const auto monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            for (UINT adapterIndex = 0;; ++adapterIndex)
+            {
+                ComPtr<IDXGIAdapter1> adapter;
+                if (FAILED(factory.EnumAdapters1(adapterIndex, &adapter)))
+                {
+                    return false;
+                }
+                for (UINT outputIndex = 0;; ++outputIndex)
+                {
+                    ComPtr<IDXGIOutput> output;
+                    if (FAILED(adapter->EnumOutputs(outputIndex, &output)))
+                    {
+                        break;
+                    }
+                    ComPtr<IDXGIOutput6> display;
+                    DXGI_OUTPUT_DESC1 desc{};
+                    if (SUCCEEDED(output.As(&display)) && SUCCEEDED(display->GetDesc1(&desc)) &&
+                        desc.Monitor == monitor)
+                    {
+                        return desc.ColorSpace == DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020;
+                    }
+                }
+            }
+        }
+
+        [[nodiscard]] Result<SurfaceCapabilities> capabilitiesForSurface(IDXGIFactory7& factory,
+                                                                         const SurfaceRecord& surface,
                                                                          bool tearingSupported)
         {
             if (surface.window == nullptr || IsWindow(surface.window) == FALSE)
@@ -260,6 +293,13 @@ namespace rachis::d3d12
                 SurfaceFormat{.format = Format::bgra8UnormSrgb, .colorSpace = SurfaceColorSpace::srgbNonlinear},
                 SurfaceFormat{.format = Format::rgba8UnormSrgb, .colorSpace = SurfaceColorSpace::srgbNonlinear},
             };
+            if (isHdrOutput(factory, surface.window))
+            {
+                result.formats.push_back(
+                    {.format = Format::rgb10a2Unorm, .colorSpace = SurfaceColorSpace::hdr10St2084});
+                result.formats.push_back(
+                    {.format = Format::rgba16Float, .colorSpace = SurfaceColorSpace::extendedSrgbLinear});
+            }
             return result;
         }
 
@@ -1310,7 +1350,7 @@ namespace rachis::d3d12
                 "The surface handle is invalid or stale.",
             });
         }
-        return capabilitiesForSurface(*record, impl_->tearingSupported);
+        return capabilitiesForSurface(*impl_->factory.Get(), *record, impl_->tearingSupported);
     }
 
     Status SwapchainManager::destroySurface(SurfaceHandle surface)
@@ -1364,7 +1404,7 @@ namespace rachis::d3d12
                 "The swapchain surface handle is invalid or stale.",
             });
         }
-        auto capabilities = capabilitiesForSurface(*surface, impl_->tearingSupported);
+        auto capabilities = capabilitiesForSurface(*impl_->factory.Get(), *surface, impl_->tearingSupported);
         if (!capabilities)
         {
             return std::unexpected(std::move(capabilities.error()));
@@ -1689,10 +1729,10 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(validPoint.error()));
         }
-        auto exactPoint = buffer.lease->validatePresentationPoint(renderComplete);
-        if (!exactPoint)
+        auto coveredPoint = buffer.lease->validatePresentationPoint(renderComplete);
+        if (!coveredPoint)
         {
-            return std::unexpected(std::move(exactPoint.error()));
+            return std::unexpected(std::move(coveredPoint.error()));
         }
         auto signalReservation = queues.reserveSignal(QueueType::graphics);
         if (!signalReservation)

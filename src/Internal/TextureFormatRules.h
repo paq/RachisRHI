@@ -10,6 +10,17 @@
 namespace rachis::detail
 {
 
+    [[nodiscard]] constexpr bool cubeTextureShape(const TextureDesc& desc) noexcept
+    {
+        return desc.dimension == TextureDimension::texture2D && desc.width == desc.height && desc.sampleCount == 1 &&
+               desc.depthOrArrayLayers >= 6 && desc.depthOrArrayLayers % 6 == 0;
+    }
+
+    [[nodiscard]] constexpr bool cubeBackingEnabled(const TextureDesc& desc) noexcept
+    {
+        return desc.cubeCompatible.value_or(true) && cubeTextureShape(desc);
+    }
+
     [[nodiscard]] constexpr bool formatHasStencil(Format format) noexcept
     {
         return format == Format::s8Uint || format == Format::d24UnormS8Uint || format == Format::d32FloatS8Uint;

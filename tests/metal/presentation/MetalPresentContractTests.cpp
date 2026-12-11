@@ -424,11 +424,13 @@ TEST_CASE("Metal acquire/cancel/reacquire releases the drawable instead of starv
     auto swapchain = device.createSwapchain(swapchainDesc(*surface, 96, 64));
     REQUIRE(swapchain);
 
+    auto presentation = device.querySwapchainPresentation(*swapchain);
+    REQUIRE(presentation);
     for (int cycle = 0; cycle < 8; ++cycle)
     {
         auto acquired = device.acquireNextImage(*swapchain);
         REQUIRE(acquired);
-        CHECK(acquired->imageIndex == 0);
+        CHECK(acquired->imageIndex < presentation->imageCount);
         CHECK(acquired->width == 96);
         CHECK(acquired->height == 64);
         CHECK(acquired->format == rachis::Format::bgra8Unorm);

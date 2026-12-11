@@ -928,6 +928,8 @@ namespace rachis::vulkan
             report.khrXcbSurface = hasExtension(extensions, "VK_KHR_xcb_surface");
 #endif
             report.khrSurface = hasExtension(extensions, VK_KHR_SURFACE_EXTENSION_NAME);
+            report.extSwapchainColorspace =
+                report.khrSurface && hasExtension(extensions, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
             report.khrGetSurfaceCapabilities2 = hasExtension(extensions, "VK_KHR_get_surface_capabilities2");
             report.khrSurfaceMaintenance1 = hasExtension(extensions, "VK_KHR_surface_maintenance1");
             report.extSurfaceMaintenance1 = hasExtension(extensions, "VK_EXT_surface_maintenance1");
@@ -947,6 +949,7 @@ namespace rachis::vulkan
             const auto& report = info.report;
             std::vector<const char*> names;
             appendIf(names, report.khrSurface, VK_KHR_SURFACE_EXTENSION_NAME);
+            appendIf(names, report.extSwapchainColorspace, VK_EXT_SWAPCHAIN_COLOR_SPACE_EXTENSION_NAME);
 #ifdef _WIN32
             appendIf(names, report.khrWin32Surface, VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elif !defined(__APPLE__)

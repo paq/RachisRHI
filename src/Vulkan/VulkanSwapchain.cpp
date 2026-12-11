@@ -159,6 +159,10 @@ namespace rachis::vulkan
         {
             switch (format)
             {
+            case VK_FORMAT_A2B10G10R10_UNORM_PACK32:
+                return Format::rgb10a2Unorm;
+            case VK_FORMAT_R16G16B16A16_SFLOAT:
+                return Format::rgba16Float;
             case VK_FORMAT_B8G8R8A8_UNORM:
                 return Format::bgra8Unorm;
             case VK_FORMAT_B8G8R8A8_SRGB:
