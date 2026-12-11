@@ -133,6 +133,18 @@ namespace rachis::vulkan
             }
         };
 
+        [[nodiscard]] Result<VulkanCommandBuffer*> liveVulkanCommandWithLock(detail::BackendCommandBuffer& command,
+                                                                             std::uint64_t token,
+                                                                             const detail::RecordingStateLock& lock)
+        {
+            auto* native = asOwnedVulkanCommand(command, token);
+            if (!native || !native->owner() || !lock.owns_lock() || lock.mutex() != &native->owner()->mutex ||
+                native->owner()->pool == VK_NULL_HANDLE || native->native() == VK_NULL_HANDLE)
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument, 0, "A graphics command requires a live Vulkan command-buffer lease."});
+            return native;
+        }
+
         [[nodiscard]] Result<LockedVulkanCommand> lockLiveVulkanCommand(detail::BackendCommandBuffer& commandBuffer,
                                                                         std::uint64_t deviceToken,
                                                                         const char* message)
@@ -2295,13 +2307,14 @@ namespace rachis::vulkan
     Status VulkanDevice::setGraphicsPushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                   ShaderStage visibility,
                                                   std::uint32_t offset,
-                                                  std::span<const std::byte> data)
+                                                  std::span<const std::byte> data,
+                                                  const rachis::detail::RecordingStateLock& lock)
     {
         if (auto blocked = requireActive(); !blocked)
         {
             return blocked;
         }
-        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        auto native = liveVulkanCommandWithLock(commandBuffer, deviceToken_, lock);
         if (!native)
         {
             return std::unexpected(std::move(native.error()));
@@ -2309,13 +2322,15 @@ namespace rachis::vulkan
         return observe(graphics_.setGraphicsPushConstants(**native, visibility, offset, data));
     }
 
-    Status VulkanDevice::setViewports(detail::BackendCommandBuffer& commandBuffer, std::span<const Viewport> viewports)
+    Status VulkanDevice::setViewports(detail::BackendCommandBuffer& commandBuffer,
+                                      std::span<const Viewport> viewports,
+                                      const rachis::detail::RecordingStateLock& lock)
     {
         if (auto blocked = requireActive(); !blocked)
         {
             return blocked;
         }
-        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        auto native = liveVulkanCommandWithLock(commandBuffer, deviceToken_, lock);
         if (!native)
         {
             return std::unexpected(std::move(native.error()));
@@ -2323,13 +2338,15 @@ namespace rachis::vulkan
         return observe(graphics_.setViewports(**native, viewports));
     }
 
-    Status VulkanDevice::setScissors(detail::BackendCommandBuffer& commandBuffer, std::span<const ScissorRect> scissors)
+    Status VulkanDevice::setScissors(detail::BackendCommandBuffer& commandBuffer,
+                                     std::span<const ScissorRect> scissors,
+                                     const rachis::detail::RecordingStateLock& lock)
     {
         if (auto blocked = requireActive(); !blocked)
         {
             return blocked;
         }
-        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        auto native = liveVulkanCommandWithLock(commandBuffer, deviceToken_, lock);
         if (!native)
         {
             return std::unexpected(std::move(native.error()));
@@ -2337,13 +2354,15 @@ namespace rachis::vulkan
         return observe(graphics_.setScissors(**native, scissors));
     }
 
-    Status VulkanDevice::setBlendConstants(detail::BackendCommandBuffer& commandBuffer, const BlendConstants& constants)
+    Status VulkanDevice::setBlendConstants(detail::BackendCommandBuffer& commandBuffer,
+                                           const BlendConstants& constants,
+                                           const rachis::detail::RecordingStateLock& lock)
     {
         if (auto blocked = requireActive(); !blocked)
         {
             return blocked;
         }
-        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        auto native = liveVulkanCommandWithLock(commandBuffer, deviceToken_, lock);
         if (!native)
         {
             return std::unexpected(std::move(native.error()));
@@ -2598,13 +2617,14 @@ namespace rachis::vulkan
 
     Status VulkanDevice::setComputePushConstants(detail::BackendCommandBuffer& commandBuffer,
                                                  std::uint32_t offset,
-                                                 std::span<const std::byte> data)
+                                                 std::span<const std::byte> data,
+                                                 const rachis::detail::RecordingStateLock& lock)
     {
         if (auto blocked = requireActive(); !blocked)
         {
             return blocked;
         }
-        auto native = requireVulkanCommand(*this, commandBuffer, deviceToken_);
+        auto native = liveVulkanCommandWithLock(commandBuffer, deviceToken_, lock);
         if (!native)
         {
             return std::unexpected(std::move(native.error()));
