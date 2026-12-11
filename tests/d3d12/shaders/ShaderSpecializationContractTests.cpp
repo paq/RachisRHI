@@ -238,8 +238,8 @@ TEST_CASE("cooked specialization values select an exact immutable DXIL variant",
     REQUIRE(directShader.has_value());
     auto directOverride = device.createComputePipeline(
         {.layout = *pipelineLayout, .computeShader = *directShader, .specializationConstants = overrideTo7});
-    REQUIRE_FALSE(directOverride.has_value());
-    CHECK(directOverride.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(directOverride.has_value());
+    CHECK(device.destroyPipeline(*directOverride).has_value());
     REQUIRE(device.destroyShaderModule(*directShader).has_value());
 
     REQUIRE(device.destroyShaderLibrary(*library).has_value());

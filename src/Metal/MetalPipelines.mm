@@ -938,7 +938,6 @@ namespace rachis::metal
             };
             for (const auto& constant : *normalized)
             {
-                bool declared = false;
                 for (const auto* stage : stages)
                 {
                     if (stage == nullptr)
@@ -964,14 +963,6 @@ namespace rachis::metal
                             "Metal cannot override a workgroup-size specialization constant at pipeline creation; set "
                             "it on the shader module."));
                     }
-                    declared = true;
-                }
-                if (!declared)
-                {
-                    return std::unexpected(metalSelectionError(
-                        ErrorCode::invalidArgument,
-                        "A pipeline specialization constant ID is not declared by any runtime shader module of the "
-                        "pipeline."));
                 }
             }
             for (auto* stage : stages)

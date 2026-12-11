@@ -2616,22 +2616,8 @@ namespace rachis::d3d12
             {
                 return std::unexpected(std::move(normalized.error()));
             }
-            const bool anySpecializable = std::ranges::any_of(stages, [](const auto* stagePtr) {
-                return stagePtr != nullptr && *stagePtr != nullptr &&
-                       ((*stagePtr)->spirv != nullptr || (*stagePtr)->library != nullptr);
-            });
-            if (!anySpecializable)
-            {
-                return std::unexpected(Error{
-                    ErrorCode::unsupported,
-                    0,
-                    "Direct3D 12 has no specialization constants for direct DXIL bytecode; pass SPIR-V or select "
-                    "variants from a shader library.",
-                });
-            }
             for (const auto& constant : *normalized)
             {
-                bool declared = false;
                 for (const auto* stagePtr : stages)
                 {
                     if (stagePtr == nullptr || *stagePtr == nullptr)
@@ -2664,7 +2650,6 @@ namespace rachis::d3d12
                                 "creation; set it on the shader module.",
                             });
                         }
-                        declared = true;
                     }
                     else if (stage.library != nullptr)
                     {
@@ -2682,16 +2667,7 @@ namespace rachis::d3d12
                                 "declared scalar type.",
                             });
                         }
-                        declared = true;
                     }
-                }
-                if (!declared)
-                {
-                    return std::unexpected(Error{
-                        ErrorCode::invalidArgument,
-                        0,
-                        "A pipeline specialization constant ID is not declared by any shader stage of the pipeline.",
-                    });
                 }
             }
             for (auto* stagePtr : stages)
