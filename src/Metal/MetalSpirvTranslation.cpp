@@ -7,6 +7,7 @@
 #include <array>
 #include <cstring>
 #include <exception>
+#include <initializer_list>
 #include <limits>
 #include <new>
 #include <string>
@@ -44,9 +45,13 @@ namespace rachis::metal
                 return spv::ExecutionModelFragment;
             case ShaderStage::compute:
                 return spv::ExecutionModelGLCompute;
+            case ShaderStage::task:
+                return spv::ExecutionModelTaskEXT;
+            case ShaderStage::mesh:
+                return spv::ExecutionModelMeshEXT;
             default:
                 return std::unexpected(translationError(
-                    ErrorCode::unsupported, "Metal translates SPIR-V vertex, pixel, and compute shaders only."));
+                    ErrorCode::unsupported, "The requested SPIR-V execution model is unavailable on Metal."));
             }
         }
 
@@ -739,26 +744,80 @@ namespace rachis::metal
         public:
             using sc::CompilerMSL::CompilerMSL;
 
-            // The Metal encoder supplies DrawIndex through a constant buffer. Change the
-            // reflected scalar input into a constant reference before MSL code generation.
+            // SPIRV-Cross strides mesh output writes by gl_WorkGroupSize. Its fallback reads LocalSize
+            // literals, which are zero when the entry point uses LocalSizeId.
+            void defineMeshWorkgroupSize()
+            {
+                auto& entry = get_entry_point();
+                if (!entry.flags.get(spv::ExecutionModeLocalSizeId) || entry.workgroup_size.constant)
+                    return;
+                const auto type = build_extended_vector_type(get_uint_type_id(), 3);
+                const auto id = ir.increase_bound_by(1);
+                const sc::SPIRConstant* dimensions[] = {&get<sc::SPIRConstant>(entry.workgroup_size.id_x),
+                                                        &get<sc::SPIRConstant>(entry.workgroup_size.id_y),
+                                                        &get<sc::SPIRConstant>(entry.workgroup_size.id_z)};
+                const bool specialized = std::ranges::any_of(dimensions, [](auto* dim) { return dim->specialization; });
+                set<sc::SPIRConstant>(id, type, dimensions, 3, specialized);
+                set_decoration(id, spv::DecorationBuiltIn, spv::BuiltInWorkgroupSize);
+                entry.workgroup_size.constant = id;
+            }
+
+            // The Metal encoder supplies the per-draw scalar in a four-byte constant buffer.
             Status bindDrawIndex(const sc::BuiltInResource& builtin, spv::ExecutionModel model, std::uint32_t index)
             {
                 const auto id = builtin.resource.id;
-                if (model != spv::ExecutionModelVertex || !has_decoration(id, spv::DecorationBuiltIn))
-                    return std::unexpected(translationError(
-                        ErrorCode::unsupported, "Metal runtime DrawIndex requires a scalar vertex builtin."));
-                const auto pointerId = ir.increase_bound_by(1);
+                if ((model != spv::ExecutionModelVertex && model != spv::ExecutionModelTaskEXT &&
+                     model != spv::ExecutionModelMeshEXT) ||
+                    !has_decoration(id, spv::DecorationBuiltIn))
+                    return std::unexpected(
+                        translationError(ErrorCode::unsupported,
+                                         "Metal runtime DrawIndex requires a scalar vertex, task, or mesh builtin."));
+                const auto privatePtrId = ir.increase_bound_by(6);
+                const auto blockId = privatePtrId + 1, blockPtrId = privatePtrId + 2, bufferId = privatePtrId + 3;
+                const auto loadedBlock = privatePtrId + 4, loadedIndex = privatePtrId + 5;
                 auto& variable = get<sc::SPIRVariable>(id);
-                const auto oldType = variable.basetype;
-                auto& pointer = set<sc::SPIRType>(pointerId, spv::OpTypePointer);
-                pointer = get<sc::SPIRType>(oldType);
-                pointer.storage = spv::StorageClassUniform;
-                variable.basetype = pointerId;
-                variable.storage = spv::StorageClassUniform;
+                const auto scalar = get<sc::SPIRType>(variable.basetype).parent_type;
+                auto& pointer = set<sc::SPIRType>(privatePtrId, spv::OpTypePointer);
+                pointer = get<sc::SPIRType>(variable.basetype);
+                pointer.storage = spv::StorageClassPrivate;
+                variable.basetype = privatePtrId;
+                variable.storage = spv::StorageClassPrivate;
+                global_variables.push_back(id);
                 unset_decoration(id, spv::DecorationBuiltIn);
                 set_name(id, "rachisDrawIndex");
-                set_decoration(id, spv::DecorationDescriptorSet, drawIndexRegisterSpace);
-                set_decoration(id, spv::DecorationBinding, 0);
+                auto& block = set<sc::SPIRType>(blockId, spv::OpTypeStruct);
+                block.basetype = sc::SPIRType::Struct;
+                block.member_types.push_back(scalar);
+                set_decoration(blockId, spv::DecorationBlock);
+                set_member_decoration(blockId, 0, spv::DecorationOffset, 0);
+                auto& blockPtr = set<sc::SPIRType>(blockPtrId, spv::OpTypePointer);
+                blockPtr = block;
+                blockPtr.pointer = true;
+                blockPtr.pointer_depth = 1;
+                blockPtr.parent_type = blockId;
+                blockPtr.storage = spv::StorageClassUniform;
+                set<sc::SPIRVariable>(bufferId, blockPtrId, spv::StorageClassUniform);
+                set_decoration(bufferId, spv::DecorationDescriptorSet, drawIndexRegisterSpace);
+                set_decoration(bufferId, spv::DecorationBinding, 0);
+                get_entry_point().interface_variables.push_back(bufferId);
+                active_interface_variables.insert(bufferId);
+
+                // Mesh entry points are wrapped in an MSL helper. Copy the constant buffer value into
+                // the invocation's private scalar so helpers can take its address in thread memory.
+                auto instruction = [&](spv::Op op, std::initializer_list<std::uint32_t> operands) {
+                    sc::Instruction result{};
+                    result.op = op;
+                    result.offset = static_cast<std::uint32_t>(ir.spirv.size());
+                    result.length = static_cast<std::uint16_t>(operands.size());
+                    ir.spirv.insert(ir.spirv.end(), operands.begin(), operands.end());
+                    return result;
+                };
+                const std::array prefix{instruction(spv::OpLoad, {blockId, loadedBlock, bufferId}),
+                                        instruction(spv::OpCompositeExtract, {scalar, loadedIndex, loadedBlock, 0}),
+                                        instruction(spv::OpStore, {id, loadedIndex})};
+                auto& function = get<sc::SPIRFunction>(get_entry_point().self);
+                auto& ops = get<sc::SPIRBlock>(function.entry_block).ops;
+                ops.insert(ops.begin(), prefix.data(), prefix.data() + prefix.size());
                 sc::MSLResourceBinding binding{};
                 binding.stage = model;
                 binding.desc_set = drawIndexRegisterSpace;
@@ -901,6 +960,8 @@ namespace rachis::metal
                 reflectWorkgroupSize(compiler, moduleDefaults, translation);
             }
 
+            if (stage == ShaderStage::mesh)
+                compiler.defineMeshWorkgroupSize();
             translation.source = compiler.compile();
             translation.entryPoint = compiler.get_cleansed_entry_point_name(entryName, *model);
             if (auto status = rejectAuxiliaryBuffers(compiler); !status)
