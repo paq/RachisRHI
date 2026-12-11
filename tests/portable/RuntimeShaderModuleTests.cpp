@@ -781,6 +781,31 @@ TEST_CASE("Combined texture sampler bindings sample with immutable and writable 
         auto point = device.submit(std::move(*command));
         REQUIRE(point);
         REQUIRE(device.wait(*point));
+        auto caps = device.capabilities();
+        REQUIRE(caps);
+        if (caps->variableDescriptorCountBindingArrays)
+        {
+            for (const auto type : {BindingType::sampledTexture, BindingType::sampler})
+            {
+                const std::array mixed{BindingLayoutEntry{.binding = 4,
+                                                          .type = BindingType::combinedTextureSampler,
+                                                          .visibility = ShaderStage::compute},
+                                       BindingLayoutEntry{.binding = 7,
+                                                          .type = type,
+                                                          .visibility = ShaderStage::compute,
+                                                          .count = unboundedBindingCount,
+                                                          .flags = BindingFlag::variableDescriptorCount}};
+                auto mixedLayout = device.createBindingLayout({.entries = mixed});
+                if (!mixedLayout)
+                    FAIL(mixedLayout.error().message);
+                const std::array layouts{*mixedLayout};
+                auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
+                if (!pipelineLayout)
+                    FAIL(pipelineLayout.error().message);
+                CHECK(device.destroyPipelineLayout(*pipelineLayout));
+                CHECK(device.destroyBindingLayout(*mixedLayout));
+            }
+        }
         for (bool immutable : {false, true})
         {
             CAPTURE(immutable);
