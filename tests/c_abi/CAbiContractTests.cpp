@@ -6630,3 +6630,55 @@ TEST_CASE("C ABI reports the adapter's memory budget and the process's use of it
     CHECK(usedAfter >= usedBefore + bufferBytes / 2U);
     requireOk(rachis_buffer_destroy(device.get(), buffer, &error), error);
 }
+
+TEST_CASE("C ABI leased buffers survive owner release and cross-queue submit waits",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][lease]")
+{
+    auto error = makeError();
+    auto device = createDevice(error);
+    rachis_device_capabilities caps{};
+    caps.struct_size = sizeof(caps);
+    requireOk(rachis_device_query_capabilities(device.get(), &caps, &error), error);
+    CHECK(caps.min_uniform_buffer_offset_alignment >= 1);
+    std::uint32_t adapterCount = 0;
+    requireOk(rachis_enumerate_adapters(RACHIS_SMOKE_BACKEND, nullptr, 0, &adapterCount, &error), error);
+    REQUIRE(adapterCount > 0);
+    std::vector<rachis_adapter_info> adapters(adapterCount);
+    for (auto& adapter : adapters)
+        adapter.struct_size = sizeof(adapter);
+    requireOk(rachis_enumerate_adapters(RACHIS_SMOKE_BACKEND, adapters.data(), adapterCount, &adapterCount, &error),
+              error);
+    const std::uint32_t expected = 0x23456789;
+    const auto buffer =
+        createBuffer(device.get(), sizeof(expected), RACHIS_BUFFER_COPY_SOURCE, RACHIS_MEMORY_UPLOAD, error);
+    const auto readback =
+        createBuffer(device.get(), sizeof(expected), RACHIS_BUFFER_COPY_DESTINATION, RACHIS_MEMORY_READBACK, error);
+    rachis_handle lease = 0, retained = 0;
+    requireOk(rachis_buffer_lease_acquire(device.get(), buffer, &lease, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), buffer, &error), error);
+    requireOk(rachis_buffer_lease_acquire(device.get(), lease, &retained, &error), error);
+    requireOk(rachis_buffer_lease_release(device.get(), lease, &error), error);
+    CHECK(rachis_buffer_write(device.get(), buffer, 0, &expected, sizeof(expected), &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    requireOk(rachis_buffer_write(device.get(), retained, 0, &expected, sizeof(expected), &error), error);
+    rachis_handle copyPool = 0, graphicsPool = 0;
+    const auto copy = acquireCommand(device.get(), RACHIS_QUEUE_COPY, copyPool, error);
+    requireOk(rachis_command_copy_buffer(device.get(), copy, retained, readback, 0, 0, sizeof(expected), &error),
+              error);
+    rachis_handle copied = 0, finished = 0;
+    requireOk(rachis_command_submit(device.get(), copy, &copied, &error), error);
+    const auto graphics = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, graphicsPool, error);
+    CHECK(rachis_command_submit_with_waits(device.get(), graphics, &retained, 1, &finished, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    requireOk(rachis_command_submit_with_waits(device.get(), graphics, &copied, 1, &finished, &error), error);
+    requireOk(rachis_timeline_wait(device.get(), finished, &error), error);
+    std::uint32_t actual = 0;
+    requireOk(rachis_buffer_read(device.get(), readback, 0, &actual, sizeof(actual), &error), error);
+    CHECK(actual == expected);
+    requireOk(rachis_buffer_lease_release(device.get(), retained, &error), error);
+    requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+    requireOk(rachis_timeline_release(device.get(), finished, &error), error);
+    requireOk(rachis_timeline_release(device.get(), copied, &error), error);
+    requireOk(rachis_command_pool_destroy(device.get(), graphicsPool, &error), error);
+    requireOk(rachis_command_pool_destroy(device.get(), copyPool, &error), error);
+}
