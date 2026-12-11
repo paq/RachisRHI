@@ -299,6 +299,10 @@ namespace rachis::metal
         [[nodiscard]] Status dispatchMeshIndirect(detail::BackendCommandBuffer& commandBuffer,
                                                   const IndirectMeshDispatchDesc& desc) override;
         [[nodiscard]] Result<QueryPoolHandle> createTimestampQueryPool(const TimestampQueryPoolDesc& desc) override;
+        [[nodiscard]] Status readQueryResults(QueryPoolHandle queryPool,
+                                              std::uint32_t firstQuery,
+                                              std::uint32_t queryCount,
+                                              std::span<std::uint64_t> destination) override;
         [[nodiscard]] Status destroyQueryPool(QueryPoolHandle queryPool) override;
         [[nodiscard]] Status resetQueryPool(detail::BackendCommandBuffer& commandBuffer,
                                             QueryPoolHandle queryPool,

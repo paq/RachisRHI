@@ -21,7 +21,6 @@ namespace rachis::d3d12
         std::uint32_t beginningOfPassWriteIndex = timestampWriteUnused;
         std::uint32_t endOfPassWriteIndex = timestampWriteUnused;
         std::shared_ptr<void> owner;
-        ID3D12QueryHeap* heap = nullptr;
     };
 
     class QueryManager final
@@ -49,6 +48,10 @@ namespace rachis::d3d12
         [[nodiscard]] Status endConditionalExecution(QueueManager& queues, detail::BackendCommandBuffer& commandBuffer);
         [[nodiscard]] Result<QueryPoolHandle> createTimestampQueryPool(const TimestampQueryPoolDesc& desc);
         [[nodiscard]] Result<QueryPoolHandle> createOcclusionQueryPool(const OcclusionQueryPoolDesc& desc);
+        [[nodiscard]] Status readQueryResults(QueryPoolHandle queryPool,
+                                              std::uint32_t firstQuery,
+                                              std::uint32_t queryCount,
+                                              std::span<std::uint64_t> destination);
         [[nodiscard]] Status destroyQueryPool(QueryPoolHandle queryPool);
         [[nodiscard]] Status resetQueryPool(QueueManager& queues,
                                             detail::BackendCommandBuffer& commandBuffer,

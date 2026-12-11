@@ -17,6 +17,10 @@ For a pass that writes storage resources, set `RenderingDesc::attachmentless` to
 
 Set `GraphicsPipelineDesc::depthClipEnabled` to false to clamp out-of-range depth when `DeviceCapabilities::unclippedDepth` is true. In the C API the corresponding fields are `depth_clamp_enabled` and `unclipped_depth`.
 
+## CPU timestamp readback
+
+Set `TimestampQueryPoolDesc::cpuReadable` when creating a profiling pool. After submitting timestamp writes and waiting for their timeline point, call `device.readQueryResults(pool, firstQuery, queryCount, ticks)` with a span of at least `queryCount` 64-bit integers. Read before resetting or overwriting the slots or resolving them to a GPU buffer. Divide a tick difference by the queue's timestamp frequency to obtain seconds. D3D12 maintains a readback buffer only for pools created with this option.
+
 ## CMake targets
 
 An installed Rachis package (`find_package(Rachis 0.7 CONFIG REQUIRED)`) exports the following targets:

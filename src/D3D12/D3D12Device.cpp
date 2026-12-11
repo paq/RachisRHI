@@ -2942,6 +2942,15 @@ namespace rachis::d3d12
             return queries_.endGpuProfileScope(queues_, debugMarkers_, commandBuffer);
         }
 
+        [[nodiscard]] Status readQueryResults(QueryPoolHandle queryPool,
+                                              std::uint32_t firstQuery,
+                                              std::uint32_t queryCount,
+                                              std::span<std::uint64_t> destination) override
+        {
+            return guardDeviceLoss(
+                [&] { return queries_.readQueryResults(queryPool, firstQuery, queryCount, destination); },
+                "timestamp readback");
+        }
         [[nodiscard]] Status resolveTimestamps(detail::BackendCommandBuffer& commandBuffer,
                                                const TimestampQueryResolveDesc& desc) override
         {

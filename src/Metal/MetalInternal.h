@@ -378,6 +378,7 @@ namespace rachis::metal
         MetalQueryPoolKind kind = MetalQueryPoolKind::timestamp;
         QueueType queueType = QueueType::graphics;
         std::uint32_t queryCount = 0;
+        bool cpuReadable = false;
         std::uint64_t entrySize = timestampQueryResultSize;
         std::string label;
         __strong id<MTL4CounterHeap> heap;

@@ -14,6 +14,7 @@
 #include <array>
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <limits>
 #include <memory>
 #include <mutex>
@@ -189,11 +190,26 @@ namespace rachis::d3d12
         {
             ComPtr<ID3D12QueryHeap> heap;
             ComPtr<ID3D12Resource> postbuildResults;
+            ComPtr<ID3D12Resource> cpuResults;
             QueryPoolKind kind = QueryPoolKind::timestamp;
             QueueType queueType = QueueType::graphics;
             std::uint32_t queryCount = 0;
             std::string label;
         };
+
+        void writeTimestampAndReadback(ID3D12GraphicsCommandList& command,
+                                       const QueryPoolRecord& pool,
+                                       std::uint32_t index)
+        {
+            command.EndQuery(pool.heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, index);
+            if (pool.cpuResults)
+                command.ResolveQueryData(pool.heap.Get(),
+                                         D3D12_QUERY_TYPE_TIMESTAMP,
+                                         index,
+                                         1,
+                                         pool.cpuResults.Get(),
+                                         static_cast<UINT64>(index) * timestampQueryResultSize);
+        }
 
         static_assert(sizeof(PipelineStatistics) == sizeof(D3D12_QUERY_DATA_PIPELINE_STATISTICS));
         static_assert(sizeof(StreamOutputStatistics) == sizeof(D3D12_QUERY_DATA_SO_STATISTICS));
@@ -470,7 +486,8 @@ namespace rachis::d3d12
         [[nodiscard]] Result<QueryPoolHandle> createPool(QueryPoolKind kind,
                                                          QueueType queueType,
                                                          std::uint32_t queryCount,
-                                                         std::string_view label)
+                                                         std::string_view label,
+                                                         bool cpuReadable = false)
         {
             auto record = std::make_shared<QueryPoolRecord>();
             HRESULT result = S_OK;
@@ -521,6 +538,28 @@ namespace rachis::d3d12
                                     : "ID3D12Device::CreateQueryHeap"));
             }
 
+            if (cpuReadable)
+            {
+                const D3D12_HEAP_PROPERTIES properties{
+                    .Type = D3D12_HEAP_TYPE_READBACK, .CreationNodeMask = 1, .VisibleNodeMask = 1};
+                const D3D12_RESOURCE_DESC desc{.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
+                                               .Width = static_cast<UINT64>(queryCount) * timestampQueryResultSize,
+                                               .Height = 1,
+                                               .DepthOrArraySize = 1,
+                                               .MipLevels = 1,
+                                               .SampleDesc = {.Count = 1},
+                                               .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR};
+                result = device->CreateCommittedResource(&properties,
+                                                         D3D12_HEAP_FLAG_NONE,
+                                                         &desc,
+                                                         D3D12_RESOURCE_STATE_COPY_DEST,
+                                                         nullptr,
+                                                         IID_PPV_ARGS(&record->cpuResults));
+                if (FAILED(result))
+                    return std::unexpected(nativeError(classifyD3D12ResultErrorCode(static_cast<std::int32_t>(result)),
+                                                       result,
+                                                       "ID3D12Device::CreateCommittedResource(timestamp readback)"));
+            }
             record->kind = kind;
             record->queueType = queueType;
             record->queryCount = queryCount;
@@ -773,7 +812,8 @@ namespace rachis::d3d12
             });
         }
 
-        return impl_->createPool(QueryPoolKind::timestamp, desc.queueType, desc.queryCount, desc.label);
+        return impl_->createPool(
+            QueryPoolKind::timestamp, desc.queueType, desc.queryCount, desc.label, desc.cpuReadable);
     }
 
     Result<QueryPoolHandle> QueryManager::createOcclusionQueryPool(const OcclusionQueryPoolDesc& desc)
@@ -830,6 +870,32 @@ namespace rachis::d3d12
         const auto kind = static_cast<QueryPoolKind>(
             static_cast<std::uint32_t>(QueryPoolKind::streamOutputStatistics0) + desc.stream);
         return impl_->createPool(kind, QueueType::graphics, desc.queryCount, desc.label);
+    }
+
+    Status QueryManager::readQueryResults(QueryPoolHandle queryPool,
+                                          std::uint32_t firstQuery,
+                                          std::uint32_t queryCount,
+                                          std::span<std::uint64_t> destination)
+    {
+        auto found = impl_->queryPool(queryPool);
+        if (!found)
+            return std::unexpected(std::move(found.error()));
+        const auto& pool = **found;
+        if (!pool.cpuResults || firstQuery >= pool.queryCount || queryCount > pool.queryCount - firstQuery)
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument, 0, "Query readback requires an in-bounds CPU-readable timestamp pool."});
+        const auto offset = static_cast<SIZE_T>(firstQuery) * timestampQueryResultSize;
+        const D3D12_RANGE range{offset, offset + destination.size_bytes()};
+        void* mapped = nullptr;
+        const HRESULT result = pool.cpuResults->Map(0, &range, &mapped);
+        if (FAILED(result))
+            return std::unexpected(nativeError(classifyD3D12ResultErrorCode(static_cast<std::int32_t>(result)),
+                                               result,
+                                               "ID3D12Resource::Map(timestamp readback)"));
+        std::memcpy(destination.data(), static_cast<const std::byte*>(mapped) + offset, destination.size_bytes());
+        const D3D12_RANGE noWrites{};
+        pool.cpuResults->Unmap(0, &noWrites);
+        return {};
     }
 
     Status QueryManager::destroyQueryPool(QueryPoolHandle queryPool)
@@ -975,7 +1041,7 @@ namespace rachis::d3d12
         }
 
         markPendingReserved(state.timestampWrites, queryPool, queryIndex);
-        (*commandList)->EndQuery((*pool)->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, queryIndex);
+        writeTimestampAndReadback(**commandList, **pool, queryIndex);
         return {};
     }
 
@@ -1049,7 +1115,7 @@ namespace rachis::d3d12
 
         markPendingReserved(state.timestampWrites, desc.queryPool, desc.beginningQueryIndex);
         markPendingReserved(state.timestampWrites, desc.queryPool, desc.endQueryIndex);
-        (*commandList)->EndQuery((*pool)->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, desc.beginningQueryIndex);
+        writeTimestampAndReadback(**commandList, **pool, desc.beginningQueryIndex);
         debugMarkers.commitProfileBegin(**commandList, commandBuffer, marker);
         state.activeGpuProfileScopes[state.activeGpuProfileScopeDepth] = detail::ActiveGpuProfileScope{
             .queryPool = desc.queryPool,
@@ -1086,7 +1152,7 @@ namespace rachis::d3d12
 
         auto& active = state.activeGpuProfileScopes[state.activeGpuProfileScopeDepth - 1];
         const auto pool = std::static_pointer_cast<QueryPoolRecord>(active.owner);
-        (*commandList)->EndQuery(pool->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, active.endQueryIndex);
+        writeTimestampAndReadback(**commandList, *pool, active.endQueryIndex);
         debugMarkers.commitProfileEnd(**commandList, commandBuffer);
         active = {};
         --state.activeGpuProfileScopeDepth;
@@ -1250,7 +1316,6 @@ namespace rachis::d3d12
             .beginningOfPassWriteIndex = writes.beginningOfPassWriteIndex,
             .endOfPassWriteIndex = writes.endOfPassWriteIndex,
             .owner = *pool,
-            .heap = (*pool)->heap.Get(),
         };
     }
 
@@ -1262,7 +1327,9 @@ namespace rachis::d3d12
         if (prepared.beginningOfPassWriteIndex != timestampWriteUnused)
         {
             markPendingReserved(state.timestampWrites, prepared.queryPool, prepared.beginningOfPassWriteIndex);
-            commandList.EndQuery(prepared.heap, D3D12_QUERY_TYPE_TIMESTAMP, prepared.beginningOfPassWriteIndex);
+            writeTimestampAndReadback(commandList,
+                                      *std::static_pointer_cast<QueryPoolRecord>(prepared.owner),
+                                      prepared.beginningOfPassWriteIndex);
         }
         if (prepared.endOfPassWriteIndex != timestampWriteUnused)
         {
@@ -1286,7 +1353,7 @@ namespace rachis::d3d12
         if (active->endOfPassWriteIndex != timestampWriteUnused)
         {
             const auto pool = std::static_pointer_cast<QueryPoolRecord>(active->owner);
-            commandList.EndQuery(pool->heap.Get(), D3D12_QUERY_TYPE_TIMESTAMP, active->endOfPassWriteIndex);
+            writeTimestampAndReadback(commandList, *pool, active->endOfPassWriteIndex);
         }
         active.reset();
     }
