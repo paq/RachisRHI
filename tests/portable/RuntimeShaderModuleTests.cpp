@@ -244,7 +244,8 @@ namespace
                                                                const ColorTarget& target,
                                                                std::uint32_t row = targetSize / 2,
                                                                rachis::BufferHandle indirect = {},
-                                                               rachis::ClearColor clear = {0, 0, 0, 0})
+                                                               rachis::ClearColor clear = {0, 0, 0, 0},
+                                                               bool dispatchMesh = false)
     {
         auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
         REQUIRE(command.has_value());
@@ -273,7 +274,9 @@ namespace
                                  {.width = static_cast<float>(targetSize), .height = static_cast<float>(targetSize)})
                     .has_value());
         REQUIRE(device.setScissor(*command, {.width = targetSize, .height = targetSize}).has_value());
-        if (indirect.isValid())
+        if (dispatchMesh)
+            REQUIRE(device.dispatchMesh(*command, 1));
+        else if (indirect.isValid())
             REQUIRE(device.drawIndirect(
                 *command, {.argumentBuffer = indirect, .maxDrawCount = 2, .stride = 20, .drawIndexPrefix = true}));
         else
@@ -596,6 +599,53 @@ TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specializa
 }
 
 #if RACHIS_ENABLE_METAL
+TEST_CASE("Metal dispatches a runtime SPIR-V task and mesh shader with a shared payload", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    auto created = createDevice(DeviceDesc{.backend = Backend::metal});
+    REQUIRE(created);
+    auto& device = *created;
+    if (!rachis::test::requireCapabilities(device).taskShaders)
+        SKIP("The Metal GPU does not support task shaders.");
+    auto task = device.createShaderModule(spirvModule(ShaderStage::task, spirvBytes(spirv::task), "Task"));
+    if (!task)
+        FAIL(task.error().message);
+    auto mesh = device.createShaderModule(spirvModule(ShaderStage::mesh, spirvBytes(spirv::mesh), "Mesh"));
+    if (!mesh)
+        FAIL(mesh.error().message);
+    auto pixel = device.createShaderModule(spirvModule(ShaderStage::pixel, spirvBytes(spirv::pixel), "Pixel"));
+    REQUIRE(pixel);
+    const auto layout = createDerivedLayout(device, std::array{*task, *mesh, *pixel});
+    const std::array formats{ColorTargetState{.format = Format::rgba8Unorm}};
+    GraphicsPipelineDesc desc{.layout = layout.pipelineLayout,
+                              .pixelShader = *pixel,
+                              .taskShader = *task,
+                              .meshShader = *mesh,
+                              .cullMode = CullMode::none,
+                              .colorTargets = formats};
+    const std::array tooLarge{SpecializationConstant::makeUnsignedInt32(5, 0xffffffffU)};
+    desc.specializationConstants = tooLarge;
+    auto invalid = device.createGraphicsPipeline(desc);
+    REQUIRE_FALSE(invalid);
+    CHECK(invalid.error().code == ErrorCode::unsupported);
+    const std::array twoThreads{SpecializationConstant::makeUnsignedInt32(5, 2)};
+    desc.specializationConstants = twoThreads;
+    auto pipeline = device.createGraphicsPipeline(desc);
+    if (!pipeline)
+        FAIL(pipeline.error().message);
+    const std::array<float, 4> bias{};
+    const auto target = createColorTarget(device);
+    CHECK(near(
+        drawAndReadPixel(device, *pipeline, {}, std::as_bytes(std::span{bias}), target, targetSize / 2, {}, {}, true),
+        {0, 255, 0, 255}));
+    destroyColorTarget(device, target);
+    REQUIRE(device.destroyPipeline(*pipeline));
+    destroyLayout(device, layout);
+    REQUIRE(device.destroyShaderModule(*pixel));
+    REQUIRE(device.destroyShaderModule(*mesh));
+    REQUIRE(device.destroyShaderModule(*task));
+}
+
 TEST_CASE("Metal compiles a runtime SPIR-V ray query and reflects its acceleration structure",
           RACHIS_RUNTIME_SHADER_TAGS)
 {

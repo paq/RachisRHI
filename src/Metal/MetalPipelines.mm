@@ -1008,12 +1008,22 @@ namespace rachis::metal
         }
 
         [[nodiscard]] Status metalValidateWorkgroupSize(const ShaderWorkgroupSize& workgroup,
-                                                        const DeviceCapabilities& capabilities)
+                                                        const DeviceCapabilities& capabilities,
+                                                        ShaderStage stage = ShaderStage::compute)
         {
             if (workgroup.x == 0 || workgroup.y == 0 || workgroup.z == 0)
             {
-                return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
-                                                           "A compute pipeline requires a non-zero workgroup size."));
+                return std::unexpected(
+                    metalSelectionError(ErrorCode::invalidArgument, "Workgroup dimensions must be non-zero."));
+            }
+            if (stage == ShaderStage::task || stage == ShaderStage::mesh)
+            {
+                const auto limit = stage == ShaderStage::task ? capabilities.meshShader.maxTaskWorkgroupInvocations
+                                                              : capabilities.meshShader.maxMeshWorkgroupInvocations;
+                if (!metalWorkgroupFits(workgroup, limit))
+                    return std::unexpected(metalSelectionError(
+                        ErrorCode::unsupported, "The workgroup exceeds the Metal device's stage limit."));
+                return {};
             }
             const auto& limit = capabilities.limits.maxComputeWorkgroupSize;
             if (workgroup.x > limit[0] || workgroup.y > limit[1] || workgroup.z > limit[2] ||
@@ -1587,15 +1597,7 @@ namespace rachis::metal
             if (workgroupSize.has_value() && capabilities.meshShaders &&
                 (desc.stage == ShaderStage::task || desc.stage == ShaderStage::mesh))
             {
-                const auto limit = desc.stage == ShaderStage::task
-                                       ? capabilities.meshShader.maxTaskWorkgroupInvocations
-                                       : capabilities.meshShader.maxMeshWorkgroupInvocations;
-                if (!metalWorkgroupFits(*workgroupSize, limit))
-                {
-                    return std::unexpected(
-                        metalSelectionError(ErrorCode::unsupported,
-                                            "The shader-interface workgroup size exceeds the device's stage limits."));
-                }
+                return metalValidateWorkgroupSize(*workgroupSize, capabilities, desc.stage);
             }
             return {};
         }
@@ -2008,7 +2010,8 @@ namespace rachis::metal
             code.snapshot.workgroupSize = translation->workgroupSize;
             if (code.snapshot.workgroupSize.has_value())
             {
-                if (auto valid = metalValidateWorkgroupSize(*code.snapshot.workgroupSize, capabilities); !valid)
+                if (auto valid = metalValidateWorkgroupSize(*code.snapshot.workgroupSize, capabilities, desc.stage);
+                    !valid)
                 {
                     return std::unexpected(std::move(valid.error()));
                 }
@@ -2340,6 +2343,10 @@ namespace rachis::metal
                 return MTLFunctionTypeFragment;
             case ShaderStage::compute:
                 return MTLFunctionTypeKernel;
+            case ShaderStage::task:
+                return MTLFunctionTypeObject;
+            case ShaderStage::mesh:
+                return MTLFunctionTypeMesh;
             default:
                 return MTLFunctionTypeKernel;
             }
@@ -2404,19 +2411,22 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument,
                                         "A shader module requires exactly one stage, an entry point, and code."));
             }
+            const bool fromSpirv = desc.codeFormat == ShaderCodeFormat::spirv;
+            const bool supportedMeshStage =
+                fromSpirv && ((desc.stage == ShaderStage::mesh && capabilities.meshShaders) ||
+                              (desc.stage == ShaderStage::task && capabilities.taskShaders));
             if (desc.stage != ShaderStage::vertex && desc.stage != ShaderStage::pixel &&
-                desc.stage != ShaderStage::compute)
+                desc.stage != ShaderStage::compute && !supportedMeshStage)
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::unsupported,
-                    "Metal creates runtime shader modules for vertex, pixel, and compute shaders only."));
+                    "This Metal device and runtime shader format do not support the requested stage."));
             }
             auto defaults = rachis::detail::normalizeSpecializationConstants(desc.specializationConstants);
             if (!defaults)
             {
                 return std::unexpected(std::move(defaults.error()));
             }
-            const bool fromSpirv = desc.codeFormat == ShaderCodeFormat::spirv;
             auto code = fromSpirv ? metalPrepareSpirvShaderCode(desc, std::move(*defaults), capabilities)
                                   : metalPrepareSourceShaderCode(desc, std::move(*defaults), capabilities);
             if (!code)
@@ -3995,6 +4005,19 @@ namespace rachis::metal
             if (auto applied = metalApplyPipelineSpecialization(stages, desc.specializationConstants); !applied)
             {
                 return std::unexpected(std::move(applied.error()));
+            }
+        }
+        if (inputs->usesMesh)
+        {
+            for (const auto* stage : {&inputs->mesh, inputs->hasTask ? &inputs->task : nullptr})
+            {
+                if (stage && stage->snapshot.workgroupSize)
+                {
+                    if (auto valid = metalValidateWorkgroupSize(
+                            *stage->snapshot.workgroupSize, capabilities_, stage->snapshot.stage);
+                        !valid)
+                        return std::unexpected(std::move(valid.error()));
+                }
             }
         }
         if (auto interfaces = metalValidateGraphicsShaderInterfaces(*inputs, *locations); !interfaces)
