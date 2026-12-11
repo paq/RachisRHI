@@ -18,7 +18,8 @@ namespace rachis::detail
 
     [[nodiscard]] constexpr bool cubeBackingEnabled(const TextureDesc& desc) noexcept
     {
-        return desc.cubeCompatible.value_or(true) && cubeTextureShape(desc);
+        return !hasAny(desc.usage, TextureUsage::transientAttachment) && desc.cubeCompatible.value_or(true) &&
+               cubeTextureShape(desc);
     }
 
     [[nodiscard]] constexpr bool formatHasStencil(Format format) noexcept

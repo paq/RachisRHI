@@ -6205,8 +6205,9 @@ TEST_CASE("Portable rendering resolves a discarded multisample attachment into a
     auto device = createPortableDeviceOrSkip(spec);
     if (!device)
         SKIP("No graphics device is available.");
+    const bool transient = GENERATE(false, true);
     const bool depth = GENERATE(false, true);
-    CAPTURE(spec.name, depth);
+    CAPTURE(spec.name, depth, transient);
     const auto format = depth ? Format::d32Float : Format::rgba8Unorm;
     const auto mode = depth ? ResolveMode::minimum : ResolveMode::average;
     const auto properties = device->queryFormatProperties(format);
@@ -6216,7 +6217,11 @@ TEST_CASE("Portable rendering resolves a discarded multisample attachment into a
     const auto usage = depth ? TextureUsage::depthStencil : TextureUsage::renderTarget;
     const auto aspect = depth ? TextureAspect::depth : TextureAspect::color;
     const auto viewUsage = depth ? TextureViewUsage::depthStencil : TextureViewUsage::renderTarget;
-    auto source = device->createTexture({.width = 4, .height = 4, .sampleCount = 4, .format = format, .usage = usage});
+    auto source = device->createTexture({.width = 4,
+                                         .height = 4,
+                                         .sampleCount = 4,
+                                         .format = format,
+                                         .usage = transient ? usage | TextureUsage::transientAttachment : usage});
     auto target = device->createTexture(
         {.width = 8, .height = 8, .mipLevels = 2, .format = format, .usage = usage | TextureUsage::copySource});
     REQUIRE(source);
@@ -6255,9 +6260,31 @@ TEST_CASE("Portable rendering resolves a discarded multisample attachment into a
                                                                   .resolveMode = mode};
     else
         rendering.colorAttachments = colors;
+    if (transient)
+    {
+        auto invalid = rendering;
+        auto stored = colors;
+        if (depth)
+            invalid.depthStencilAttachment->depthStoreOperation = StoreOperation::store;
+        else
+        {
+            stored.front().storeOperation = StoreOperation::store;
+            invalid.colorAttachments = stored;
+        }
+        auto result = device->beginRendering(*cmd, invalid);
+        REQUIRE_FALSE(result);
+        CHECK(result.error().code == ErrorCode::invalidArgument);
+    }
     auto begun = device->beginRendering(*cmd, rendering);
     INFO((begun ? std::string{} : begun.error().message));
     REQUIRE(begun);
+    if (transient)
+    {
+        if (depth)
+            REQUIRE(device->clearDepthStencilAttachment(*cmd, DepthStencilClearAspect::depth, 0.75F, 0));
+        else
+            REQUIRE(device->clearColorAttachment(*cmd, 0, {0, 1, 0, 1}));
+    }
     REQUIRE(device->endRendering(*cmd));
     REQUIRE(device->textureBarrier(*cmd,
                                    {.texture = *target,
@@ -6283,6 +6310,7 @@ TEST_CASE("Portable rendering resolves a discarded multisample attachment into a
     REQUIRE(device->wait(*point));
     std::uint32_t pixel = 0;
     REQUIRE(device->readBuffer(*readback, 3 * copy.bytesPerRow + 12, std::as_writable_bytes(std::span{&pixel, 1})));
-    CHECK(pixel == (depth ? std::bit_cast<std::uint32_t>(0.25F) : 0xffff00ffU));
+    CHECK(pixel ==
+          (depth ? std::bit_cast<std::uint32_t>(transient ? 0.75F : 0.25F) : (transient ? 0xff00ff00U : 0xffff00ffU)));
     checkNoDiagnosticsErrors(*device);
 }

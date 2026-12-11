@@ -836,6 +836,9 @@ namespace rachis::vulkan
             const auto& request = operation.request;
             const auto& sourceDesc = operation.source.desc;
             const auto& destinationDesc = operation.destination.desc;
+            if (hasAny(sourceDesc.usage | destinationDesc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument, 0, "Transient textures resolve only within their rendering scope."});
             if (sourceDesc.format != destinationDesc.format ||
                 request.sourceSubresource.aspect != request.destinationSubresource.aspect)
             {

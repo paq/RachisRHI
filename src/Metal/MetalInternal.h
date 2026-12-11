@@ -642,6 +642,7 @@ namespace rachis::metal
 
     struct MetalRenderingAttachment final
     {
+        std::uint32_t slice = 0;
         __strong id<MTLTexture> texture;
         __strong id<MTLTexture> resolveTexture;
         ResolveMode resolveMode = ResolveMode::average;
@@ -657,6 +658,7 @@ namespace rachis::metal
 
     struct MetalRenderingScope final
     {
+        bool hasTransient = false;
         std::uint32_t width = 0;
         std::uint32_t height = 0;
         std::uint32_t sampleCount = 1;

@@ -1,4 +1,5 @@
 #include "Internal/VulkanGraphics.h"
+#include "Internal/TransientAttachment.h"
 
 #include "Common/VectorReserve.h"
 #include "Internal/PortableValidation.h"
@@ -1007,9 +1008,9 @@ namespace rachis::vulkan
             auto target = builder.resources.resolveRenderAttachment(handle);
             if (!target)
                 return std::unexpected(std::move(target.error()));
-            if (source.usage != target->usage || source.sampleCount <= 1 || target->sampleCount != 1 ||
-                source.format != target->format || source.width != target->width || source.height != target->height ||
-                source.layerCount != target->layerCount)
+            if (target->transient || source.usage != target->usage || source.sampleCount <= 1 ||
+                target->sampleCount != 1 || source.format != target->format || source.width != target->width ||
+                source.height != target->height || source.layerCount != target->layerCount)
                 return std::unexpected(Error{ErrorCode::invalidArgument,
                                              0,
                                              "Resolve views need matching formats, extents and layers, a multisampled "
@@ -1076,9 +1077,18 @@ namespace rachis::vulkan
             }
             rendering.attachments.push_back(view->keepAlive);
             rendering.attachments.push_back(view->textureKeepAlive);
+            if (view->transient)
+            {
+                rendering.hasTransient = true;
+                if (auto valid = detail::validateTransientActions(attachment.loadOperation, attachment.storeOperation);
+                    !valid)
+                    return valid;
+            }
             rendering.colorFormats.push_back(view->format);
             rendering.colorAttachments.push_back(
                 makeColorAttachmentInfo(attachment, view->view, view->format, builder.capabilities));
+            if (view->transient)
+                rendering.colorAttachments.back().storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             return attachResolveTarget(builder,
                                        *view,
                                        attachment.resolveView,
@@ -1199,6 +1209,12 @@ namespace rachis::vulkan
             }
             rendering.attachments.push_back(view->keepAlive);
             rendering.attachments.push_back(view->textureKeepAlive);
+            if (view->transient)
+            {
+                rendering.hasTransient = true;
+                if (auto valid = detail::validateTransientActions(attachment, view->format); !valid)
+                    return valid;
+            }
             rendering.depthStencilFormat = view->format;
             const auto info = makeDepthAttachmentInfo(attachment, view->view, builder.capabilities);
             if (detail::formatHasDepth(view->format))
@@ -1211,6 +1227,13 @@ namespace rachis::vulkan
                 stencilInfo.loadOp = vulkanLoadOp(attachment.stencilLoadOperation);
                 stencilInfo.storeOp = vulkanRenderingStoreOp(attachment.stencilStoreOperation, builder.capabilities);
                 rendering.stencilAttachment = stencilInfo;
+            }
+            if (view->transient)
+            {
+                if (rendering.depthAttachment)
+                    rendering.depthAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
+                if (rendering.stencilAttachment)
+                    rendering.stencilAttachment->storeOp = VK_ATTACHMENT_STORE_OP_DONT_CARE;
             }
             if (attachment.resolveView)
             {
@@ -2975,6 +2998,9 @@ namespace rachis::vulkan
         {
             return {};
         }
+        if (scope.hasTransient)
+            return std::unexpected(Error{
+                ErrorCode::unsupported, 0, "Changing the shading-rate image would end the transient rendering scope."});
         if (auto* retained = retainSink(commandBuffer); retained && source)
         {
             try

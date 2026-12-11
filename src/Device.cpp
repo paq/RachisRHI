@@ -1727,6 +1727,9 @@ namespace rachis
                     "Cannot query texture memory requirements on an invalid device.",
                 });
             }
+            if (hasAny(desc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::unsupported, 0, "Transient attachments use private, implementation-managed storage."});
             return backend_->queryTextureMemoryRequirements(desc);
         });
     }
@@ -1742,6 +1745,16 @@ namespace rachis
                     "Cannot create a texture on an invalid device.",
                 });
             }
+            if (hasAny(desc.usage, TextureUsage::transientAttachment) &&
+                ((desc.usage != (TextureUsage::renderTarget | TextureUsage::transientAttachment) &&
+                  desc.usage != (TextureUsage::depthStencil | TextureUsage::transientAttachment)) ||
+                 desc.dimension != TextureDimension::texture2D || desc.mipLevels != 1 || !desc.viewFormats.empty() ||
+                 desc.allocationFlags != ResourceAllocationFlag::none ||
+                 desc.residencyPriority != ResidencyPriority::automatic || desc.cubeCompatible.value_or(false)))
+                return std::unexpected(Error{ErrorCode::invalidArgument,
+                                             0,
+                                             "Transient attachments require a single-mip 2D color or depth/stencil "
+                                             "attachment with automatic allocation."});
             return backend_->createTexture(desc);
         });
     }
@@ -1757,6 +1770,9 @@ namespace rachis
                     "Cannot create a placed texture on an invalid device.",
                 });
             }
+            if (hasAny(desc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::unsupported, 0, "Transient attachments use private, implementation-managed storage."});
             return backend_->createPlacedTexture(placement, desc);
         });
     }
@@ -1772,6 +1788,9 @@ namespace rachis
                     "Cannot create a sparse texture on an invalid device.",
                 });
             }
+            if (hasAny(desc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::unsupported, 0, "Transient attachments use private, implementation-managed storage."});
             return backend_->createSparseTexture(desc);
         });
     }
@@ -2000,6 +2019,9 @@ namespace rachis
                     "Cannot create a shared texture on an invalid device.",
                 });
             }
+            if (hasAny(desc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::unsupported, 0, "Transient attachments use private, implementation-managed storage."});
             return backend_->createSharedTexture(desc);
         });
     }
@@ -2030,6 +2052,9 @@ namespace rachis
                     "Cannot import a shared texture into an invalid device.",
                 });
             }
+            if (hasAny(desc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::unsupported, 0, "Transient attachments use private, implementation-managed storage."});
             return backend_->importSharedTexture(handle, desc);
         });
     }

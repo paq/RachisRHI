@@ -655,6 +655,7 @@ namespace rachis
         depthStencil = 1U << 5U,
         shadingRateSource = 1U << 6U,
         storageWriteOnly = 1U << 7U,
+        transientAttachment = 1U << 8U,
     };
 
     [[nodiscard]] constexpr TextureUsage operator|(TextureUsage left, TextureUsage right) noexcept

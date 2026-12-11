@@ -1460,6 +1460,9 @@ namespace rachis::metal
                                                           const TextureResolve& resolve,
                                                           bool depthStencilFormat)
         {
+            if (hasAny(textures.sourceDesc.usage | textures.destinationDesc.usage, TextureUsage::transientAttachment))
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument, 0, "Transient textures resolve only within their rendering scope."});
             if (textures.sourceDesc.format != textures.destinationDesc.format ||
                 resolve.sourceSubresource.aspect != resolve.destinationSubresource.aspect)
             {

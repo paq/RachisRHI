@@ -462,6 +462,10 @@ Texture layout tracking is **always active**, even when `ValidationLevel::disabl
 
 ---
 
+## Transient attachments
+
+Add `TextureUsage::transientAttachment` (`RACHIS_TEXTURE_TRANSIENT_ATTACHMENT` in C) to a single-mip 2D render target or depth/stencil texture. Begin the pass with clear or discard and end with discard for every aspect present. Use a persistent single-sample resolve view to keep the result. Metal uses memoryless storage, Vulkan requests a transient attachment and prefers lazily allocated memory, and D3D12 uses device-local backing.
+
 ## Resolving multisampled attachments
 
 Set the attachment’s `resolveView` to a single-sample attachment view with the same format, mip extent, and layer count. Transition both views to the appropriate attachment layout before beginning the pass. Choose a supported `resolveMode` from `queryFormatProperties`. For depth or stencil, select the aspect with `resolveAspect`. The resolved view contains the result after `endRendering`. Use `StoreOperation::discard` when the source samples are no longer needed, or `store` to preserve them.

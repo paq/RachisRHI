@@ -2297,6 +2297,9 @@ namespace rachis::d3d12
         {
             return std::unexpected(std::move(destination.error()));
         }
+        if (hasAny((*source)->desc.usage | (*destination)->desc.usage, TextureUsage::transientAttachment))
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "Transient textures resolve only within their rendering scope."});
         auto prepared = prepareTextureResolve(*impl_->device, std::move(*source), std::move(*destination), resolve);
         if (!prepared)
         {
