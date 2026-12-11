@@ -1654,6 +1654,8 @@ extern "C"
             output->max_draw_indirect_count = capabilities->limits.maxDrawIndirectCount;
             output->independent_front_and_back_stencil_reference =
                 flag(capabilities->independentFrontAndBackStencilReference);
+            output->unclipped_depth = flag(capabilities->unclippedDepth);
+            output->attachmentless_sample_counts = bitsOf(capabilities->limits.attachmentlessSampleCounts);
             output->reserved2 = 0;
             return RACHIS_STATUS_OK;
         });
@@ -2666,10 +2668,29 @@ extern "C"
                     .stencilClearValue = value->stencil_clear_value,
                 };
             }
+            std::optional<rachis::AttachmentlessRenderingDesc> attachmentless;
+            const bool hasArea = desc->attachmentless_width != 0 || desc->attachmentless_height != 0 ||
+                                 desc->attachmentless_layer_count != 0 || desc->attachmentless_sample_count != 0;
+            if (hasArea && colors.empty() && !depthStencil.has_value())
+            {
+                attachmentless = rachis::AttachmentlessRenderingDesc{
+                    .width = desc->attachmentless_width,
+                    .height = desc->attachmentless_height,
+                    .layerCount = desc->attachmentless_layer_count == 0 ? 1U : desc->attachmentless_layer_count,
+                    .sampleCount = desc->attachmentless_sample_count == 0 ? 1U : desc->attachmentless_sample_count,
+                };
+            }
+            else if (hasArea)
+            {
+                return fail(error,
+                            RACHIS_STATUS_INVALID_ARGUMENT,
+                            "attachmentless rendering fields must be zero when the pass has attachments");
+            }
             return result(error,
                           device->native.beginRendering(*commandBuffer,
                                                         rachis::RenderingDesc{.colorAttachments = colors,
-                                                                              .depthStencilAttachment = depthStencil}));
+                                                                              .depthStencilAttachment = depthStencil,
+                                                                              .attachmentless = attachmentless}));
         });
     }
 
@@ -3463,9 +3484,9 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported graphics pipeline descriptor");
             }
-            if (!validArray(desc->color_targets, desc->color_target_count) || desc->color_target_count == 0 ||
-                desc->color_target_count > 8 || desc->topology > RACHIS_TOPOLOGY_TRIANGLE_STRIP ||
-                desc->cull_mode > RACHIS_CULL_BACK)
+            if (!validArray(desc->color_targets, desc->color_target_count) || desc->color_target_count > 8 ||
+                desc->topology > RACHIS_TOPOLOGY_TRIANGLE_STRIP || desc->cull_mode > RACHIS_CULL_BACK ||
+                desc->depth_clamp_enabled > 1)
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid graphics pipeline descriptor");
             }
@@ -3636,8 +3657,10 @@ extern "C"
                     .topology = static_cast<rachis::PrimitiveTopology>(desc->topology),
                     .stripIndexFormat = stripIndexFormat,
                     .cullMode = static_cast<rachis::CullMode>(desc->cull_mode),
+                    .depthClipEnabled = desc->depth_clamp_enabled == 0,
                     .colorTargets = colorTargets,
                     .depthStencil = depthStencil,
+                    .sampleCount = desc->sample_count == 0 ? 1U : desc->sample_count,
                     .label = optionalString(desc->label),
                     .specializationConstants = specializationConstants,
                 });

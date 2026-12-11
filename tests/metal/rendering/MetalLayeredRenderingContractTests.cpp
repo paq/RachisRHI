@@ -298,8 +298,8 @@ TEST_CASE("Metal reports exact view-index and layer limits and rejects unmapped 
         .depthClipEnabled = false,
         .colorTargets = colorTargets,
     });
-    REQUIRE_FALSE(unclipped);
-    CHECK(unclipped.error().code == rachis::ErrorCode::unsupported);
+    REQUIRE(unclipped);
+    REQUIRE(device.destroyPipeline(*unclipped));
 
     auto conservative = device.createGraphicsPipeline({
         .layout = *layout,

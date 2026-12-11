@@ -123,6 +123,17 @@ namespace rachis
         std::uint32_t stencilClearValue = 0;
     };
 
+    // The render area of a pass with no color or depth-stencil attachment, whose draws write only through storage
+    // resources. sampleCount must be in DeviceLimits::attachmentlessSampleCounts and match the pipelines bound
+    // in the pass.
+    struct AttachmentlessRenderingDesc final
+    {
+        std::uint32_t width = 0;
+        std::uint32_t height = 0;
+        std::uint32_t layerCount = 1;
+        std::uint32_t sampleCount = 1;
+    };
+
     struct RenderingDesc final
     {
         std::span<const ColorAttachment> colorAttachments = {};
@@ -130,6 +141,9 @@ namespace rachis
         std::optional<PassTimestampWrites> timestampWrites = {};
 
         std::uint32_t viewMask = 0;
+
+        // Required when the pass has no attachment, and must be empty when it has one.
+        std::optional<AttachmentlessRenderingDesc> attachmentless = {};
     };
 
     struct Viewport final

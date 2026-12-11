@@ -2673,6 +2673,10 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
+            if (auto valid = detail::validateAttachmentlessPipeline(desc, backend_->capabilities()); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
             return backend_->createGraphicsPipeline(desc);
         });
     }
@@ -2708,6 +2712,10 @@ namespace rachis
                 });
             }
             if (auto valid = detail::validateVertexInputAlignment(desc.vertexBuffers); !valid)
+            {
+                return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
+            }
+            if (auto valid = detail::validateAttachmentlessPipeline(desc, backend_->capabilities()); !valid)
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
@@ -3123,6 +3131,10 @@ namespace rachis
                 !unconditional)
             {
                 return unconditional;
+            }
+            if (auto area = detail::validateRenderingArea(desc, backend_->capabilities()); !area)
+            {
+                return area;
             }
             return backend_->beginRendering(*commandBuffer.backend_, desc);
         });

@@ -267,7 +267,7 @@ TEST_CASE("Metal rendering rejects nested scopes, compute queues, and unsupporte
 
     auto empty = device.beginRendering(*command, {});
     REQUIRE_FALSE(empty);
-    CHECK(empty.error().code == rachis::ErrorCode::invalidState);
+    CHECK(empty.error().code == rachis::ErrorCode::invalidArgument);
 }
 
 TEST_CASE("Metal offscreen triangle, scissor, front-face cull, load/store, blend, and clears match GPU readback",

@@ -264,6 +264,95 @@ namespace rachis::detail
         return {};
     }
 
+    [[nodiscard]] inline Status validateRenderingArea(const RenderingDesc& desc, const DeviceCapabilities& capabilities)
+    {
+        const bool hasAttachment = !desc.colorAttachments.empty() || desc.depthStencilAttachment.has_value();
+        if (hasAttachment)
+        {
+            if (desc.attachmentless.has_value())
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A rendering scope with attachments takes its area from them and cannot also describe an "
+                    "attachmentless area.",
+                });
+            }
+            return {};
+        }
+        if (!desc.attachmentless.has_value())
+        {
+            // Capture-only stream output has no raster area.
+            if (capabilities.streamOutputRasterizationDisable && !desc.timestampWrites && desc.viewMask == 0)
+            {
+                return {};
+            }
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "A rendering scope with no color or depth-stencil attachment requires RenderingDesc::attachmentless.",
+            });
+        }
+        const auto& area = *desc.attachmentless;
+        if (desc.viewMask != 0)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "Multiview rendering requires attachments.",
+            });
+        }
+        const auto& limits = capabilities.limits;
+        if (area.width == 0 || area.height == 0 || area.width > limits.maxTextureDimension2D ||
+            area.height > limits.maxTextureDimension2D || area.layerCount == 0 ||
+            area.layerCount > limits.maxFramebufferLayers)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "An attachmentless rendering area requires a non-zero extent within maxTextureDimension2D and a layer "
+                "count from 1 to maxFramebufferLayers.",
+            });
+        }
+        if (area.sampleCount != 1 && area.sampleCount != 2 && area.sampleCount != 4 && area.sampleCount != 8)
+        {
+            return std::unexpected(Error{
+                ErrorCode::invalidArgument,
+                0,
+                "An attachmentless rendering sample count must be 1, 2, 4, or 8.",
+            });
+        }
+        if (!supportsSampleCount(limits.attachmentlessSampleCounts, area.sampleCount))
+        {
+            return std::unexpected(Error{
+                ErrorCode::unsupported,
+                0,
+                "The device cannot rasterize an attachmentless rendering scope at this sample count.",
+            });
+        }
+        return {};
+    }
+
+    // A pipeline with no color target or depth-stencil format rasterizes in an attachmentless rendering scope, at
+    // a sample count the device reports for one.
+    [[nodiscard]] inline Status validateAttachmentlessPipeline(const GraphicsPipelineDesc& desc,
+                                                               const DeviceCapabilities& capabilities)
+    {
+        const bool hasAttachment = !desc.colorTargets.empty() || desc.depthStencil.format != Format::unknown;
+        const bool validSampleCount =
+            desc.sampleCount == 1 || desc.sampleCount == 2 || desc.sampleCount == 4 || desc.sampleCount == 8;
+        if (hasAttachment || !validSampleCount ||
+            supportsSampleCount(capabilities.limits.attachmentlessSampleCounts, desc.sampleCount))
+        {
+            return {};
+        }
+        return std::unexpected(Error{
+            ErrorCode::unsupported,
+            0,
+            "The device cannot rasterize a pipeline with no attachment at this sample count.",
+        });
+    }
+
     [[nodiscard]] inline Status validateViewports(std::span<const Viewport> viewports,
                                                   std::uint32_t maxViewports,
                                                   ErrorCode countExceededCode = ErrorCode::invalidArgument)

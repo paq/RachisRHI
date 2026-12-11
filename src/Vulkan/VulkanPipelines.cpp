@@ -1983,8 +1983,6 @@ namespace rachis::vulkan
     {
         const bool withinAttachmentAndVertexBufferLimits =
             desc.colorTargets.size() <= maxColorAttachments && desc.vertexBuffers.size() <= maxVertexBuffers;
-        const bool hasOutput = !desc.streamOutputEntries.empty() || !desc.colorTargets.empty() ||
-                               desc.depthStencil.format != Format::unknown;
         const bool validSampleCount =
             desc.sampleCount == 1 || desc.sampleCount == 2 || desc.sampleCount == 4 || desc.sampleCount == 8;
         const auto activeSampleMask = validSampleCount ? (1U << desc.sampleCount) - 1U : 0U;
@@ -2002,11 +2000,10 @@ namespace rachis::vulkan
             !desc.depthStencil.depthBoundsTestEnabled || desc.depthStencil.format != Format::unknown;
         const bool validLogicOperation =
             !desc.logicOperation.has_value() || isValidLogicOperation(*desc.logicOperation);
-        if (!withinAttachmentAndVertexBufferLimits || !hasOutput || !validMultisampleState ||
-            !isValidFillMode(desc.fillMode) || !isValidConservativeRasterizationMode(desc.conservativeRasterization) ||
-            !withinClipAndCullDistanceLimits || !validDepthBias || !depthBoundsHaveDepthTarget ||
-            !validLogicOperation || !isContiguousViewMask(desc.viewMask) ||
-            !isValidPipelineCachePolicy(desc.cachePolicy))
+        if (!withinAttachmentAndVertexBufferLimits || !validMultisampleState || !isValidFillMode(desc.fillMode) ||
+            !isValidConservativeRasterizationMode(desc.conservativeRasterization) || !withinClipAndCullDistanceLimits ||
+            !validDepthBias || !depthBoundsHaveDepthTarget || !validLogicOperation ||
+            !isContiguousViewMask(desc.viewMask) || !isValidPipelineCachePolicy(desc.cachePolicy))
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,

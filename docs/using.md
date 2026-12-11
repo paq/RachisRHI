@@ -11,6 +11,12 @@
 
 ---
 
+## Attachmentless rasterization and depth clamp
+
+For a pass that writes storage resources, set `RenderingDesc::attachmentless` to the render width, height, layer count, and sample count. Use a graphics pipeline with empty color targets, an unknown depth format, and the same sample count. Query `DeviceLimits::attachmentlessSampleCounts` before choosing a multisample count. MoltenVK supports single-sample coverage on this path.
+
+Set `GraphicsPipelineDesc::depthClipEnabled` to false to clamp out-of-range depth when `DeviceCapabilities::unclippedDepth` is true. In the C API the corresponding fields are `depth_clamp_enabled` and `unclipped_depth`.
+
 ## CMake targets
 
 An installed Rachis package (`find_package(Rachis 0.7 CONFIG REQUIRED)`) exports the following targets:

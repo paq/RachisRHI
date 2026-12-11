@@ -3007,6 +3007,9 @@ namespace rachis::vulkan
             {
                 capabilities.limits.maxFramebufferLayers = std::max(1U, limits.maxFramebufferLayers);
             }
+            // MoltenVK dynamic rendering produces single-sample coverage without attachments.
+            capabilities.limits.attachmentlessSampleCounts =
+                record.moltenVk ? SampleCountMask::x1 : sampleMask(limits.framebufferNoAttachmentsSampleCounts);
             const auto maxDimension =
                 std::max({limits.maxImageDimension1D, limits.maxImageDimension2D, limits.maxImageDimension3D});
             capabilities.limits.maxTextureMipLevels =

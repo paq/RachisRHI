@@ -2724,6 +2724,7 @@ if(rachis_build_tests)
         tests/portable/PortableCompressedAndDepth16ContractTests.cpp
         tests/portable/PortableViewFormatContractTests.cpp
         tests/portable/PortablePipelineRelaxationContractTests.cpp
+        tests/portable/PortableAttachmentlessDepthClampContractTests.cpp
         tests/portable/GeneratedShaderInterfaceTests.cpp
         tests/portable/RuntimeShaderModuleTests.cpp
         tests/vulkan/binding/VulkanBindingContractTests.cpp
@@ -3043,6 +3044,7 @@ if(rachis_build_tests)
             tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/PortablePipelineRelaxationContractTests.cpp
+            tests/portable/PortableAttachmentlessDepthClampContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/binding/VulkanBindingContractTests.cpp
@@ -3217,6 +3219,7 @@ if(rachis_build_tests)
             tests/portable/PortableCompressedAndDepth16ContractTests.cpp
             tests/portable/PortableViewFormatContractTests.cpp
             tests/portable/PortablePipelineRelaxationContractTests.cpp
+            tests/portable/PortableAttachmentlessDepthClampContractTests.cpp
             tests/portable/GeneratedShaderInterfaceTests.cpp
             tests/portable/RuntimeShaderModuleTests.cpp
             tests/vulkan/internals/VulkanCachingAndRetentionContractTests.cpp
@@ -3373,6 +3376,31 @@ if(rachis_build_tests)
             SOURCE tests/shaders/CubeViewSample.hlsl
             ENTRY sampleCubeFaces
             STAGE compute
+            REFLECT)
+        # Shaders for PortableAttachmentlessDepthClampContractTests.cpp.
+        rachis_add_shader(RachisRHITests
+            NAME AttachmentlessFullscreenVertex
+            SOURCE tests/shaders/AttachmentlessDepthClamp.hlsl
+            ENTRY fullscreenVertex
+            STAGE vertex
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME AttachmentlessCountFragmentPixel
+            SOURCE tests/shaders/AttachmentlessCount.hlsl
+            ENTRY countFragmentPixel
+            STAGE pixel
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME DepthClampOnlyPixel
+            SOURCE tests/shaders/AttachmentlessDepthClamp.hlsl
+            ENTRY depthOnlyPixel
+            STAGE pixel
+            REFLECT)
+        rachis_add_shader(RachisRHITests
+            NAME DepthClampOutsideRangeVertex
+            SOURCE tests/shaders/AttachmentlessDepthClamp.hlsl
+            ENTRY outsideDepthRangeVertex
+            STAGE vertex
             REFLECT)
         rachis_add_shader(RachisRHITests
             NAME TexelLoad

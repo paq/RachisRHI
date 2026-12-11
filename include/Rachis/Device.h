@@ -236,6 +236,9 @@ namespace rachis
         std::uint32_t maxCullDistances = 0;
         std::uint32_t maxCombinedClipAndCullDistances = 0;
         std::uint32_t maxDrawIndirectCount = std::numeric_limits<std::uint32_t>::max();
+
+        // Sample counts a rendering scope with no attachment (RenderingDesc::attachmentless) can rasterize at.
+        SampleCountMask attachmentlessSampleCounts = SampleCountMask::none;
     };
 
     struct SubgroupCapabilities final
