@@ -155,7 +155,7 @@ TEST_CASE("compute dispatch writes an immutable storage binding and survives log
     auto vertexShader = device.createShaderModule(rachis::ShaderModuleDesc{
         .stage = rachis::ShaderStage::vertex,
         .bytecode = bytecode,
-        .shaderInterface = {},
+        .shaderInterface = {.bindings = rachis::test::computeWriteShaderInterface().bindings},
     });
     REQUIRE(vertexShader.has_value());
     CHECK_FALSE(device

@@ -93,6 +93,15 @@ TEST_CASE("shader interfaces validate portable layouts before native pipeline cr
     REQUIRE(shader.has_value());
 
     computeBindings[0].type = rachis::ShaderResourceType::sampledTexture;
+    const auto mismatched =
+        device.createShaderModule({.stage = rachis::ShaderStage::compute,
+                                   .bytecode = computeBytecode,
+                                   .entryPoint = "main",
+                                   .shaderInterface = {.bindings = computeBindings,
+                                                       .pushConstants = computePushConstants,
+                                                       .workgroupSize = rachis::ShaderWorkgroupSize{64, 1, 1}}});
+    REQUIRE_FALSE(mismatched);
+    CHECK(mismatched.error().code == rachis::ErrorCode::invalidArgument);
     computePushConstants[0] = {.offset = 4, .size = sizeof(std::uint32_t)};
 
     CHECK_FALSE(device

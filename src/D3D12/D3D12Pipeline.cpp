@@ -580,12 +580,105 @@ namespace rachis::d3d12
             return record;
         }
 
-        [[nodiscard]] Status validateDrawIndexBytecode(std::span<const std::byte> bytecode,
-                                                       std::string_view entryPoint,
-                                                       bool declared)
+        [[nodiscard]] bool dxilBindingTypeMatches(const dxil_resources::DxilResourceRange& range,
+                                                  ShaderResourceType type) noexcept
         {
-            return dxil::validateDrawIndexDeclaration(
-                bytecode, drawIndexRegister, drawIndexRegisterSpace, declared, entryPoint);
+            using namespace dxil_resources;
+            switch (type)
+            {
+            case ShaderResourceType::uniformBuffer:
+                return range.type == dxilConstantBufferType;
+            case ShaderResourceType::sampler:
+                return range.type == dxilSamplerType;
+            case ShaderResourceType::readOnlyStorageBuffer:
+                return range.type == 4 || range.type == 5;
+            case ShaderResourceType::storageBuffer:
+                return range.type >= 7 && range.type <= 9;
+            case ShaderResourceType::accelerationStructure:
+                return range.type == 3 && (range.kind == 0 || range.kind == 16);
+            case ShaderResourceType::sampledTexture:
+                return range.type == 3 && range.kind != 16;
+            case ShaderResourceType::storageTexture:
+                return range.type == 6 && range.kind != 17 && range.kind != 18;
+            case ShaderResourceType::minMipFeedback:
+            case ShaderResourceType::mipRegionUsedFeedback:
+                return range.type == 6 && (range.kind == 0 || range.kind == 17 || range.kind == 18);
+            }
+            return false;
+        }
+
+        [[nodiscard]] Result<std::vector<D3D12RegisterRemap>> packedShaderRemaps(
+            std::vector<ShaderBindingRequirement> bindings)
+        {
+            std::ranges::sort(bindings, {}, &ShaderBindingRequirement::binding);
+            std::array<std::array<std::uint64_t, 4>, maxBindingSets> nextRegister{};
+            std::vector<D3D12RegisterRemap> remaps;
+            for (const auto& binding : bindings)
+            {
+                auto& next = nextRegister[binding.set][shaderResourceClass(binding.type)];
+                const auto base = std::max<std::uint64_t>(binding.binding, next);
+                if (base > std::numeric_limits<std::uint32_t>::max() ||
+                    (binding.count != unboundedBindingCount &&
+                     base + binding.count - 1 > std::numeric_limits<std::uint32_t>::max()))
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "The packed shader register range overflows."});
+                if (base != binding.binding)
+                    remaps.push_back({binding.set, binding.binding, static_cast<std::uint32_t>(base)});
+                next = base + binding.count;
+            }
+            return remaps;
+        }
+
+        [[nodiscard]] Status validateDxilInterface(std::span<const std::byte> bytecode,
+                                                   std::string_view entryPoint,
+                                                   ShaderStage stage,
+                                                   const ShaderInterfaceRecord& declared,
+                                                   const std::vector<D3D12RegisterRemap>* layoutRemaps = nullptr)
+        {
+            auto drawIndex = dxil::validateDrawIndexDeclaration(
+                bytecode, drawIndexRegister, drawIndexRegisterSpace, declared.drawIndex, entryPoint);
+            if (!drawIndex || !dxil::isContainer(bytecode))
+                return drawIndex;
+            auto ranges = dxil::entryResourceRanges(bytecode, entryPoint);
+            if (!ranges)
+                return std::unexpected(std::move(ranges.error()));
+            std::vector<D3D12RegisterRemap> stageRemaps;
+            if (!layoutRemaps)
+            {
+                auto packed = packedShaderRemaps(declared.bindings);
+                if (!packed)
+                    return std::unexpected(std::move(packed.error()));
+                stageRemaps = std::move(*packed);
+                layoutRemaps = &stageRemaps;
+            }
+            for (const auto& range : *ranges)
+            {
+                if (range.type == dxil_resources::dxilConstantBufferType &&
+                    ((hasAny(stage, ShaderStage::allRayTracing) && range.space >= maxBindingSets) ||
+                     (range.space == pushConstantRegisterSpace && range.lowerBound == pushConstantRegister) ||
+                     (range.space == drawIndexRegisterSpace && range.lowerBound == drawIndexRegister) ||
+                     (declared.shaderRecordConstants && range.space == declared.shaderRecordConstants->registerSpace &&
+                      range.lowerBound == declared.shaderRecordConstants->shaderRegister)))
+                    continue;
+                const auto match = std::ranges::find_if(declared.bindings, [&](const auto& binding) {
+                    const auto mapped = std::ranges::find_if(*layoutRemaps, [&](const auto& remap) {
+                        return remap.set == binding.set && remap.binding == binding.binding;
+                    });
+                    const auto base = mapped == layoutRemaps->end() ? binding.binding : mapped->shaderRegister;
+                    return range.space == binding.set && range.lowerBound >= base &&
+                           range.upperBound >= range.lowerBound &&
+                           (binding.count == unboundedBindingCount ||
+                            static_cast<std::uint64_t>(range.upperBound) - base < binding.count) &&
+                           dxilBindingTypeMatches(range, binding.type);
+                });
+                if (match == declared.bindings.end())
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument,
+                              0,
+                              "The shader interface omits or mismatches an active DXIL resource at register " +
+                                  std::to_string(range.lowerBound) + ", space " + std::to_string(range.space) + "."});
+            }
+            return {};
         }
 
         [[nodiscard]] Status validateVertexInputBytecode(ShaderStage stage,
@@ -1577,6 +1670,13 @@ namespace rachis::d3d12
         Status validateShaderInterface(const ShaderModuleRecord& shader, const PipelineLayoutRecord& layout)
         {
             const auto& shaderInterface = shader.shaderInterface;
+            if (!shader.spirv && !layout.remaps.empty() && shader.bytecode)
+            {
+                auto valid = validateDxilInterface(
+                    *shader.bytecode, shader.entryPoint, shader.stage, shaderInterface, &layout.remaps);
+                if (!valid)
+                    return valid;
+            }
             for (const auto& binding : shaderInterface.bindings)
             {
                 if (binding.set >= layout.slots.size())
@@ -2729,8 +2829,8 @@ namespace rachis::d3d12
                             "values.",
                         });
                     }
-                    if (auto drawIndex = validateDrawIndexBytecode(
-                            foundEntry->bytecode, stage.entryPoint, stage.shaderInterface.drawIndex);
+                    if (auto drawIndex = validateDxilInterface(
+                            foundEntry->bytecode, stage.entryPoint, stage.stage, stage.shaderInterface);
                         !drawIndex)
                     {
                         return std::unexpected(std::move(drawIndex.error()));
@@ -2814,21 +2914,10 @@ namespace rachis::d3d12
             }
             // Module compilation sees only the active bindings. Pipeline creation accounts for entries from other
             // stages.
-            std::array<std::array<std::uint64_t, 4>, maxBindingSets> nextRegister{};
-            std::vector<D3D12RegisterRemap> remaps;
-            for (const auto& binding : reflection->bindings)
-            {
-                auto& next = nextRegister[binding.set][shaderResourceClass(binding.type)];
-                const auto base = std::max<std::uint64_t>(binding.binding, next);
-                if (base > std::numeric_limits<std::uint32_t>::max() ||
-                    (binding.count != unboundedBindingCount &&
-                     base + binding.count - 1 > std::numeric_limits<std::uint32_t>::max()))
-                    return std::unexpected(
-                        Error{ErrorCode::invalidArgument, 0, "The packed shader register range overflows."});
-                if (base != binding.binding)
-                    remaps.push_back({binding.set, binding.binding, static_cast<std::uint32_t>(base)});
-                next = base + binding.count;
-            }
+            auto packed = packedShaderRemaps(reflection->bindings);
+            if (!packed)
+                return std::unexpected(std::move(packed.error()));
+            auto remaps = std::move(*packed);
             auto dxil = compileSpirvToDxil(reflection->words,
                                            reflection->entryPoint,
                                            desc.stage,
@@ -2911,7 +3000,7 @@ namespace rachis::d3d12
         if (!hasLibrary)
         {
             if (auto drawIndex =
-                    validateDrawIndexBytecode(desc.bytecode, desc.entryPoint, record->shaderInterface.drawIndex);
+                    validateDxilInterface(desc.bytecode, desc.entryPoint, desc.stage, record->shaderInterface);
                 !drawIndex)
             {
                 return std::unexpected(std::move(drawIndex.error()));
@@ -2950,7 +3039,7 @@ namespace rachis::d3d12
             });
         }
         if (auto drawIndex =
-                validateDrawIndexBytecode(foundEntry->bytecode, desc.entryPoint, record->shaderInterface.drawIndex);
+                validateDxilInterface(foundEntry->bytecode, desc.entryPoint, desc.stage, record->shaderInterface);
             !drawIndex)
         {
             return std::unexpected(std::move(drawIndex.error()));

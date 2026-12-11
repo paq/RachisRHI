@@ -1504,3 +1504,20 @@ TEST_CASE("Shader interface reflection rejects resources outside binding sets 0 
     REQUIRE_FALSE(d3d12.has_value());
     CHECK(d3d12.error().find("binding set 4") != std::string::npos);
 }
+
+TEST_CASE("Optimized SPIR-V restores active bindings and removes dead source bindings",
+          "[size:small][rhi][tooling][shader-interface]")
+{
+    rachis::shader_tool::ReflectedInterface reflected;
+    reflected.bindings.push_back({.name = "unusedTexture", .set = 0, .binding = 8, .type = "sampledTexture"});
+    reflected.dataResources.push_back({.name = "unusedBuffer", .set = 0, .binding = 9});
+    auto result = rachis::shader_tool::reconcileSpirvInterface(
+        reflected, computeModuleWithGroupedBlock(), "main", InterfaceStage::compute);
+    INFO((result ? std::string{} : result.error()));
+    REQUIRE(result);
+    REQUIRE(reflected.bindings.size() == 1);
+    CHECK(reflected.bindings.front().binding == 3);
+    CHECK(reflected.bindings.front().type == "uniformBuffer");
+    REQUIRE(reflected.blocks.size() == 1);
+    CHECK(reflected.blocks.front().resource.binding == 3);
+}

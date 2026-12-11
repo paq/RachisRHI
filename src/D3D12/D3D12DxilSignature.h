@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Internal/DxilResourceRanges.h"
 #include "Internal/StageLinkage.h"
 #include "Rachis/Error.h"
 
@@ -760,6 +761,74 @@ namespace rachis::d3d12::dxil
         }
 
     } // namespace signature_detail
+
+    [[nodiscard]] inline Result<std::vector<dxil_resources::DxilResourceRange>> entryResourceRanges(
+        std::span<const std::byte> bytecode, std::string_view entryPoint)
+    {
+        using namespace signature_detail;
+        auto part = findPart(bytecode, fourCC('P', 'S', 'V', '0'));
+        if (!part)
+            return std::unexpected(std::move(part.error()));
+        if (part->has_value())
+        {
+            auto ranges = dxil_resources::dxilResourceRanges(bytecode);
+            if (!ranges)
+                return std::unexpected(Error{ErrorCode::invalidArgument, 0, std::move(ranges.error())});
+            return std::move(*ranges);
+        }
+        auto library = runtimeData(bytecode);
+        if (!library)
+            return std::unexpected(std::move(library.error()));
+        std::vector<dxil_resources::DxilResourceRange> ranges;
+        if (!library->has_value())
+            return ranges;
+        const auto& data = **library;
+        for (std::uint32_t i = 0; i < data.functions.count; ++i)
+        {
+            const auto function = data.functions.record(i);
+            if (entryPoint != cStringAt(data.strings, readU32(function, 0)) &&
+                entryPoint != cStringAt(data.strings, readU32(function, 4)))
+                continue;
+            const auto reference = readU32(function, 8);
+            if (reference == runtimeDataNullReference)
+                continue;
+            const auto words = data.indices.size() / 4;
+            if (reference >= words)
+                return std::unexpected(malformed("has an invalid RDAT function resource list"));
+            const auto count = readU32(data.indices, std::size_t{reference} * 4);
+            if (count > words - reference - 1)
+                return std::unexpected(malformed("has a truncated RDAT function resource list"));
+            for (std::uint32_t j = 0; j < count; ++j)
+            {
+                const auto id = readU32(data.indices, (std::size_t{reference} + 1 + j) * 4);
+                if (id >= data.resources.count)
+                    return std::unexpected(malformed("has an invalid RDAT resource index"));
+                const auto resource = data.resources.record(id);
+                const auto cls = readU32(resource, 0);
+                const auto kind = readU32(resource, 4);
+                std::uint32_t type = 0;
+                switch (cls)
+                {
+                case 0:
+                    type = kind == 11 ? 4U : kind == 12 ? 5U : 3U;
+                    break;
+                case 1:
+                    type = kind == 11 ? 7U : kind == 12 ? 8U : 6U;
+                    break;
+                case 2:
+                    type = dxil_resources::dxilConstantBufferType;
+                    break;
+                case 3:
+                    type = dxil_resources::dxilSamplerType;
+                    break;
+                default:
+                    return std::unexpected(malformed("has an unknown RDAT resource class"));
+                }
+                ranges.push_back({type, readU32(resource, 12), readU32(resource, 16), readU32(resource, 20), kind});
+            }
+        }
+        return ranges;
+    }
 
     [[nodiscard]] inline Result<std::optional<bool>> libraryBindsConstantBuffer(std::span<const std::byte> container,
                                                                                 std::string_view entryPoint,
