@@ -407,7 +407,8 @@ namespace rachis::vulkan
                                    queues_.presentCompletion,
                                    record_.report.khrSwapchainMaintenance1,
                                    queues_.presentWaitEnabled,
-                                   capabilities_.swapchainViewFormats);
+                                   capabilities_.swapchainViewFormats,
+                                   record_.report.googleDisplayTiming && record_.calibratedTimestamps);
         }
         return initialized;
     }
@@ -2631,6 +2632,14 @@ namespace rachis::vulkan
             return std::unexpected(std::move(blocked.error()));
         }
         return swapchains_.queryFrameTiming(swapchain);
+    }
+
+    Result<SwapchainPresentTimings> VulkanDevice::querySwapchainPresentTimings(
+        SwapchainHandle swapchain, std::uint64_t firstSequence, const detail::PresentTimingSink& records) const
+    {
+        if (auto active = requireActive(); !active)
+            return std::unexpected(std::move(active.error()));
+        return swapchains_.queryPresentTimings(swapchain, firstSequence, records);
     }
 
     Result<QueryPoolHandle> VulkanDevice::createTimestampQueryPool(const TimestampQueryPoolDesc& desc)

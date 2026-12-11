@@ -375,6 +375,10 @@ namespace rachis::vulkan
         [[nodiscard]] Result<SwapchainPresentationInfo> querySwapchainPresentation(
             SwapchainHandle swapchain) const override;
         [[nodiscard]] Result<SwapchainFrameTiming> querySwapchainFrameTiming(SwapchainHandle swapchain) const override;
+        [[nodiscard]] Result<SwapchainPresentTimings> querySwapchainPresentTimings(
+            SwapchainHandle swapchain,
+            std::uint64_t firstSequence,
+            const detail::PresentTimingSink& records) const override;
         [[nodiscard]] Result<QueryPoolHandle> createTimestampQueryPool(const TimestampQueryPoolDesc& desc) override;
         [[nodiscard]] Status readQueryResults(QueryPoolHandle queryPool,
                                               std::uint32_t firstQuery,

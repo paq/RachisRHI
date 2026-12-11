@@ -1991,6 +1991,10 @@ namespace rachis::vulkan
                                     const std::vector<VkExtensionProperties>& extensions) noexcept
         {
             report.khrSwapchain = hasExtension(extensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+#if defined(__linux__) && defined(VK_GOOGLE_display_timing)
+            report.googleDisplayTiming =
+                report.khrSwapchain && hasExtension(extensions, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+#endif
             report.khrSwapchainMutableFormat = hasExtension(extensions, "VK_KHR_swapchain_mutable_format");
             report.khrPortabilitySubset = hasExtension(extensions, "VK_KHR_portability_subset");
             report.khrSwapchainMaintenance1 = hasExtension(extensions, "VK_KHR_swapchain_maintenance1");
@@ -2486,6 +2490,9 @@ namespace rachis::vulkan
         {
             std::vector<const char*> names;
             appendIf(names, record.report.khrSwapchain, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+#ifdef VK_GOOGLE_display_timing
+            appendIf(names, record.report.googleDisplayTiming, VK_GOOGLE_DISPLAY_TIMING_EXTENSION_NAME);
+#endif
             appendIf(names,
                      record.report.khrSwapchain && record.report.khrSwapchainMutableFormat,
                      "VK_KHR_swapchain_mutable_format");

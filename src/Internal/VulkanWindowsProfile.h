@@ -111,6 +111,7 @@ namespace rachis
         bool khrSwapchainMaintenance1 = false;
         bool extSwapchainMaintenance1 = false;
         bool khrPresentId = false;
+        bool googleDisplayTiming = false;
         bool khrPresentWait = false;
         bool extDeviceFault = false;
 

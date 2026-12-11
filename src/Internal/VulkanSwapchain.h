@@ -1,5 +1,7 @@
 #pragma once
 
+#include "Common/PresentTimingHistory.h"
+
 #include "Common/AcquireDeadline.h"
 #include "Common/HandleTable.h"
 #include "Common/TimedMutex.h"
@@ -48,7 +50,8 @@ namespace rachis::vulkan
                         VulkanPresentCompletionStrategy presentCompletion,
                         bool khrSwapchainMaintenance1,
                         bool presentWaitEnabled = false,
-                        bool mutableFormat = false) noexcept;
+                        bool mutableFormat = false,
+                        bool displayTiming = false) noexcept;
         void shutdown() noexcept;
 
         void flushDeferredAcquireWaits() noexcept;
@@ -70,6 +73,8 @@ namespace rachis::vulkan
                                                     bool& injectedDeviceLoss);
         [[nodiscard]] Result<SwapchainPresentationInfo> queryPresentation(SwapchainHandle swapchain) const;
         [[nodiscard]] Result<SwapchainFrameTiming> queryFrameTiming(SwapchainHandle swapchain) const;
+        [[nodiscard]] Result<SwapchainPresentTimings> queryPresentTimings(
+            SwapchainHandle swapchain, std::uint64_t firstSequence, const detail::PresentTimingSink& records) const;
 #ifdef RACHIS_TESTING
         [[nodiscard]] Result<VulkanPresentationSyncSnapshot> presentationSyncSnapshot(SwapchainHandle swapchain) const;
 #endif
@@ -140,6 +145,8 @@ namespace rachis::vulkan
             std::uint64_t lastAcquireNs = 0;
             std::uint64_t lastPresentSubmitNs = 0;
             std::uint64_t lastPresentIntervalNs = 0;
+            detail::PresentTimingHistory timingHistory;
+            std::uint64_t timingSequence = 0;
             std::uint64_t nextPresentId = 1;
             std::uint64_t lastPresentId = 0;
             bool hasUndefinedSurfaceExtent = false;
@@ -239,6 +246,7 @@ namespace rachis::vulkan
         bool khrSwapchainMaintenance1_ = false;
         bool presentWaitEnabled_ = false;
         bool mutableFormat_ = false;
+        bool displayTiming_ = false;
         PFN_vkCreateSwapchainKHR vkCreateSwapchainKHR_ = nullptr;
         PFN_vkDestroySwapchainKHR vkDestroySwapchainKHR_ = nullptr;
         PFN_vkGetSwapchainImagesKHR vkGetSwapchainImagesKHR_ = nullptr;

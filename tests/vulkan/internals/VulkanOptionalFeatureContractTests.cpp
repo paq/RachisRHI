@@ -211,6 +211,7 @@ namespace
         std::uint32_t nextAcquiredIndex = 0;
         std::uint32_t outOfRangeAcquires = 0;
         std::vector<std::uint64_t> presentedIds;
+        std::vector<std::uint32_t> timingIds;
         std::vector<std::uint64_t> waitedPresentIds;
         std::vector<std::uint64_t> waitedTimeouts;
         std::vector<PresentLifecycleOp> ops;
@@ -436,8 +437,35 @@ namespace
                     gPresentMock->presentedIds.push_back(idInfo->pPresentIds[0]);
                 }
             }
+            if (cursor->sType == VK_STRUCTURE_TYPE_PRESENT_TIMES_INFO_GOOGLE)
+            {
+                const auto* times = reinterpret_cast<const VkPresentTimesInfoGOOGLE*>(cursor);
+                gPresentMock->timingIds.push_back(times->pTimes[0].presentID);
+            }
             cursor = cursor->pNext;
         }
+        return VK_SUCCESS;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL presentMockPastTiming(VkDevice,
+                                                         VkSwapchainKHR,
+                                                         std::uint32_t* count,
+                                                         VkPastPresentationTimingGOOGLE* output)
+    {
+        if (!gPresentMock->timingIds.empty())
+        {
+            output[0] = {.presentID = gPresentMock->timingIds.back(), .actualPresentTime = 12345};
+            gPresentMock->timingIds.clear();
+            *count = 1;
+        }
+        else
+            *count = 0;
+        return VK_SUCCESS;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL presentMockRefresh(VkDevice, VkSwapchainKHR, VkRefreshCycleDurationGOOGLE* refresh)
+    {
+        refresh->refreshDuration = 16666667;
         return VK_SUCCESS;
     }
 
@@ -496,7 +524,8 @@ namespace rachis::vulkan
         SwapchainHandle handle{};
         CommandPoolHandle pool{};
 
-        explicit VulkanCapabilitiesSwapchainTestAccess(VulkanPresentCompletionStrategy strategy)
+        explicit VulkanCapabilitiesSwapchainTestAccess(VulkanPresentCompletionStrategy strategy,
+                                                       bool displayTiming = false)
         {
             instanceTable.vkGetDeviceProcAddr = &presentMockGetDeviceProcAddr;
             table.vkCreateSemaphore = &presentMockCreateSemaphore;
@@ -514,6 +543,8 @@ namespace rachis::vulkan
             table.vkQueueSubmit2 = &presentMockQueueSubmit2;
             table.vkAcquireNextImageKHR = &presentMockAcquireNextImage;
             table.vkQueuePresentKHR = &presentMockQueuePresent;
+            table.vkGetPastPresentationTimingGOOGLE = &presentMockPastTiming;
+            table.vkGetRefreshCycleDurationGOOGLE = &presentMockRefresh;
             table.vkWaitForPresentKHR = &presentMockWaitForPresent;
             table.vkQueueWaitIdle = &presentMockQueueWaitIdle;
             table.vkDeviceWaitIdle = &presentMockDeviceWaitIdle;
@@ -547,7 +578,10 @@ namespace rachis::vulkan
                                queues,
                                0,
                                strategy,
-                               false);
+                               false,
+                               false,
+                               false,
+                               displayTiming);
 
             auto record = std::make_shared<VulkanSwapchainManager::SwapchainRecord>();
             record->surface = std::make_shared<VulkanSwapchainManager::SurfaceRecord>();
@@ -638,6 +672,34 @@ namespace rachis::vulkan
     };
 
 } // namespace rachis::vulkan
+
+TEST_CASE("Vulkan display timing maps tagged presents to monotonic nanoseconds",
+          "[size:small][rhi][vulkan][present-timing]")
+{
+    PresentMockState mock;
+    gPresentMock = &mock;
+    {
+        rachis::vulkan::VulkanCapabilitiesSwapchainTestAccess fixture(
+            rachis::VulkanPresentCompletionStrategy::presentWait, true);
+        fixture.presentFrame();
+        fixture.presentFrame();
+        REQUIRE(mock.timingIds == std::vector<std::uint32_t>{1, 2});
+        REQUIRE(mock.presentedIds == std::vector<std::uint64_t>{1, 2});
+        std::array<rachis::PresentTiming, 2> records{};
+        const auto result =
+            fixture.manager.queryPresentTimings(fixture.handle, 1, rachis::detail::PresentTimingSink{records});
+        REQUIRE(result);
+        CHECK(result->cpuClock == rachis::CpuClock::monotonic);
+        CHECK(result->cpuFrequency == 1'000'000'000);
+        CHECK(result->settledSequence == 2);
+        CHECK(result->recordCount == 2);
+        CHECK(result->refreshIntervalNs == 16666667);
+        CHECK(records[0].presentTime == 0);
+        CHECK(records[1].presentTime == 12345);
+        CHECK(records[1].flags == rachis::PresentTimingFlags::displayed);
+    }
+    gPresentMock = nullptr;
+}
 
 TEST_CASE(
     "VulkanSwapchainManager chains VkPresentIdKHR, retires via vkWaitForPresentKHR, and idles fallback semaphores",
