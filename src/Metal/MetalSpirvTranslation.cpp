@@ -142,14 +142,13 @@ namespace rachis::metal
 
         [[nodiscard]] Status rejectUnsupportedResources(const sc::ShaderResources& resources)
         {
-            if (!resources.atomic_counters.empty() || !resources.acceleration_structures.empty() ||
-                !resources.shader_record_buffers.empty() || !resources.gl_plain_uniforms.empty() ||
-                !resources.tensors.empty())
+            if (!resources.atomic_counters.empty() || !resources.shader_record_buffers.empty() ||
+                !resources.gl_plain_uniforms.empty() || !resources.tensors.empty())
             {
-                return std::unexpected(translationError(
-                    ErrorCode::unsupported,
-                    "The SPIR-V module uses a resource kind that Metal does not translate (atomic "
-                    "counters, acceleration structures, shader records, plain uniforms, or tensors)."));
+                return std::unexpected(
+                    translationError(ErrorCode::unsupported,
+                                     "The SPIR-V module uses a resource kind that Metal does not translate (atomic "
+                                     "counters, shader records, plain uniforms, or tensors)."));
             }
             return {};
         }
@@ -161,6 +160,16 @@ namespace rachis::metal
             const auto buffer = [](ShaderResourceType type) -> Result<ResourceKind> {
                 return ResourceKind{type, MetalArgumentClass::buffer};
             };
+            if (auto status = appendBindings(compiler,
+                                             resources.acceleration_structures,
+                                             bindings,
+                                             [&](const sc::Resource&, const sc::SPIRType&) {
+                                                 return buffer(ShaderResourceType::accelerationStructure);
+                                             });
+                !status)
+            {
+                return std::unexpected(std::move(status.error()));
+            }
             if (auto status = appendBindings(compiler,
                                              resources.uniform_buffers,
                                              bindings,

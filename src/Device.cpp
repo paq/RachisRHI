@@ -3104,16 +3104,18 @@ namespace rachis
             {
                 return valid;
             }
-            if (auto bound = validateRecordingState(*commandBuffer.backend_, detail::requireBoundComputePipeline);
-                !bound)
+            auto recordingLock = commandBuffer.backend_->lockRecordingState();
+            if (auto bound = detail::requireBoundComputePipeline(*commandBuffer.backend_); !bound)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(bound.error())));
             }
             if (auto valid = detail::validateComputePushConstants(offset, data); !valid)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
-            return backend_->setComputePushConstants(*commandBuffer.backend_, offset, data);
+            return backend_->setComputePushConstants(*commandBuffer.backend_, offset, data, recordingLock);
         });
     }
 
@@ -3441,16 +3443,18 @@ namespace rachis
             {
                 return valid;
             }
-            if (auto bound = validateRecordingState(*commandBuffer.backend_, detail::requireBoundGraphicsPipeline);
-                !bound)
+            auto recordingLock = commandBuffer.backend_->lockRecordingState();
+            if (auto bound = detail::requireBoundGraphicsPipeline(*commandBuffer.backend_); !bound)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(bound.error())));
             }
             if (auto valid = detail::validateGraphicsPushConstants(visibility, offset, data); !valid)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
-            return backend_->setGraphicsPushConstants(*commandBuffer.backend_, visibility, offset, data);
+            return backend_->setGraphicsPushConstants(*commandBuffer.backend_, visibility, offset, data, recordingLock);
         });
     }
 
@@ -3470,22 +3474,24 @@ namespace rachis
             {
                 return valid;
             }
-            if (auto active = validateRecordingState(*commandBuffer.backend_,
-                                                     detail::requireActiveRendering,
-                                                     "Viewports require an active rendering scope.");
+            auto recordingLock = commandBuffer.backend_->lockRecordingState();
+            if (auto active = detail::requireActiveRendering(*commandBuffer.backend_,
+                                                             "Viewports require an active rendering scope.");
                 !active)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
             }
-            const auto countExceededCode =
-                backend_->adapterInfo().backend == Backend::metal ? ErrorCode::invalidArgument : ErrorCode::unsupported;
             if (auto valid = detail::validateViewports(
-                    viewports, backend_->capabilities().limits.maxViewports, countExceededCode);
+                    viewports, backend_->capabilities().limits.maxViewports, ErrorCode::unsupported);
                 !valid)
             {
+                recordingLock = {};
+                if (valid.error().code == ErrorCode::unsupported && backend_->adapterInfo().backend == Backend::metal)
+                    valid.error().code = ErrorCode::invalidArgument;
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
-            return backend_->setViewports(*commandBuffer.backend_, viewports);
+            return backend_->setViewports(*commandBuffer.backend_, viewports, recordingLock);
         });
     }
 
@@ -3505,22 +3511,24 @@ namespace rachis
             {
                 return valid;
             }
-            if (auto active = validateRecordingState(*commandBuffer.backend_,
-                                                     detail::requireActiveRendering,
-                                                     "Scissor rectangles require an active rendering scope.");
+            auto recordingLock = commandBuffer.backend_->lockRecordingState();
+            if (auto active = detail::requireActiveRendering(*commandBuffer.backend_,
+                                                             "Scissor rectangles require an active rendering scope.");
                 !active)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
             }
-            const auto countExceededCode =
-                backend_->adapterInfo().backend == Backend::metal ? ErrorCode::invalidArgument : ErrorCode::unsupported;
-            if (auto valid =
-                    detail::validateScissors(scissors, backend_->capabilities().limits.maxViewports, countExceededCode);
+            if (auto valid = detail::validateScissors(
+                    scissors, backend_->capabilities().limits.maxViewports, ErrorCode::unsupported);
                 !valid)
             {
+                recordingLock = {};
+                if (valid.error().code == ErrorCode::unsupported && backend_->adapterInfo().backend == Backend::metal)
+                    valid.error().code = ErrorCode::invalidArgument;
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
-            return backend_->setScissors(*commandBuffer.backend_, scissors);
+            return backend_->setScissors(*commandBuffer.backend_, scissors, recordingLock);
         });
     }
 
@@ -3534,18 +3542,20 @@ namespace rachis
             {
                 return valid;
             }
-            if (auto active = validateRecordingState(*commandBuffer.backend_,
-                                                     detail::requireActiveRendering,
-                                                     "Blend constants require an active rendering scope.");
+            auto recordingLock = commandBuffer.backend_->lockRecordingState();
+            if (auto active = detail::requireActiveRendering(*commandBuffer.backend_,
+                                                             "Blend constants require an active rendering scope.");
                 !active)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(active.error())));
             }
             if (auto valid = detail::validateBlendConstants(constants); !valid)
             {
+                recordingLock = {};
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
-            return backend_->setBlendConstants(*commandBuffer.backend_, constants);
+            return backend_->setBlendConstants(*commandBuffer.backend_, constants, recordingLock);
         });
     }
 

@@ -744,7 +744,7 @@ namespace rachis::detail
                     return std::unexpected(Error{
                         ErrorCode::invalidArgument,
                         0,
-                        "Binding layout binding numbers must be unique.",
+                        "Binding numbers within a set must be unique across HLSL register classes (b, t, u, s).",
                     });
                 }
             }
