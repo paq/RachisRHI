@@ -278,6 +278,7 @@ namespace rachis::vulkan
             {
             case VK_IMAGE_LAYOUT_UNDEFINED:
                 return validation_detail::CanonicalTransferLayout::undefined;
+            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
             case VK_IMAGE_LAYOUT_GENERAL:
                 return validation_detail::CanonicalTransferLayout::general;
             case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
@@ -1097,13 +1098,44 @@ namespace rachis::vulkan
             recordResolveTextureUse(resources, commandBuffer, operation);
 
             const auto region = colorResolveRegion(operation);
-            table->vkCmdResolveImage(commandBuffer.native(),
-                                     operation.source.image,
-                                     operation.source.layout,
-                                     operation.destination.image,
-                                     operation.destination.layout,
-                                     1,
-                                     &region);
+            // Non-transfer sampled attachments use read-only optimal for public common.
+            // A native color resolve needs a transfer layout for the duration of the command.
+            const auto transition = [&](const NativeTexture& texture,
+                                        const TextureSubresource& subresource,
+                                        VkImageLayout transfer,
+                                        bool restore) {
+                if (texture.layout != VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
+                    return texture.layout;
+                const auto access = transfer == VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL ? VK_ACCESS_2_TRANSFER_READ_BIT
+                                                                                     : VK_ACCESS_2_TRANSFER_WRITE_BIT;
+                recordImageBarrier(*table,
+                                   commandBuffer.native(),
+                                   texture.image,
+                                   VK_IMAGE_ASPECT_COLOR_BIT,
+                                   subresource.mipLevel,
+                                   subresource.arrayLayer,
+                                   restore ? VK_PIPELINE_STAGE_2_RESOLVE_BIT : VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT,
+                                   restore ? access : VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT,
+                                   restore ? VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT : VK_PIPELINE_STAGE_2_RESOLVE_BIT,
+                                   restore ? VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT : access,
+                                   restore ? transfer : texture.layout,
+                                   restore ? texture.layout : transfer);
+                return transfer;
+            };
+            const auto src = transition(
+                operation.source, operation.request.sourceSubresource, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, false);
+            const auto dst = transition(operation.destination,
+                                        operation.request.destinationSubresource,
+                                        VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                                        false);
+            table->vkCmdResolveImage(
+                commandBuffer.native(), operation.source.image, src, operation.destination.image, dst, 1, &region);
+            transition(
+                operation.source, operation.request.sourceSubresource, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, true);
+            transition(operation.destination,
+                       operation.request.destinationSubresource,
+                       VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
+                       true);
             return {};
         }
 

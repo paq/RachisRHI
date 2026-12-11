@@ -663,6 +663,61 @@ TEST_CASE("Vulkan sampled-texture bindings read textures that barriers leave in 
         const auto sampled = sampleAndRead(std::move(*command), *view);
         CHECK(sampled == uploadedValues);
     }
+    SECTION("a rendered texture with no storage or copy usage can be sampled in common")
+    {
+        const auto properties = device.queryFormatProperties(rachis::Format::r32Float);
+        if (!rachis::supportsSampleCount(properties.sampleCounts, 4) ||
+            !rachis::supportsResolveMode(properties.colorResolveModes, rachis::ResolveMode::average))
+            SKIP("Four-sample R32 float resolves are unavailable.");
+        auto texture =
+            device.createTexture({.width = 2,
+                                  .height = 2,
+                                  .format = rachis::Format::r32Float,
+                                  .usage = rachis::TextureUsage::renderTarget | rachis::TextureUsage::sampled});
+        REQUIRE(texture);
+        textures.push_back(*texture);
+        auto multisampled =
+            device.createTexture({.width = 2,
+                                  .height = 2,
+                                  .sampleCount = 4,
+                                  .format = rachis::Format::r32Float,
+                                  .usage = rachis::TextureUsage::renderTarget | rachis::TextureUsage::sampled});
+        REQUIRE(multisampled);
+        textures.push_back(*multisampled);
+        auto target =
+            device.createTextureView({.texture = *multisampled, .usage = rachis::TextureViewUsage::renderTarget});
+        auto view = device.createTextureView({.texture = *texture, .usage = rachis::TextureViewUsage::sampled});
+        REQUIRE(target);
+        REQUIRE(view);
+        views.push_back(*target);
+        views.push_back(*view);
+        auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
+        REQUIRE(command);
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *multisampled,
+                                       .stagesAfter = rachis::PipelineStage::renderTarget,
+                                       .accessAfter = rachis::Access::renderTarget,
+                                       .layoutAfter = rachis::TextureLayout::renderTarget}));
+        const std::array attachments{rachis::ColorAttachment{
+            .view = *target, .loadOperation = rachis::LoadOperation::clear, .clearValue = {0.625F, 0, 0, 1}}};
+        REQUIRE(device.beginRendering(*command, {.colorAttachments = attachments}));
+        REQUIRE(device.endRendering(*command));
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *multisampled,
+                                       .stagesBefore = rachis::PipelineStage::renderTarget,
+                                       .stagesAfter = rachis::PipelineStage::computeShader,
+                                       .accessBefore = rachis::Access::renderTarget,
+                                       .accessAfter = rachis::Access::shaderResource,
+                                       .layoutBefore = rachis::TextureLayout::renderTarget,
+                                       .layoutAfter = rachis::TextureLayout::common}));
+        REQUIRE(device.textureBarrier(*command,
+                                      {.texture = *texture,
+                                       .stagesAfter = rachis::PipelineStage::all,
+                                       .accessAfter = rachis::Access::common,
+                                       .layoutAfter = rachis::TextureLayout::common}));
+        REQUIRE(device.resolveTexture(*command, {.source = *multisampled, .destination = *texture}));
+        CHECK(sampleAndRead(std::move(*command), *view) == std::array{0.625F, 0.625F, 0.625F, 0.625F});
+    }
     SECTION("a barrier from undefined straight to shader reads in common")
     {
         const auto texture = createFloatTexture();
