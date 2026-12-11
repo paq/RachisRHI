@@ -932,8 +932,8 @@ namespace rachis::metal
         MetalCommandBuffer(std::shared_ptr<MetalCommandPoolState> owner,
                            MetalCommandEntry& entry,
                            std::uint64_t deviceToken) noexcept
-            : detail::BackendCommandBuffer(detail::BackendCommandBufferKind::metal), owner_(std::move(owner)),
-              entry_(&entry), deviceToken_(deviceToken),
+            : detail::BackendCommandBuffer(detail::BackendCommandBufferKind::metal, deviceToken),
+              owner_(std::move(owner)), entry_(&entry),
               queueType_(owner_ != nullptr ? owner_->queueType : QueueType::graphics)
         {
         }
@@ -951,11 +951,6 @@ namespace rachis::metal
         [[nodiscard]] QueueType queueType() const noexcept override
         {
             return queueType_;
-        }
-
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return deviceToken_;
         }
 
         [[nodiscard]] detail::RecordingStateLock lockRecordingState() const override
@@ -1023,7 +1018,7 @@ namespace rachis::metal
 
         std::shared_ptr<MetalCommandPoolState> owner_;
         MetalCommandEntry* entry_ = nullptr;
-        std::uint64_t deviceToken_ = 0;
+
         QueueType queueType_ = QueueType::graphics;
         std::vector<std::shared_ptr<void>> retained_;
         std::vector<MetalStagedQuerySlot> stagedQuerySlots_;

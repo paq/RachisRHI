@@ -231,7 +231,6 @@ namespace rachis::vulkan
         VulkanCommandBuffer& operator=(VulkanCommandBuffer&&) = delete;
 
         [[nodiscard]] QueueType queueType() const noexcept override;
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override;
         [[nodiscard]] detail::RecordingStateLock lockRecordingState() const override;
         [[nodiscard]] VulkanCommandPoolState* owner() const noexcept
         {
@@ -296,7 +295,6 @@ namespace rachis::vulkan
 
         std::shared_ptr<VulkanCommandPoolState> owner_;
         VulkanCommandEntry* entry_ = nullptr;
-        std::uint64_t deviceToken_ = 0;
         std::vector<std::shared_ptr<void>> retained_;
         std::vector<VulkanAccelerationStructurePublication> accelerationStructurePublications_;
         std::uint64_t accelerationStructureRecordingId_ = 0;

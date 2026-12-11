@@ -135,17 +135,13 @@ namespace
         explicit TestCommandBuffer(QueueType queueType = QueueType::graphics,
                                    std::uint64_t token = 1,
                                    BackendCommandBufferKind kind = BackendCommandBufferKind::custom) noexcept
-            : BackendCommandBuffer(kind), queueType_(queueType), token_(token)
+            : BackendCommandBuffer(kind, token), queueType_(queueType)
         {
         }
 
         [[nodiscard]] QueueType queueType() const noexcept override
         {
             return queueType_;
-        }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return token_;
         }
 
         void invokeResetState() noexcept
@@ -155,7 +151,6 @@ namespace
 
     private:
         QueueType queueType_ = QueueType::graphics;
-        std::uint64_t token_ = 1;
     };
 
     class StubBackendDevice : public rachis::detail::BackendDevice
@@ -165,7 +160,9 @@ namespace
                                                                   std::span<const TimelinePoint>)>;
 
         SubmitHandler onSubmit{};
-        std::uint64_t token = 99;
+        StubBackendDevice() : BackendDevice(99)
+        {
+        }
         bool throwOnCreateBuffer = false;
         bool throwOnWaitIdle = false;
         bool throwOnQueryMemoryBudgets = false;
@@ -173,10 +170,6 @@ namespace
         std::string_view backendName() const noexcept override
         {
             return "Stub";
-        }
-        std::uint64_t deviceToken() const noexcept override
-        {
-            return token;
         }
         const AdapterInfo& adapterInfo() const noexcept override
         {

@@ -59,10 +59,6 @@ namespace rachis::vulkan
         {
             return "Vulkan";
         }
-        [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-        {
-            return deviceToken_;
-        }
         [[nodiscard]] const AdapterInfo& adapterInfo() const noexcept override;
         [[nodiscard]] const DeviceCapabilities& capabilities() const noexcept override;
         [[nodiscard]] DeviceOperationalState operationalState() const noexcept override;
@@ -479,7 +475,6 @@ namespace rachis::vulkan
         VulkanCountedDispatchPass countedDispatch_{};
         VulkanSwapchainManager swapchains_{};
         std::shared_ptr<detail::NgxUpscalers> upscalers_;
-        std::uint64_t deviceToken_ = 0;
         mutable std::mutex acquiredPoolsMutex_{};
         std::vector<std::weak_ptr<VulkanCommandPoolState>> acquiredPools_{};
         std::size_t nextAcquiredPoolPruneThreshold_ = 64;

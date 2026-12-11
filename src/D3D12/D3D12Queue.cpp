@@ -359,8 +359,8 @@ namespace rachis::d3d12
             D3D12CommandBuffer(std::shared_ptr<CommandPoolState> owner,
                                PoolEntry& entry,
                                std::uint64_t deviceToken) noexcept
-                : detail::BackendCommandBuffer(detail::BackendCommandBufferKind::d3d12), owner_(std::move(owner)),
-                  entry_(&entry), deviceToken_(deviceToken),
+                : detail::BackendCommandBuffer(detail::BackendCommandBufferKind::d3d12, deviceToken),
+                  owner_(std::move(owner)), entry_(&entry),
                   queueType_(owner_ != nullptr && owner_->queue != nullptr ? owner_->queue->type : QueueType::graphics)
             {
             }
@@ -378,11 +378,6 @@ namespace rachis::d3d12
             [[nodiscard]] QueueType queueType() const noexcept override
             {
                 return queueType_;
-            }
-
-            [[nodiscard]] std::uint64_t deviceToken() const noexcept override
-            {
-                return deviceToken_;
             }
 
             [[nodiscard]] detail::RecordingStateLock lockRecordingState() const override
@@ -524,7 +519,7 @@ namespace rachis::d3d12
 
             std::shared_ptr<CommandPoolState> owner_;
             PoolEntry* entry_ = nullptr;
-            std::uint64_t deviceToken_ = 0;
+
             QueueType queueType_ = QueueType::graphics;
         };
 
