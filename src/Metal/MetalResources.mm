@@ -193,8 +193,7 @@ namespace rachis::metal
         [[nodiscard]] bool metalCubeCompatible(const rachis::TextureDesc& desc) noexcept
         {
             return desc.dimension == rachis::TextureDimension::texture2D && desc.width == desc.height &&
-                   desc.sampleCount == 1 && desc.depthOrArrayLayers >= 6 && desc.depthOrArrayLayers % 6 == 0 &&
-                   !formatIsDepth(desc.format);
+                   desc.sampleCount == 1 && desc.depthOrArrayLayers >= 6 && desc.depthOrArrayLayers % 6 == 0;
         }
 
         [[nodiscard]] MTLTextureType metalTextureType(const rachis::TextureDesc& desc) noexcept
@@ -777,9 +776,8 @@ namespace rachis::metal
             const auto layerCount =
                 desc.arrayLayerCount == remainingSubresources ? defaultArrayCount : desc.arrayLayerCount;
             if (desc.firstArrayLayer >= textureArraySize || layerCount == 0 ||
-                layerCount > textureArraySize - desc.firstArrayLayer ||
-                (singleLayer && (textureArraySize != 1 || layerCount != 1)) ||
-                (desc.dimension == TextureViewDimension::cube && (desc.firstArrayLayer != 0 || layerCount != 6)) ||
+                layerCount > textureArraySize - desc.firstArrayLayer || (singleLayer && layerCount != 1) ||
+                (desc.dimension == TextureViewDimension::cube && (desc.firstArrayLayer % 6 != 0 || layerCount != 6)) ||
                 (desc.dimension == TextureViewDimension::cubeArray &&
                  (desc.firstArrayLayer % 6 != 0 || layerCount % 6 != 0)) ||
                 (textureDesc.dimension == TextureDimension::texture3D && desc.firstArrayLayer != 0))

@@ -578,8 +578,8 @@ TEST_CASE("Vulkan views and samplers reject illegal ranges filters and aspects",
         .usage = rachis::TextureViewUsage::sampled,
         .dimension = rachis::TextureViewDimension::texture2D,
     });
-    REQUIRE_FALSE(twoDOnArray);
-    CHECK(twoDOnArray.error().code == rachis::ErrorCode::invalidArgument);
+    REQUIRE(twoDOnArray);
+    REQUIRE(device.destroyTextureView(*twoDOnArray).has_value());
 
     auto multiMipStorage = device.createTextureView({
         .texture = *color,
@@ -598,8 +598,8 @@ TEST_CASE("Vulkan views and samplers reject illegal ranges filters and aspects",
         .firstArrayLayer = 6,
         .arrayLayerCount = 6,
     });
-    REQUIRE_FALSE(cubeFromSecondFace);
-    CHECK(cubeFromSecondFace.error().code == rachis::ErrorCode::invalidArgument);
+    REQUIRE(cubeFromSecondFace);
+    REQUIRE(device.destroyTextureView(*cubeFromSecondFace).has_value());
 
     auto misalignedCubeArray = device.createTextureView({
         .texture = *color,

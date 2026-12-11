@@ -5115,9 +5115,9 @@ namespace rachis::vulkan
 
             const bool outsideTexture = desc.firstArrayLayer >= textureArraySize || layerCount == 0 ||
                                         layerCount > textureArraySize - desc.firstArrayLayer;
-            const bool singleLayerMismatch = singleLayer && (textureArraySize != 1 || layerCount != 1);
+            const bool singleLayerMismatch = singleLayer && layerCount != 1;
             const bool cubeMismatch =
-                desc.dimension == TextureViewDimension::cube && (desc.firstArrayLayer != 0 || layerCount != 6);
+                desc.dimension == TextureViewDimension::cube && (desc.firstArrayLayer % 6 != 0 || layerCount != 6);
             const bool cubeArrayMismatch = desc.dimension == TextureViewDimension::cubeArray &&
                                            (desc.firstArrayLayer % 6 != 0 || layerCount % 6 != 0);
             const bool volumeLayerOffset =
