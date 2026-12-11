@@ -555,8 +555,7 @@ namespace rachis::d3d12
                 return std::unexpected(Error{
                     ErrorCode::invalidState,
                     0,
-                    "A sparse-buffer mapping cannot change while a recorded or submitted command retains its current "
-                    "version.",
+                    "A sparse-buffer mapping cannot change while an unsubmitted command retains its current version.",
                 });
             }
             return {};
@@ -1177,8 +1176,7 @@ namespace rachis::d3d12
                 return std::unexpected(Error{
                     ErrorCode::invalidState,
                     0,
-                    "A sparse-texture mapping cannot change while a recorded or submitted command retains its current "
-                    "version.",
+                    "A sparse-texture mapping cannot change while an unsubmitted command retains its current version.",
                 });
             }
             return {};

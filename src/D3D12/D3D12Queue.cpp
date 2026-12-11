@@ -1232,6 +1232,9 @@ namespace rachis::d3d12
         std::mutex residencyMutex;
         std::uint64_t nextResidencyFenceValue = 1;
         std::uint64_t lastAcceptedResidencyFenceValue = 0;
+        // Both sparse mapping entry points hold the resource manager's sparseMappingsMutex.
+        // Keep native tile updates ordered on the queue selected by the first mapping batch.
+        std::optional<QueueType> sparseMappingQueue;
         std::uint64_t deviceToken = 0;
         std::array<std::shared_ptr<QueueState>, queueCount> queues;
         std::mutex commandPoolMutex;
@@ -3865,7 +3868,11 @@ namespace rachis::d3d12
             return std::unexpected(std::move(preparedBatches.error()));
         }
 
-        auto& mappingState = impl_->queue(QueueType::graphics);
+        if (!impl_->sparseMappingQueue)
+        {
+            impl_->sparseMappingQueue = queueType;
+        }
+        auto& mappingState = impl_->queue(*impl_->sparseMappingQueue);
         auto& publicationState = impl_->queue(queueType);
         if (&publicationState == &mappingState)
         {
