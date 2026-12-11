@@ -133,6 +133,7 @@ namespace rachis
         mipRegionUsedFeedback,
         uniformTexelBuffer = static_cast<std::uint8_t>(BindingType::uniformTexelBuffer),
         storageTexelBuffer = static_cast<std::uint8_t>(BindingType::storageTexelBuffer),
+        combinedTextureSampler,
     };
 
     struct ShaderBindingRequirement final

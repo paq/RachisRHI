@@ -71,9 +71,10 @@ namespace rachis
         mipRegionUsedFeedback,
         uniformTexelBuffer,
         storageTexelBuffer,
+        combinedTextureSampler,
     };
 
-    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::storageTexelBuffer) + 1U;
+    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::combinedTextureSampler) + 1U;
 
     [[nodiscard]] constexpr bool isTexelBufferBinding(BindingType type) noexcept
     {
@@ -150,12 +151,19 @@ namespace rachis
         Format texelFormat = Format::unknown;
     };
 
+    struct CombinedTextureSampler final
+    {
+        TextureViewHandle view{};
+        SamplerHandle sampler{};
+    };
+
     using BindingResource = std::variant<std::monostate,
                                          BufferBinding,
                                          TextureViewHandle,
                                          SamplerHandle,
                                          AccelerationStructureHandle,
-                                         SamplerFeedbackMapHandle>;
+                                         SamplerFeedbackMapHandle,
+                                         CombinedTextureSampler>;
 
     struct BindingWrite final
     {

@@ -167,14 +167,16 @@ namespace rachis::metal
         }
 
         [[nodiscard]] std::array<std::uint32_t, bindingTypeCount> metalDescriptorCounts(
-            const std::vector<BindingLayoutEntry>& entries, std::uint32_t variableDescriptorCount)
+            const MetalBindingLayoutRecord& layout, std::uint32_t variableDescriptorCount)
         {
+            const auto& entries = layout.entries;
             std::array<std::uint32_t, bindingTypeCount> counts{};
             for (const auto& entry : entries)
             {
                 counts[static_cast<std::size_t>(entry.type)] +=
                     metalLogicalDescriptorCount(entry, variableDescriptorCount);
             }
+            layout.combined.restorePoolCounts(counts);
             return counts;
         }
 
@@ -1155,7 +1157,12 @@ namespace rachis::metal
         {
             return std::unexpected(std::move(blocked.error()));
         }
-        auto record = metalBuildLayout(desc, capabilities_);
+        auto nativeDesc = desc;
+        detail::CombinedBindings combined;
+        std::vector<BindingLayoutEntry> expanded;
+        if (auto status = combined.expandLayout(nativeDesc.entries, expanded); !status)
+            return std::unexpected(std::move(status.error()));
+        auto record = metalBuildLayout(nativeDesc, capabilities_);
         if (!record)
         {
             return std::unexpected(std::move(record.error()));
@@ -1166,6 +1173,7 @@ namespace rachis::metal
             return std::unexpected(
                 metalSelectionError(ErrorCode::invalidState, "Metal createBindingLayout requires an active device."));
         }
+        (*record)->combined = std::move(combined);
         for (auto& entry : (*record)->entries)
         {
             if (entry.immutableSamplers.empty())
@@ -1230,11 +1238,11 @@ namespace rachis::metal
             }
             seen[index] = true;
             state->descriptorCapacity[index] = size.descriptorCount;
-            if (size.type == BindingType::sampler)
+            if (size.type == BindingType::sampler || size.type == BindingType::combinedTextureSampler)
             {
                 samplerDescriptors += size.descriptorCount;
             }
-            else
+            if (size.type != BindingType::sampler)
             {
                 resourceDescriptors += size.descriptorCount;
             }
@@ -1352,7 +1360,7 @@ namespace rachis::metal
 
         [[nodiscard]] Result<MetalBindingSetLeases> metalAcquireBindingSetLeases(
             const std::shared_ptr<MetalBindingPoolState>& pool,
-            const std::vector<BindingLayoutEntry>& entries,
+            const MetalBindingLayoutRecord& layout,
             std::uint32_t variableDescriptorCount)
         {
             auto setLease = metalAcquireSetLease(pool);
@@ -1360,7 +1368,7 @@ namespace rachis::metal
             {
                 return std::unexpected(std::move(setLease.error()));
             }
-            const auto counts = metalDescriptorCounts(entries, variableDescriptorCount);
+            const auto counts = metalDescriptorCounts(layout, variableDescriptorCount);
             auto versionLease = metalAcquireVersionLease(pool, counts);
             if (!versionLease)
             {
@@ -1440,6 +1448,10 @@ namespace rachis::metal
             return std::unexpected(std::move(ranges.error()));
         }
 
+        auto writes = desc.writes;
+        std::optional<std::vector<BindingWrite>> expanded;
+        if (auto status = layout->combined.expandWrites(writes, expanded); !status)
+            return std::unexpected(std::move(status.error()));
         auto slots = metalMakeSlots(*layout, desc.variableDescriptorCount);
         {
             std::scoped_lock const lock(mutex_);
@@ -1449,14 +1461,14 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidState, "Metal createBindingSet requires an active device."));
             }
             auto applied =
-                metalApplyWrites(*native_, layout->entries, desc.writes, slots, desc.variableDescriptorCount, true);
+                metalApplyWrites(*native_, layout->entries, writes, slots, desc.variableDescriptorCount, true);
             if (!applied)
             {
                 return std::unexpected(std::move(applied.error()));
             }
         }
 
-        auto leases = metalAcquireBindingSetLeases(pool, layout->entries, desc.variableDescriptorCount);
+        auto leases = metalAcquireBindingSetLeases(pool, *layout, desc.variableDescriptorCount);
         if (!leases)
         {
             return std::unexpected(std::move(leases.error()));
@@ -1775,6 +1787,7 @@ namespace rachis::metal
                 collectMetalQueue(timeline);
         std::shared_ptr<MetalBindingSetRecord> current;
         std::shared_ptr<MetalBindingSetVersion> previousVersion;
+        std::optional<std::vector<BindingWrite>> expanded;
         {
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr || native_->device == nil)
@@ -1790,6 +1803,8 @@ namespace rachis::metal
             }
             current = *found;
             previousVersion = current->version;
+            if (auto status = current->layout->combined.expandWrites(writes, expanded); !status)
+                return status;
             if (metalWritesUpdateInPlace(*current->layout, writes) && previousVersion->argumentNative != nullptr &&
                 previousVersion->argumentContents != nullptr)
             {
@@ -1821,7 +1836,7 @@ namespace rachis::metal
             }
         }
 
-        const auto counts = metalDescriptorCounts(current->layout->entries, previousVersion->variableDescriptorCount);
+        const auto counts = metalDescriptorCounts(*current->layout, previousVersion->variableDescriptorCount);
         auto versionLease = metalPrepareReplacementVersionLease(
             previousVersion->pool, current->poolSet, previousVersion->versionLease, counts);
         if (!versionLease)

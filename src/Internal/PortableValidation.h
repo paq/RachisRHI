@@ -688,7 +688,8 @@ namespace rachis::detail
             const bool variable = hasAny(entry.flags, BindingFlag::variableDescriptorCount);
             const bool unbounded = entry.count == unboundedBindingCount;
             if (!entry.immutableSamplers.empty() &&
-                (entry.type != BindingType::sampler || variable || entry.immutableSamplers.size() != entry.count ||
+                ((entry.type != BindingType::sampler && entry.type != BindingType::combinedTextureSampler) ||
+                 variable || entry.immutableSamplers.size() != entry.count ||
                  hasAny(entry.flags, BindingFlag::updateAfterBind)))
                 return std::unexpected(
                     Error{ErrorCode::invalidArgument,

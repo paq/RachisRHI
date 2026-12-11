@@ -1,5 +1,6 @@
 #include "D3D12/D3D12Binding.h"
 
+#include "Common/CombinedBindings.h"
 #include "Common/HandleTable.h"
 #include "Common/VectorReserve.h"
 #include "D3D12/D3D12Format.h"
@@ -47,6 +48,7 @@ namespace rachis::d3d12
 
         struct BindingLayoutRecord final
         {
+            detail::CombinedBindings combined;
             std::vector<BindingLayoutRecordEntry> entries;
             std::uint32_t resourceDescriptorCount = 0;
             std::uint32_t samplerDescriptorCount = 0;
@@ -859,6 +861,7 @@ namespace rachis::d3d12
                 }
                 counts[index] += count;
             }
+            layout.combined.restorePoolCounts(counts);
             return counts;
         }
 
@@ -3449,12 +3452,20 @@ namespace rachis::d3d12
     Result<BindingLayoutHandle> BindingManager::createBindingLayout(const BindingLayoutDesc& desc,
                                                                     SamplerManager* samplers)
     {
-        auto record = buildLayout(
-            desc, impl_->variableDescriptorCountSupported, impl_->rayTracingSupported, impl_->samplerFeedbackSupported);
+        auto nativeDesc = desc;
+        detail::CombinedBindings combined;
+        std::vector<BindingLayoutEntry> expanded;
+        if (auto status = combined.expandLayout(nativeDesc.entries, expanded); !status)
+            return std::unexpected(std::move(status.error()));
+        auto record = buildLayout(nativeDesc,
+                                  impl_->variableDescriptorCountSupported,
+                                  impl_->rayTracingSupported,
+                                  impl_->samplerFeedbackSupported);
         if (!record)
         {
             return std::unexpected(std::move(record.error()));
         }
+        (*record)->combined = std::move(combined);
         for (auto& item : (*record)->entries)
         {
             if (item.entry.immutableSamplers.empty())
@@ -3529,11 +3540,11 @@ namespace rachis::d3d12
             }
             seen[index] = true;
             state->descriptorCapacity[index] = size.descriptorCount;
-            if (size.type == BindingType::sampler)
+            if (size.type == BindingType::sampler || size.type == BindingType::combinedTextureSampler)
             {
                 samplerDescriptors += size.descriptorCount;
             }
-            else
+            if (size.type != BindingType::sampler)
             {
                 resourceDescriptors += size.descriptorCount;
             }
@@ -3618,7 +3629,11 @@ namespace rachis::d3d12
         record->label = desc.label;
         initializeDescriptorSources(**layout, *record);
         const BindingSourceManagers sourceManagers{.resources = resources, .views = views, .samplers = samplers};
-        auto applied = applyBindingWrites(sourceManagers, **layout, desc.writes, *record);
+        auto writes = desc.writes;
+        std::optional<std::vector<BindingWrite>> expanded;
+        if (auto status = (*layout)->combined.expandWrites(writes, expanded); !status)
+            return std::unexpected(std::move(status.error()));
+        auto applied = applyBindingWrites(sourceManagers, **layout, writes, *record);
         if (!applied)
         {
             return std::unexpected(std::move(applied.error()));
@@ -3691,6 +3706,9 @@ namespace rachis::d3d12
             return std::unexpected(std::move(stored.error()));
         }
         const auto& current = *stored;
+        std::optional<std::vector<BindingWrite>> expanded;
+        if (auto status = current->layout->combined.expandWrites(writes, expanded); !status)
+            return status;
         auto poolAlive = validateBindingPoolAlive(*current);
         if (!poolAlive)
         {

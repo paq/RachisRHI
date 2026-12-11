@@ -73,6 +73,8 @@ namespace rachis::vulkan
                 return VK_DESCRIPTOR_TYPE_UNIFORM_TEXEL_BUFFER;
             case BindingType::storageTexelBuffer:
                 return VK_DESCRIPTOR_TYPE_STORAGE_TEXEL_BUFFER;
+            case BindingType::combinedTextureSampler:
+                return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             case BindingType::sampledTexture:
                 return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             case BindingType::storageTexture:
@@ -649,6 +651,7 @@ namespace rachis::vulkan
             case BindingType::storageBuffer:
                 return DescriptorLimitClass::storageBuffer;
             case BindingType::uniformTexelBuffer:
+            case BindingType::combinedTextureSampler:
             case BindingType::sampledTexture:
                 return DescriptorLimitClass::sampledImage;
             case BindingType::storageTexelBuffer:
@@ -728,6 +731,12 @@ namespace rachis::vulkan
                             std::uint32_t count,
                             ShaderStage enabledStages) noexcept
         {
+            if (entry.type == BindingType::combinedTextureSampler)
+            {
+                auto sampler = entry;
+                sampler.type = BindingType::sampler;
+                addDescriptors(totals, sampler, count, enabledStages);
+            }
             const auto visibility = entry.visibility & enabledStages;
             const auto limitClass = descriptorLimitClass(entry.type);
             if (!limitClass.has_value())
@@ -808,6 +817,13 @@ namespace rachis::vulkan
                                                                const VulkanDescriptorLimits& limits,
                                                                ShaderStage enabledStages) noexcept
         {
+            if (variable.type == BindingType::combinedTextureSampler)
+            {
+                auto sampler = variable;
+                sampler.type = BindingType::sampler;
+                classCapacity = std::min(
+                    classCapacity, variableDescriptorCapacity(entries, sampler, classCapacity, limits, enabledStages));
+            }
             const auto limitClass = descriptorLimitClass(variable.type);
             if (!limitClass.has_value())
             {
@@ -974,7 +990,9 @@ namespace rachis::vulkan
             record->entries.push_back(entry);
             if (!entry.immutableSamplers.empty())
             {
-                if (!resources || entry.type != BindingType::sampler || entry.immutableSamplers.size() != entry.count)
+                if (!resources ||
+                    (entry.type != BindingType::sampler && entry.type != BindingType::combinedTextureSampler) ||
+                    entry.immutableSamplers.size() != entry.count)
                     return std::unexpected(
                         Error{ErrorCode::invalidArgument, 0, "Invalid Vulkan immutable sampler binding."});
                 auto& handles = record->immutableHandles.emplace_back(entry.immutableSamplers.begin(),
@@ -1016,9 +1034,11 @@ namespace rachis::vulkan
         if (record->variableBinding.has_value())
         {
             const auto* variable = findEntry(record->entries, *record->variableBinding);
-            const auto classCapacity = variable->type == BindingType::sampler ? maxVariableSamplerDescriptors_
-                                       : isBufferType(variable->type)         ? maxVariableBufferDescriptors_
-                                                                              : maxVariableResourceDescriptors_;
+            const auto classCapacity =
+                (variable->type == BindingType::sampler || variable->type == BindingType::combinedTextureSampler)
+                    ? maxVariableSamplerDescriptors_
+                : isBufferType(variable->type) ? maxVariableBufferDescriptors_
+                                               : maxVariableResourceDescriptors_;
             record->variableDescriptorCapacity =
                 variableDescriptorCapacity(record->entries,
                                            *variable,
@@ -1274,7 +1294,8 @@ namespace rachis::vulkan
                 const auto count = logicalDescriptorCount(entry, variableDescriptorCount);
                 if (entry.binding == write.binding)
                 {
-                    if (write.arrayElement >= count || !entry.immutableSamplers.empty())
+                    if (write.arrayElement >= count ||
+                        (entry.type == BindingType::sampler && !entry.immutableSamplers.empty()))
                     {
                         return std::nullopt;
                     }
@@ -1299,6 +1320,7 @@ namespace rachis::vulkan
                 });
             }
             slot.resource = std::monostate{};
+            slot.samplerKeepAlive.reset();
             slot.texelView = VK_NULL_HANDLE;
             slot.swapchainView = false;
             slot.keepAlive.reset();
@@ -1400,7 +1422,7 @@ namespace rachis::vulkan
                 return std::unexpected(std::move(view.error()));
             }
             const auto expected =
-                slot.type == BindingType::sampledTexture ? TextureViewUsage::sampled : TextureViewUsage::storage;
+                slot.type == BindingType::storageTexture ? TextureViewUsage::storage : TextureViewUsage::sampled;
             if (view->usage != expected)
             {
                 return std::unexpected(Error{
@@ -1514,6 +1536,26 @@ namespace rachis::vulkan
                                           const BindingWrite& write,
                                           VulkanBindingManager::BindingSlot& slot)
         {
+            if (slot.type == BindingType::combinedTextureSampler)
+            {
+                const auto* pair = std::get_if<CombinedTextureSampler>(&write.resource);
+                const auto* view = std::get_if<TextureViewHandle>(&write.resource);
+                if ((!pair && !view) || (!slot.immutableSampler && (!pair || !pair->sampler)) ||
+                    (slot.immutableSampler && pair && pair->sampler))
+                    return std::unexpected(Error{ErrorCode::invalidArgument,
+                                                 0,
+                                                 "A combined binding requires a sampled view and exactly one sampler "
+                                                 "supplied by the layout or write."});
+                auto result = bindTextureView(sources.resources, {.resource = pair ? pair->view : *view}, slot);
+                if (!result || slot.immutableSampler)
+                    return result;
+                auto sampler = sources.resources.resolveBindingSampler(pair->sampler);
+                if (!sampler)
+                    return std::unexpected(std::move(sampler.error()));
+                slot.sampler = sampler->sampler;
+                slot.samplerKeepAlive = std::move(sampler->keepAlive);
+                return {};
+            }
             if (isBufferType(slot.type) || isTexelBufferBinding(slot.type))
             {
                 return bindBuffer(sources.resources, write, sources.bufferLimits, slot);
@@ -1609,7 +1651,8 @@ namespace rachis::vulkan
                 const auto count = logicalDescriptorCount(entry, variableDescriptorCount);
                 for (std::uint32_t element = 0; element < count; ++element, ++currentSlot)
                 {
-                    if (entry.immutableSamplers.empty() && !hasAny(entry.flags, BindingFlag::partiallyBound) &&
+                    if ((entry.type != BindingType::sampler || entry.immutableSamplers.empty()) &&
+                        !hasAny(entry.flags, BindingFlag::partiallyBound) &&
                         std::holds_alternative<std::monostate>(slots[currentSlot].resource))
                     {
                         return std::unexpected(Error{
@@ -1731,7 +1774,8 @@ namespace rachis::vulkan
                 const auto count = logicalDescriptorCount(entry, variableDescriptorCount);
                 for (std::uint32_t index = 0; index < count; ++index)
                 {
-                    slots.push_back(VulkanBindingManager::BindingSlot{.type = entry.type});
+                    slots.push_back(VulkanBindingManager::BindingSlot{
+                        .type = entry.type, .immutableSampler = !entry.immutableSamplers.empty()});
                 }
             }
             return slots;
@@ -1773,10 +1817,11 @@ namespace rachis::vulkan
                     };
                     write.pBufferInfo = &buffers_[storageIndex];
                 }
-                else if (entry.type == BindingType::sampledTexture || entry.type == BindingType::storageTexture)
+                else if (entry.type == BindingType::sampledTexture || entry.type == BindingType::storageTexture ||
+                         entry.type == BindingType::combinedTextureSampler)
                 {
                     images_[storageIndex] = VkDescriptorImageInfo{
-                        .sampler = {},
+                        .sampler = slot.sampler,
                         .imageView = slot.imageView,
                         .imageLayout = slot.shaderLayout,
                     };
