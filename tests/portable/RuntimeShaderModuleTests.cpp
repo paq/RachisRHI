@@ -594,6 +594,30 @@ TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specializa
     }
 }
 
+#if RACHIS_ENABLE_METAL
+TEST_CASE("Metal compiles a runtime SPIR-V ray query and reflects its acceleration structure",
+          RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    auto created = createDevice(DeviceDesc{.backend = Backend::metal});
+    REQUIRE(created);
+    auto& device = *created;
+    auto shader =
+        device.createShaderModule(spirvModule(ShaderStage::compute, spirvBytes(spirv::rayQueryCompute), "Ray query"));
+    if (!shader)
+        FAIL(shader.error().message);
+    auto reflected = device.shaderModuleInterface(*shader);
+    REQUIRE(reflected);
+    REQUIRE(reflected->bindings.size() == 2);
+    CHECK(std::ranges::any_of(reflected->bindings, [](const auto& binding) {
+        return binding.set == 0 && binding.binding == 4 && binding.type == ShaderResourceType::accelerationStructure &&
+               binding.count == 1;
+    }));
+    REQUIRE(device.destroyShaderModule(*shader));
+}
+
+#endif
+
 TEST_CASE("Metal SPIR-V DrawIndex reads direct and indirect record indices", RACHIS_RUNTIME_SHADER_TAGS)
 {
     for (const auto& spec : runtimeBackends())
