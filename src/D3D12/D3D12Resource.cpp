@@ -184,6 +184,7 @@ namespace rachis::d3d12
                     resources.push_back(QueueManager::ResourceRetention{
                         .owner = mapping,
                         .internal = true,
+                        .sparseLeases = {&mapping, 1},
                     });
                 }
                 return queues.retainCommandDependencies(

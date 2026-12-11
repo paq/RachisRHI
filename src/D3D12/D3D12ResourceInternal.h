@@ -143,6 +143,8 @@ namespace rachis::d3d12
         std::vector<SparseMappingRegion> regions;
         TimelinePoint publication;
         bool publicationUnavailable = false;
+        mutable std::mutex submissionMutex;
+        mutable std::array<TimelinePoint, kD3D12ResidencyQueueCount> lastUses{};
         mutable std::atomic_uint32_t commandRetentions = 0;
     };
 
@@ -161,7 +163,25 @@ namespace rachis::d3d12
 
         ~SparseMappingCommandLease()
         {
-            mapping_->commandRetentions.fetch_sub(1, std::memory_order_acq_rel);
+            if (!submitted_)
+            {
+                mapping_->commandRetentions.fetch_sub(1, std::memory_order_acq_rel);
+            }
+        }
+
+        void markSubmitted(TimelinePoint point) noexcept
+        {
+            const std::scoped_lock lock(mapping_->submissionMutex);
+            auto& lastUse = mapping_->lastUses[d3d12ResidencyQueueIndex(point.queueType())];
+            if (lastUse.value() < point.value())
+            {
+                lastUse = point;
+            }
+            if (!submitted_)
+            {
+                submitted_ = true;
+                mapping_->commandRetentions.fetch_sub(1, std::memory_order_release);
+            }
         }
 
         SparseMappingCommandLease(const SparseMappingCommandLease&) = delete;
@@ -176,6 +196,7 @@ namespace rachis::d3d12
 
     private:
         std::shared_ptr<const SparseMappingState> mapping_;
+        bool submitted_ = false;
     };
 
     struct BufferRecord final
