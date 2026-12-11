@@ -243,7 +243,8 @@ namespace rachis::vulkan
     [[nodiscard]] Result<std::vector<VulkanPhysicalDeviceRecord>> discoverVulkanPhysicalDevices(
         VkInstance instance, const VulkanInstanceTable& instanceTable, const VulkanInstanceReport& instanceReport);
 
-    [[nodiscard]] VulkanQueueFamilies selectVulkanQueueFamilies(std::span<const VkQueueFamilyProperties> families);
+    [[nodiscard]] VulkanQueueFamilies selectVulkanQueueFamilies(std::span<const VkQueueFamilyProperties> families,
+                                                                bool preferGraphicsCompute = false);
 
     [[nodiscard]] const VulkanPhysicalDeviceRecord* selectVulkanPhysicalDevice(
         const std::vector<VulkanPhysicalDeviceRecord>& devices,

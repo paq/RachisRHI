@@ -1716,7 +1716,7 @@ TEST_CASE("Vulkan queue selection gives each queue type its own native queue unl
     constexpr VkQueueFlags general = graphics | compute | transfer;
     constexpr VkExtent3D coarseGranularity{16, 16, 8};
 
-    SECTION("a second graphics-family queue is preferred over a dedicated compute family")
+    SECTION("the driver workaround prefers a second graphics-family queue over a dedicated compute family")
     {
         const std::array families{
             queueFamily(general | sparse, 16),
@@ -1724,7 +1724,9 @@ TEST_CASE("Vulkan queue selection gives each queue type its own native queue unl
             queueFamily(compute | transfer | sparse, 8),
             queueFamily(transfer | sparse | VK_QUEUE_VIDEO_DECODE_BIT_KHR, 1),
         };
-        const auto selected = rachis::vulkan::selectVulkanQueueFamilies(families);
+        const auto standard = rachis::vulkan::selectVulkanQueueFamilies(families);
+        checkSelectedQueues(standard, {.family = 0, .index = 0}, {.family = 2, .index = 0}, {.family = 1, .index = 0});
+        const auto selected = rachis::vulkan::selectVulkanQueueFamilies(families, true);
         checkSelectedQueues(selected, {.family = 0, .index = 0}, {.family = 0, .index = 1}, {.family = 1, .index = 0});
 
         rachis::vulkan::VulkanQueueHandles queues{};
