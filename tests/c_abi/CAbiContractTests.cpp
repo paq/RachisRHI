@@ -349,6 +349,75 @@ namespace
 } // namespace
 
 #ifdef RACHIS_CABI_GRAPHICS_VERTEX_PATH
+TEST_CASE("C ABI validates and transfers Metal source stage interfaces",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][graphics]")
+{
+    auto error = makeError();
+    auto device = createDevice(error);
+    constexpr char source[] = R"(#include <metal_stdlib>
+using namespace metal;
+struct Out { float4 position [[position]]; float4 color [[user(locn0)]]; };
+vertex Out vs() { return {float4(0), float4(1)}; }
+fragment float4 ps(Out input [[stage_in]]) { return input.color; })";
+    rachis_shader_stage_variable varying{0, 0, 4, RACHIS_SHADER_COMPONENT_FLOAT32};
+    rachis_shader_stage_interface stageIo{};
+    stageIo.output_count = 1;
+    rachis_shader_module_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.stage = RACHIS_SHADER_VERTEX;
+    desc.bytecode = source;
+    desc.bytecode_size = sizeof(source) - 1;
+    desc.entry_point = "vs";
+    desc.code_format = RACHIS_SHADER_CODE_METAL_SOURCE;
+    desc.metal_stage_interface = &stageIo;
+    rachis_handle vertex = 0;
+    CHECK(rachis_shader_module_create(device.get(), &desc, &vertex, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    stageIo.outputs = &varying;
+    varying.component_type = UINT32_MAX;
+    CHECK(rachis_shader_module_create(device.get(), &desc, &vertex, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    if (RACHIS_SMOKE_BACKEND != RACHIS_BACKEND_METAL)
+    {
+        return;
+    }
+    varying.component_type = RACHIS_SHADER_COMPONENT_FLOAT32;
+    requireOk(rachis_shader_module_create(device.get(), &desc, &vertex, &error), error);
+    stageIo = {.inputs = &varying, .input_count = 1};
+    desc.stage = RACHIS_SHADER_PIXEL;
+    desc.entry_point = "ps";
+    rachis_handle pixel = 0;
+    requireOk(rachis_shader_module_create(device.get(), &desc, &pixel, &error), error);
+    rachis_pipeline_layout_desc layoutDesc{};
+    layoutDesc.struct_size = sizeof(layoutDesc);
+    layoutDesc.abi_version = RACHIS_ABI_VERSION;
+    rachis_handle layout = 0;
+    requireOk(rachis_pipeline_layout_create(device.get(), &layoutDesc, &layout, &error), error);
+    rachis_color_target target{};
+    target.format = RACHIS_FORMAT_RGBA8_UNORM;
+    target.write_mask = RACHIS_COLOR_WRITE_ALL;
+    rachis_graphics_pipeline_desc pipelineDesc{};
+    pipelineDesc.struct_size = sizeof(pipelineDesc);
+    pipelineDesc.abi_version = RACHIS_ABI_VERSION;
+    pipelineDesc.layout = layout;
+    pipelineDesc.vertex_shader = vertex;
+    pipelineDesc.pixel_shader = pixel;
+    pipelineDesc.topology = RACHIS_TOPOLOGY_TRIANGLE_LIST;
+    pipelineDesc.color_targets = &target;
+    pipelineDesc.color_target_count = 1;
+    rachis_handle pipeline = 0;
+    requireOk(rachis_graphics_pipeline_create(device.get(), &pipelineDesc, &pipeline, &error), error);
+    requireOk(rachis_pipeline_destroy(device.get(), pipeline, &error), error);
+    requireOk(rachis_shader_module_destroy(device.get(), pixel, &error), error);
+    varying.location = 1;
+    requireOk(rachis_shader_module_create(device.get(), &desc, &pixel, &error), error);
+    pipelineDesc.pixel_shader = pixel;
+    CHECK(rachis_graphics_pipeline_create(device.get(), &pipelineDesc, &pipeline, &error) ==
+          RACHIS_STATUS_VALIDATION_ERROR);
+    requireOk(rachis_shader_module_destroy(device.get(), pixel, &error), error);
+    requireOk(rachis_shader_module_destroy(device.get(), vertex, &error), error);
+    requireOk(rachis_pipeline_layout_destroy(device.get(), layout, &error), error);
+}
+
 TEST_CASE("C ABI graphics pipeline draws through the shared Rachis module",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][graphics]")
 {

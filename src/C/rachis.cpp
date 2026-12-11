@@ -1426,6 +1426,31 @@ namespace
                                   : device->native.drawIndirect(commandBuffer, native));
         });
     }
+    [[nodiscard]] bool convertStageVariables(const rachis_shader_stage_variable* values,
+                                             std::uint32_t count,
+                                             std::vector<rachis::ShaderStageVariable>& output)
+    {
+        if (!validArray(values, count))
+        {
+            return false;
+        }
+        output.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i)
+        {
+            const auto& value = values[i];
+            if (value.component_type > RACHIS_SHADER_COMPONENT_UINT32 || value.first_component >= 4 ||
+                value.component_count == 0 || value.component_count > 4 - value.first_component)
+            {
+                return false;
+            }
+            output.push_back({.location = value.location,
+                              .firstComponent = value.first_component,
+                              .componentCount = value.component_count,
+                              .componentType = static_cast<rachis::ShaderStageComponentType>(value.component_type)});
+        }
+        return true;
+    }
+
     [[nodiscard]] bool convertSpecializationConstants(const rachis_specialization_constant* values,
                                                       std::uint32_t count,
                                                       std::vector<rachis::SpecializationConstant>& output)
@@ -3346,6 +3371,16 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid shader specialization constants");
             }
+            std::vector<rachis::ShaderStageVariable> inputs;
+            std::vector<rachis::ShaderStageVariable> outputs;
+            const auto* stageInterface = desc->metal_stage_interface;
+            if (stageInterface != nullptr &&
+                (desc->code_format != RACHIS_SHADER_CODE_METAL_SOURCE ||
+                 !convertStageVariables(stageInterface->inputs, stageInterface->input_count, inputs) ||
+                 !convertStageVariables(stageInterface->outputs, stageInterface->output_count, outputs)))
+            {
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid Metal stage interface");
+            }
             std::vector<rachis::MetalSourceBinding> metalSourceBindings;
             metalSourceBindings.reserve(desc->metal_source_binding_count);
             for (std::uint32_t i = 0; i < desc->metal_source_binding_count; ++i)
@@ -3404,6 +3439,11 @@ extern "C"
                 native.specializationConstants = specializationConstants;
                 native.codeFormat = static_cast<rachis::ShaderCodeFormat>(desc->code_format);
                 native.reflectInterface = reflectInterface;
+                if (stageInterface != nullptr)
+                {
+                    native.metalSource.stageInterface =
+                        rachis::ShaderStageInterfaceDesc{.inputs = inputs, .outputs = outputs};
+                }
                 native.metalSource.bindings = metalSourceBindings;
                 native.metalSource.pushConstantBufferIndex = desc->metal_push_constant_buffer_index;
                 return device->native.createShaderModule(native);
