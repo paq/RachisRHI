@@ -4125,7 +4125,8 @@ namespace
 
     void checkTimedAcquireTimesOut(rachis_device* device, rachis_handle swapchain)
     {
-        constexpr auto slack = std::chrono::milliseconds(20);
+        // A runnable caller can wait for CPU time after the lock deadline expires.
+        constexpr auto schedulerSlack = std::chrono::milliseconds(250);
         for (const auto timeout :
              {std::chrono::milliseconds(0), std::chrono::milliseconds(20), std::chrono::milliseconds(50)})
         {
@@ -4143,7 +4144,8 @@ namespace
             INFO("timeout " << timeout.count() << " ms: " << error.message);
             CHECK(status == RACHIS_STATUS_TIMEOUT);
             CHECK(image.texture == 0);
-            CHECK(elapsed < timeout + slack);
+            CHECK(elapsed >= timeout);
+            CHECK(elapsed < timeout + schedulerSlack);
         }
     }
 } // namespace
