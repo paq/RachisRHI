@@ -3630,7 +3630,7 @@ namespace rachis::d3d12
         initializeDescriptorSources(**layout, *record);
         const BindingSourceManagers sourceManagers{.resources = resources, .views = views, .samplers = samplers};
         auto writes = desc.writes;
-        std::vector<BindingWrite> expanded;
+        std::optional<std::vector<BindingWrite>> expanded;
         if (auto status = (*layout)->combined.expandWrites(writes, expanded); !status)
             return std::unexpected(std::move(status.error()));
         auto applied = applyBindingWrites(sourceManagers, **layout, writes, *record);
@@ -3706,7 +3706,7 @@ namespace rachis::d3d12
             return std::unexpected(std::move(stored.error()));
         }
         const auto& current = *stored;
-        std::vector<BindingWrite> expanded;
+        std::optional<std::vector<BindingWrite>> expanded;
         if (auto status = current->layout->combined.expandWrites(writes, expanded); !status)
             return status;
         auto poolAlive = validateBindingPoolAlive(*current);

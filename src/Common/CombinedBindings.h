@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <array>
+#include <optional>
 #include <vector>
 
 namespace rachis::detail
@@ -63,10 +64,11 @@ namespace rachis::detail
         }
 
         [[nodiscard]] Status expandWrites(std::span<const BindingWrite>& writes,
-                                          std::vector<BindingWrite>& expanded) const
+                                          std::optional<std::vector<BindingWrite>>& scratch) const
         {
             if (entries.empty())
                 return {};
+            auto& expanded = scratch.emplace();
             for (const auto& write : writes)
             {
                 const auto entry = std::ranges::find(entries, write.binding, &CombinedEntry::binding);

@@ -1449,7 +1449,7 @@ namespace rachis::metal
         }
 
         auto writes = desc.writes;
-        std::vector<BindingWrite> expanded;
+        std::optional<std::vector<BindingWrite>> expanded;
         if (auto status = layout->combined.expandWrites(writes, expanded); !status)
             return std::unexpected(std::move(status.error()));
         auto slots = metalMakeSlots(*layout, desc.variableDescriptorCount);
@@ -1787,7 +1787,7 @@ namespace rachis::metal
                 collectMetalQueue(timeline);
         std::shared_ptr<MetalBindingSetRecord> current;
         std::shared_ptr<MetalBindingSetVersion> previousVersion;
-        std::vector<BindingWrite> expanded;
+        std::optional<std::vector<BindingWrite>> expanded;
         {
             std::scoped_lock const lock(mutex_);
             if (native_ == nullptr || native_->device == nil)
