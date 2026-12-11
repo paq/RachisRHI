@@ -1157,9 +1157,8 @@ TEST_CASE("Vulkan SPIR-V reads a color attachment in the current rendering scope
 {
     using namespace rachis;
     auto created = createDevice(rachis::test::vulkanDeviceDesc());
-    if (!created && created.error().code == ErrorCode::unsupported)
-        SKIP(created.error().message);
-    REQUIRE(created);
+    if (rachis::test::skipWithoutCreatedDevice(created))
+        return;
     auto& device = *created;
     auto capabilities = device.capabilities();
     REQUIRE(capabilities);
