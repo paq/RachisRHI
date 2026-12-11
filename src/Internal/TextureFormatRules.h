@@ -20,7 +20,7 @@ namespace rachis::detail
         return format == Format::d32Float || format == Format::d16Unorm || formatHasStencil(format);
     }
 
-    inline constexpr std::size_t formatCount = static_cast<std::size_t>(Format::astc12x12UnormSrgb) + 1U;
+    inline constexpr std::size_t formatCount = static_cast<std::size_t>(Format::rgba16Snorm) + 1U;
 
     [[nodiscard]] constexpr bool formatIsEtc2(Format format) noexcept
     {

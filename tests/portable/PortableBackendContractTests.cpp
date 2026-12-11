@@ -2535,7 +2535,7 @@ TEST_CASE("Portable formats that advertise sampled 2D support create sampled tex
 
     std::uint32_t sampledFormatCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::astc12x12UnormSrgb);
+         raw <= static_cast<std::uint8_t>(rachis::Format::rgba16Snorm);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -2591,7 +2591,7 @@ TEST_CASE("Portable formats that advertise 3D support create 3D textures", RACHI
 
     std::uint32_t volumeFormatCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::astc12x12UnormSrgb);
+         raw <= static_cast<std::uint8_t>(rachis::Format::rgba16Snorm);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);
@@ -2698,7 +2698,7 @@ TEST_CASE("Portable formats that advertise multisampled color attachments create
 
     std::uint32_t multisampledTargetCount = 0;
     for (auto raw = static_cast<std::uint8_t>(rachis::Format::r8Unorm);
-         raw <= static_cast<std::uint8_t>(rachis::Format::astc12x12UnormSrgb);
+         raw <= static_cast<std::uint8_t>(rachis::Format::rgba16Snorm);
          ++raw)
     {
         const auto format = static_cast<rachis::Format>(raw);

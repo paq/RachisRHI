@@ -29,6 +29,46 @@ namespace rachis::d3d12::format
     {
         switch (value)
         {
+        case Format::rgb10a2Unorm:
+            return Info{
+                DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, DXGI_FORMAT_R10G10B10A2_UNORM, 1, 1, 4};
+        case Format::rg11b10Ufloat:
+            return Info{DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, DXGI_FORMAT_R11G11B10_FLOAT, 1, 1, 4};
+        case Format::rgb9e5Ufloat:
+            return Info{DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+                        DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+                        DXGI_FORMAT_R9G9B9E5_SHAREDEXP,
+                        1,
+                        1,
+                        4};
+        case Format::r16Unorm:
+            return Info{DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_UNORM, DXGI_FORMAT_R16_UNORM, 1, 1, 2};
+        case Format::rg16Unorm:
+            return Info{DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_UNORM, DXGI_FORMAT_R16G16_UNORM, 1, 1, 4};
+        case Format::rgba16Unorm:
+            return Info{DXGI_FORMAT_R16G16B16A16_UNORM,
+                        DXGI_FORMAT_R16G16B16A16_UNORM,
+                        DXGI_FORMAT_R16G16B16A16_UNORM,
+                        1,
+                        1,
+                        8};
+        case Format::r8Snorm:
+            return Info{DXGI_FORMAT_R8_SNORM, DXGI_FORMAT_R8_SNORM, DXGI_FORMAT_R8_SNORM, 1, 1, 1};
+        case Format::rg8Snorm:
+            return Info{DXGI_FORMAT_R8G8_SNORM, DXGI_FORMAT_R8G8_SNORM, DXGI_FORMAT_R8G8_SNORM, 1, 1, 2};
+        case Format::rgba8Snorm:
+            return Info{DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R8G8B8A8_SNORM, DXGI_FORMAT_R8G8B8A8_SNORM, 1, 1, 4};
+        case Format::r16Snorm:
+            return Info{DXGI_FORMAT_R16_SNORM, DXGI_FORMAT_R16_SNORM, DXGI_FORMAT_R16_SNORM, 1, 1, 2};
+        case Format::rg16Snorm:
+            return Info{DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_SNORM, DXGI_FORMAT_R16G16_SNORM, 1, 1, 4};
+        case Format::rgba16Snorm:
+            return Info{DXGI_FORMAT_R16G16B16A16_SNORM,
+                        DXGI_FORMAT_R16G16B16A16_SNORM,
+                        DXGI_FORMAT_R16G16B16A16_SNORM,
+                        1,
+                        1,
+                        8};
         case Format::r8Unorm:
             return Info{DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, DXGI_FORMAT_R8_UNORM, 1, 1, 1};
         case Format::rg8Unorm:

@@ -275,6 +275,18 @@ namespace rachis
         astc12x10UnormSrgb,
         astc12x12Unorm,
         astc12x12UnormSrgb,
+        rgb10a2Unorm,
+        rg11b10Ufloat,
+        rgb9e5Ufloat,
+        r16Unorm,
+        rg16Unorm,
+        rgba16Unorm,
+        r8Snorm,
+        rg8Snorm,
+        rgba8Snorm,
+        r16Snorm,
+        rg16Snorm,
+        rgba16Snorm,
     };
 
     [[nodiscard]] constexpr bool isTextureViewFormatCompatible(Format textureFormat, Format viewFormat) noexcept

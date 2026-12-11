@@ -295,6 +295,18 @@ namespace
     static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X10_UNORM_SRGB) == bitsOf(rachis::Format::astc12x10UnormSrgb));
     static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X12_UNORM) == bitsOf(rachis::Format::astc12x12Unorm));
     static_assert(bitsOf(RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB) == bitsOf(rachis::Format::astc12x12UnormSrgb));
+    static_assert(bitsOf(RACHIS_FORMAT_RGB10A2_UNORM) == bitsOf(rachis::Format::rgb10a2Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RG11B10_UFLOAT) == bitsOf(rachis::Format::rg11b10Ufloat));
+    static_assert(bitsOf(RACHIS_FORMAT_RGB9E5_UFLOAT) == bitsOf(rachis::Format::rgb9e5Ufloat));
+    static_assert(bitsOf(RACHIS_FORMAT_R16_UNORM) == bitsOf(rachis::Format::r16Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RG16_UNORM) == bitsOf(rachis::Format::rg16Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA16_UNORM) == bitsOf(rachis::Format::rgba16Unorm));
+    static_assert(bitsOf(RACHIS_FORMAT_R8_SNORM) == bitsOf(rachis::Format::r8Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RG8_SNORM) == bitsOf(rachis::Format::rg8Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA8_SNORM) == bitsOf(rachis::Format::rgba8Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_R16_SNORM) == bitsOf(rachis::Format::r16Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RG16_SNORM) == bitsOf(rachis::Format::rg16Snorm));
+    static_assert(bitsOf(RACHIS_FORMAT_RGBA16_SNORM) == bitsOf(rachis::Format::rgba16Snorm));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_1D) == bitsOf(rachis::FormatFeature::texture1D));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_2D) == bitsOf(rachis::FormatFeature::texture2D));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_TEXTURE_3D) == bitsOf(rachis::FormatFeature::texture3D));
@@ -576,7 +588,7 @@ namespace
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
     {
-        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB)
+        if (format == RACHIS_FORMAT_UNKNOWN || format > RACHIS_FORMAT_RGBA16_SNORM)
         {
             return std::nullopt;
         }
@@ -610,7 +622,7 @@ namespace
     [[nodiscard]] std::uint32_t formatOf(rachis::Format format) noexcept
     {
         const auto raw = static_cast<std::uint32_t>(format);
-        return raw <= RACHIS_FORMAT_ASTC_12X12_UNORM_SRGB ? raw : RACHIS_FORMAT_UNKNOWN;
+        return raw <= RACHIS_FORMAT_RGBA16_SNORM ? raw : RACHIS_FORMAT_UNKNOWN;
     }
 
     [[nodiscard]] bool validStages(std::uint32_t stages) noexcept

@@ -163,6 +163,30 @@ namespace rachis::metal
     {
         switch (format)
         {
+        case rachis::Format::rgb10a2Unorm:
+            return MTLPixelFormatRGB10A2Unorm;
+        case rachis::Format::rg11b10Ufloat:
+            return MTLPixelFormatRG11B10Float;
+        case rachis::Format::rgb9e5Ufloat:
+            return MTLPixelFormatRGB9E5Float;
+        case rachis::Format::r16Unorm:
+            return MTLPixelFormatR16Unorm;
+        case rachis::Format::rg16Unorm:
+            return MTLPixelFormatRG16Unorm;
+        case rachis::Format::rgba16Unorm:
+            return MTLPixelFormatRGBA16Unorm;
+        case rachis::Format::r8Snorm:
+            return MTLPixelFormatR8Snorm;
+        case rachis::Format::rg8Snorm:
+            return MTLPixelFormatRG8Snorm;
+        case rachis::Format::rgba8Snorm:
+            return MTLPixelFormatRGBA8Snorm;
+        case rachis::Format::r16Snorm:
+            return MTLPixelFormatR16Snorm;
+        case rachis::Format::rg16Snorm:
+            return MTLPixelFormatRG16Snorm;
+        case rachis::Format::rgba16Snorm:
+            return MTLPixelFormatRGBA16Snorm;
         case rachis::Format::r8Unorm:
             return MTLPixelFormatR8Unorm;
         case rachis::Format::rg8Unorm:

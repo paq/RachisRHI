@@ -3513,14 +3513,24 @@ namespace rachis::vulkan
         {
             switch (format)
             {
+            case Format::r8Snorm:
             case Format::r8Unorm:
             case Format::r8Uint:
             case Format::r8Sint:
                 return 1;
+            case Format::r16Unorm:
+            case Format::rg8Snorm:
+            case Format::r16Snorm:
             case Format::rg8Unorm:
             case Format::rg8Uint:
             case Format::rg8Sint:
                 return 2;
+            case Format::rgb10a2Unorm:
+            case Format::rg11b10Ufloat:
+            case Format::rgb9e5Ufloat:
+            case Format::rg16Unorm:
+            case Format::rgba8Snorm:
+            case Format::rg16Snorm:
             case Format::rgba8Unorm:
             case Format::rgba8UnormSrgb:
             case Format::bgra8Unorm:
@@ -3534,6 +3544,8 @@ namespace rachis::vulkan
             case Format::rg16Uint:
             case Format::rg16Sint:
                 return 4;
+            case Format::rgba16Unorm:
+            case Format::rgba16Snorm:
             case Format::rgba16Float:
             case Format::rgba16Uint:
             case Format::rgba16Sint:
