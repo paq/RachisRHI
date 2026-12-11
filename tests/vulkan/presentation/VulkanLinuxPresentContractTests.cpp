@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <filesystem>
 #include <fstream>
 #include <memory>
@@ -538,6 +539,74 @@ namespace
         return text.str();
     }
 
+    std::uint64_t monotonicNanoseconds()
+    {
+        timespec now{};
+        REQUIRE(clock_gettime(CLOCK_MONOTONIC, &now) == 0);
+        return static_cast<std::uint64_t>(now.tv_sec) * 1'000'000'000ULL + static_cast<std::uint64_t>(now.tv_nsec);
+    }
+
+    void checkPresentTiming(OpenedWindow& window)
+    {
+        std::atomic_uint64_t errors{};
+        auto device = requireHardwareDevice(errors);
+        const auto surface = requireSurface(device, window.host(), "Linux WSI present timing");
+        const auto caps = requireCapabilities(device, surface);
+        REQUIRE_FALSE(caps.formats.empty());
+        const auto swapchain = requireSwapchain(device, surface, caps, caps.formats.front(), rachis::PresentMode::fifo);
+        std::array<rachis::PresentTiming, rachis::presentTimingMinHistory> records{};
+        const auto initial = device.querySwapchainPresentTimings(swapchain, 1, records);
+        if (!initial && initial.error().code == rachis::ErrorCode::unsupported)
+        {
+            REQUIRE(device.destroySwapchain(swapchain));
+            REQUIRE(device.destroySurface(surface));
+            SKIP("The Vulkan driver and surface expose no monotonic presentation timing source.");
+        }
+        REQUIRE(initial);
+        const auto start = monotonicNanoseconds();
+        std::uint64_t displayed = 0;
+        std::uint64_t lastTime = 0;
+        std::uint64_t next = 1;
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(10);
+        for (std::uint64_t frame = 1; displayed < 2 && std::chrono::steady_clock::now() < deadline; ++frame)
+        {
+            presentFrame(device, swapchain);
+            window.pump();
+            const auto timing = device.querySwapchainPresentTimings(swapchain, next, records);
+            REQUIRE(timing);
+            CHECK(timing->cpuClock == rachis::CpuClock::monotonic);
+            CHECK(timing->cpuFrequency == 1'000'000'000ULL);
+            CHECK(timing->generation == initial->generation);
+            if (timing->maxRefreshIntervalNs != 0)
+            {
+                CHECK(timing->refreshIntervalNs > 0);
+                CHECK(timing->maxRefreshIntervalNs >= timing->refreshIntervalNs);
+            }
+            CHECK(timing->submittedSequence == frame);
+            REQUIRE(timing->recordCount <= records.size());
+            const auto end = monotonicNanoseconds();
+            for (const auto& record : std::span(records).first(timing->recordCount))
+            {
+                REQUIRE(record.presentSequence >= next);
+                REQUIRE(record.presentSequence <= timing->settledSequence);
+                next = record.presentSequence + 1;
+                if (rachis::hasAny(record.flags, rachis::PresentTimingFlags::displayed))
+                {
+                    CHECK(record.presentTime >= start);
+                    CHECK(record.presentTime >= lastTime);
+                    CHECK(record.presentTime <= end);
+                    lastTime = record.presentTime;
+                    ++displayed;
+                }
+            }
+        }
+        CHECK(displayed >= 2);
+        REQUIRE(device.waitIdle());
+        REQUIRE(device.destroySwapchain(swapchain));
+        REQUIRE(device.destroySurface(surface));
+        CHECK(errors.load() == 0);
+    }
+
     void checkVerifiedPresentation(OpenedWindow& window)
     {
         const auto host = window.host();
@@ -981,4 +1050,20 @@ TEST_CASE("Vulkan XCB presentation soak resizes and presents 600 frames without 
 {
     auto window = OpenedWindow::xcb();
     checkPresentationSoak(window, 600);
+}
+
+TEST_CASE("Vulkan reports displayed FIFO frames in the Linux monotonic clock on Wayland",
+          "[size:medium][requires:InteractiveDesktop][requires:Wayland][requires:HardwareVulkan][rhi][vulkan][linux]["
+          "present][present-timing]")
+{
+    auto window = OpenedWindow::wayland();
+    checkPresentTiming(window);
+}
+
+TEST_CASE("Vulkan reports displayed FIFO frames in the Linux monotonic clock on XCB",
+          "[size:medium][requires:InteractiveDesktop][requires:X11][requires:HardwareVulkan][rhi][vulkan][linux]["
+          "present][present-timing]")
+{
+    auto window = OpenedWindow::xcb();
+    checkPresentTiming(window);
 }
