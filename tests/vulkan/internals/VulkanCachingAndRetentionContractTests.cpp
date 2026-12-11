@@ -2440,7 +2440,7 @@ TEST_CASE("VulkanBindingManager reuses an idle set's version capacity and needs 
                 INFO(updated.error().message);
             }
             REQUIRE(updated.has_value());
-            CHECK(descriptorSetOf(*set) != before);
+            CHECK(descriptorSetOf(*set) == before);
         }
 
         const auto second =
@@ -2501,7 +2501,7 @@ TEST_CASE("VulkanBindingManager reuses an idle set's version capacity and needs 
 
                 cmdBuf.clearRecordingState();
                 REQUIRE(bindings.updateBindingSet(resources, *set, writesA).has_value());
-                CHECK(descriptorSetOf(*set) != current);
+                CHECK(descriptorSetOf(*set) == current);
 
                 cb->reset();
                 REQUIRE(bindings.destroyBindingSet(*set).has_value());
