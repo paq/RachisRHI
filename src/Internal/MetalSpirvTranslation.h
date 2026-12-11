@@ -46,6 +46,7 @@ namespace rachis::metal
         std::span<const std::byte> spirv,
         std::string_view entryPoint,
         ShaderStage stage,
-        std::span<const SpecializationConstant> moduleDefaults);
+        std::span<const SpecializationConstant> moduleDefaults,
+        bool flipVertexY);
 
 } // namespace rachis::metal

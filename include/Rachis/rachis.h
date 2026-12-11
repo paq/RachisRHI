@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 14U
+#define RACHIS_ABI_VERSION 17U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -1234,6 +1234,7 @@ extern "C"
         uint32_t metal_source_binding_count;
         uint32_t metal_push_constant_buffer_index;
         const rachis_shader_stage_interface* metal_stage_interface;
+        uint32_t flip_metal_spirv_vertex_y;
     } rachis_shader_module_desc;
 
     typedef struct rachis_shader_module_interface

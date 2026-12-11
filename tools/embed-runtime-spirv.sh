@@ -17,18 +17,21 @@ tmp="$work/RuntimeSpirvShaders.h"
     echo "namespace rachis::test::runtime_spirv"
     echo "{"
 } >"$tmp"
-for stage in vert frag comp; do
-    case "$stage" in
+for fixture in vert frag comp subpass.frag subpass.vert; do
+    stage="${fixture##*.}"
+    case "$fixture" in
         vert) symbol=vertex ;;
         frag) symbol=pixel ;;
         comp) symbol=compute ;;
+        subpass.frag) symbol=subpassPixel ;;
+        subpass.vert) symbol=subpassVertex ;;
     esac
-    glslangValidator -V --target-env vulkan1.3 -S "$stage" -o "$work/$stage.spv" "$root/tests/shaders/RuntimeSpirv.$stage" >/dev/null
+    glslangValidator -V --target-env vulkan1.3 -S "$stage" -o "$work/$stage.spv" "$root/tests/shaders/RuntimeSpirv.$fixture" >/dev/null
     spirv-val --target-env vulkan1.3 "$work/$stage.spv"
     {
         echo
         echo "    inline constexpr std::uint32_t ${symbol}[] = {"
-        od -An -v -tx4 "$work/$stage.spv" | awk '{ line = "       "; for (i = 1; i <= NF; ++i) line = line " 0x" $i "U,"; print line }'
+        od -An -v -tx4 "$work/$stage.spv" | awk 'NF { line = "       "; for (i = 1; i <= NF; ++i) line = line " 0x" $i "U,"; print line }'
         echo "    };"
     } >>"$tmp"
 done
