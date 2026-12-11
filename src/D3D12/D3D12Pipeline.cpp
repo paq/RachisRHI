@@ -3468,10 +3468,7 @@ namespace rachis::d3d12
 
         [[nodiscard]] bool hasValidAttachmentsAndVertexBufferCount(const GraphicsPipelineDesc& desc) noexcept
         {
-            const bool captureOnly = !desc.streamOutputEntries.empty() && !desc.rasterizedStream.has_value();
-            const bool hasAttachment = !desc.colorTargets.empty() || desc.depthStencil.format != Format::unknown;
-            return desc.colorTargets.size() <= maxColorAttachments && desc.vertexBuffers.size() <= maxVertexBuffers &&
-                   (captureOnly || hasAttachment);
+            return desc.colorTargets.size() <= maxColorAttachments && desc.vertexBuffers.size() <= maxVertexBuffers;
         }
 
         [[nodiscard]] bool hasValidMultisampleState(const GraphicsPipelineDesc& desc) noexcept
@@ -4317,6 +4314,18 @@ namespace rachis::d3d12
                                      : D3D12_SHADER_BYTECODE{shader->bytecode->data(), shader->bytecode->size()};
         }
 
+        [[nodiscard]] constexpr bool hasNoAttachments(const GraphicsPipelineDesc& desc) noexcept
+        {
+            return desc.colorTargets.empty() && desc.depthStencil.format == Format::unknown;
+        }
+
+        // Without a render target or depth-stencil view, the sample count comes from ForcedSampleCount, and the
+        // pipeline's SampleDesc stays single-sampled.
+        [[nodiscard]] constexpr UINT forcedSampleCount(const GraphicsPipelineDesc& desc) noexcept
+        {
+            return hasNoAttachments(desc) && desc.sampleCount != 1 ? desc.sampleCount : 0U;
+        }
+
         [[nodiscard]] constexpr D3D12_RASTERIZER_DESC nativeRasterizerState(const GraphicsPipelineDesc& desc) noexcept
         {
             return {
@@ -4329,7 +4338,7 @@ namespace rachis::d3d12
                 .DepthClipEnable = desc.depthClipEnabled ? TRUE : FALSE,
                 .MultisampleEnable = desc.sampleCount == 1 ? FALSE : TRUE,
                 .AntialiasedLineEnable = FALSE,
-                .ForcedSampleCount = 0,
+                .ForcedSampleCount = forcedSampleCount(desc),
                 .ConservativeRaster = nativeConservativeRasterizationMode(desc.conservativeRasterization),
             };
         }
@@ -4371,7 +4380,7 @@ namespace rachis::d3d12
                 nativeDesc.RTVFormats[index] = nativeFormat(desc.colorTargets[index].format);
             }
             nativeDesc.DSVFormat = nativeFormat(desc.depthStencil.format);
-            nativeDesc.SampleDesc = {desc.sampleCount, 0};
+            nativeDesc.SampleDesc = {forcedSampleCount(desc) != 0 ? 1U : desc.sampleCount, 0};
             nativeDesc.NodeMask = 0;
             nativeDesc.CachedPSO = {};
             nativeDesc.Flags = desc.dynamicDepthBiasEnabled ? D3D12_PIPELINE_STATE_FLAG_DYNAMIC_DEPTH_BIAS

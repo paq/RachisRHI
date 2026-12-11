@@ -686,7 +686,8 @@ namespace rachis::d3d12
                                                     std::uint32_t maxMultiviewViewCount)
         {
             const bool hasAttachment = !desc.colorAttachments.empty() || desc.depthStencilAttachment.has_value();
-            const bool requiresAttachment = desc.viewMask != 0 || desc.timestampWrites.has_value();
+            const bool requiresAttachment =
+                desc.viewMask != 0 || (desc.timestampWrites.has_value() && !desc.attachmentless.has_value());
             if (queueType != QueueType::graphics || state.renderingOwner != nullptr ||
                 desc.colorAttachments.size() > maxColorAttachments || (!hasAttachment && requiresAttachment))
             {
@@ -961,6 +962,13 @@ namespace rachis::d3d12
         {
             PreparedRendering prepared{.record = std::make_shared<RenderingRecord>()};
             prepared.record->viewMask = desc.viewMask;
+            if (desc.attachmentless.has_value())
+            {
+                prepared.record->width = desc.attachmentless->width;
+                prepared.record->height = desc.attachmentless->height;
+                prepared.record->layerCount = desc.attachmentless->layerCount;
+                prepared.record->sampleCount = desc.attachmentless->sampleCount;
+            }
             for (const auto& attachment : desc.colorAttachments)
             {
                 auto added = addColorAttachment(prepared, views, attachment, maxFramebufferLayers);

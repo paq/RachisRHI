@@ -1166,11 +1166,9 @@ namespace rachis::metal
         [[nodiscard]] bool metalHasInvalidAttachmentOrRasterState(const GraphicsPipelineDesc& desc,
                                                                   const DeviceCapabilities& capabilities)
         {
-            const bool usesStreamOutput = !desc.streamOutputEntries.empty();
             const bool validSampleCount = metalIsValidSampleCount(desc.sampleCount);
             const auto activeSampleMask = validSampleCount ? (1U << desc.sampleCount) - 1U : 0U;
             return desc.colorTargets.size() > maxColorAttachments || desc.vertexBuffers.size() > maxVertexBuffers ||
-                   (!usesStreamOutput && desc.colorTargets.empty() && desc.depthStencil.format == Format::unknown) ||
                    !validSampleCount || (desc.fillMode != FillMode::solid && desc.fillMode != FillMode::wireframe) ||
                    (desc.conservativeRasterization != ConservativeRasterizationMode::disabled &&
                     desc.conservativeRasterization != ConservativeRasterizationMode::overestimate) ||
@@ -1252,11 +1250,6 @@ namespace rachis::metal
             {
                 return std::unexpected(metalSelectionError(ErrorCode::unsupported,
                                                            "The device does not support wireframe rasterization."));
-            }
-            if (!desc.depthClipEnabled)
-            {
-                return std::unexpected(
-                    metalSelectionError(ErrorCode::unsupported, "The device does not support unclipped depth."));
             }
             if (desc.dynamicDepthBiasEnabled)
             {

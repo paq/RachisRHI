@@ -8,6 +8,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace rachis::metal
 {
@@ -305,6 +306,17 @@ namespace rachis::metal
             capabilities.updateAfterBindBindingArrays = true;
             capabilities.shaderDrawIndex = true;
             capabilities.primitiveRestart = true;
+            capabilities.unclippedDepth = true;
+            for (const auto [count, bit] : {std::pair{1U, rachis::SampleCountMask::x1},
+                                            std::pair{2U, rachis::SampleCountMask::x2},
+                                            std::pair{4U, rachis::SampleCountMask::x4},
+                                            std::pair{8U, rachis::SampleCountMask::x8}})
+            {
+                if ([device supportsTextureSampleCount:count])
+                {
+                    capabilities.limits.attachmentlessSampleCounts |= bit;
+                }
+            }
             if ([device supportsFamily:MTLGPUFamilyApple9])
             {
                 const auto invocations = static_cast<std::uint32_t>(threadgroup.width);

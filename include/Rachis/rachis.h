@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 9U
+#define RACHIS_ABI_VERSION 10U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -667,6 +667,8 @@ extern "C"
         uint32_t max_draw_indirect_count;
         uint32_t independent_front_and_back_stencil_reference;
         uint32_t dlss;
+        uint32_t unclipped_depth;
+        uint32_t attachmentless_sample_counts;
     } rachis_device_capabilities;
 
     typedef struct rachis_format_properties
@@ -913,6 +915,10 @@ extern "C"
         const rachis_color_attachment* color_attachments;
         uint32_t color_attachment_count;
         const rachis_depth_stencil_attachment* depth_stencil_attachment;
+        uint32_t attachmentless_width;
+        uint32_t attachmentless_height;
+        uint32_t attachmentless_layer_count;
+        uint32_t attachmentless_sample_count;
     } rachis_rendering_desc;
 
     typedef struct rachis_buffer_texture_region
@@ -1235,6 +1241,8 @@ extern "C"
         rachis_handle mesh_shader;
         const rachis_specialization_constant* specialization_constants;
         uint32_t specialization_constant_count;
+        uint32_t sample_count;
+        uint32_t depth_clamp_enabled;
     } rachis_graphics_pipeline_desc;
 
     typedef struct rachis_viewport

@@ -733,6 +733,10 @@ namespace rachis::metal
             pass.renderTargetWidth = scope.width;
             pass.renderTargetHeight = scope.height;
             pass.renderTargetArrayLength = scope.layerCount;
+            if (scope.colors.empty() && !scope.hasDepth)
+            {
+                pass.defaultRasterSampleCount = scope.sampleCount;
+            }
             for (std::uint32_t index = 0; index < scope.colors.size(); ++index)
             {
                 const bool forceClear = clearColor && index == clearColorIndex;
@@ -1941,7 +1945,8 @@ namespace rachis::metal
         [[nodiscard]] Status metalValidateRenderingShape(const RenderingDesc& desc)
         {
             if (desc.colorAttachments.size() > maxColorAttachments ||
-                (desc.colorAttachments.empty() && !desc.depthStencilAttachment.has_value()))
+                (desc.colorAttachments.empty() && !desc.depthStencilAttachment.has_value() &&
+                 !desc.attachmentless.has_value()))
             {
                 return std::unexpected(
                     metalSelectionError(ErrorCode::invalidState,
@@ -2158,6 +2163,14 @@ namespace rachis::metal
                 {
                     return resolved;
                 }
+            }
+            if (desc.attachmentless.has_value())
+            {
+                auto& scope = *pass.scope;
+                scope.width = desc.attachmentless->width;
+                scope.height = desc.attachmentless->height;
+                scope.layerCount = desc.attachmentless->layerCount;
+                scope.sampleCount = desc.attachmentless->sampleCount;
             }
             if (!desc.depthStencilAttachment.has_value())
             {

@@ -586,6 +586,9 @@ namespace rachis::d3d12
                 .maxClipDistances = D3D12_CLIP_OR_CULL_DISTANCE_COUNT,
                 .maxCullDistances = D3D12_CLIP_OR_CULL_DISTANCE_COUNT,
                 .maxCombinedClipAndCullDistances = D3D12_CLIP_OR_CULL_DISTANCE_COUNT,
+                // Rasterizer ForcedSampleCount accepts 1, 4, and 8 (and optionally 16) when no render target or
+                // depth-stencil view is bound.
+                .attachmentlessSampleCounts = SampleCountMask::x1 | SampleCountMask::x4 | SampleCountMask::x8,
             };
         }
 

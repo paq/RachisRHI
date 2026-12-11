@@ -1165,7 +1165,8 @@ TEST_CASE("Device frontend allows only draws, dispatches, and state commands ins
 
     native->queryState().activeConditionalExecution.reset();
     REQUIRE(device.copyBuffer(cb, BufferCopy{.size = 16}).has_value());
-    REQUIRE(device.beginRendering(cb, RenderingDesc{}).has_value());
+    const std::array colors{rachis::ColorAttachment{}};
+    REQUIRE(device.beginRendering(cb, RenderingDesc{.colorAttachments = colors}).has_value());
     CHECK(raw->backendInvocations == 7);
 }
 
@@ -1989,10 +1990,11 @@ TEST_CASE("Device frontend rejects vertex layouts that break format alignment be
     auto* raw = backend.get();
     auto device = rachis::detail::DeviceAccess::make(std::move(backend));
 
+    const std::array targets{rachis::ColorTargetState{.format = Format::rgba8Unorm}};
     const std::array alignedAttributes{VertexAttribute{.format = VertexFormat::float32x2, .shaderLocation = 7}};
     const auto checkRejected = [&](const VertexBufferLayout& layout) {
         const std::array layouts{VertexBufferLayout{.stride = 8, .attributes = alignedAttributes}, layout};
-        const GraphicsPipelineDesc desc{.vertexBuffers = layouts};
+        const GraphicsPipelineDesc desc{.vertexBuffers = layouts, .colorTargets = targets};
         const auto pipeline = device.createGraphicsPipeline(desc);
         REQUIRE_FALSE(pipeline.has_value());
         CHECK(pipeline.error().code == ErrorCode::invalidArgument);
@@ -2037,7 +2039,7 @@ TEST_CASE("Device frontend rejects vertex layouts that break format alignment be
     for (const auto& layout : acceptedLayouts)
     {
         const std::array layouts{layout};
-        const GraphicsPipelineDesc desc{.vertexBuffers = layouts};
+        const GraphicsPipelineDesc desc{.vertexBuffers = layouts, .colorTargets = targets};
         CHECK(device.createGraphicsPipeline(desc).has_value());
         CHECK(device.beginGraphicsPipelineCompilation(desc).has_value());
     }

@@ -856,10 +856,10 @@ namespace rachis::vulkan
             return argumentOffset + (drawIndexPrefix ? drawIndexPrefixSize : 0U);
         }
 
-        [[nodiscard]] bool requestsMultiviewOrTimestampsWithoutAttachments(const RenderingDesc& desc) noexcept
+        [[nodiscard]] bool requestsMultiviewWithoutAttachments(const RenderingDesc& desc) noexcept
         {
             const bool hasNoAttachments = desc.colorAttachments.empty() && !desc.depthStencilAttachment.has_value();
-            return hasNoAttachments && (desc.viewMask != 0 || desc.timestampWrites.has_value());
+            return hasNoAttachments && (desc.viewMask != 0 || !desc.attachmentless.has_value());
         }
 
         [[nodiscard]] Status validateRenderingViewMask(std::uint32_t viewMask, const DeviceCapabilities& capabilities)
@@ -1271,7 +1271,7 @@ namespace rachis::vulkan
         if (table_ == nullptr || resources_ == nullptr || capabilities_ == nullptr ||
             commandBuffer.native() == VK_NULL_HANDLE || commandBuffer.queueType() != QueueType::graphics ||
             state.renderingOwner != nullptr || desc.colorAttachments.size() > maxColorAttachments ||
-            requestsMultiviewOrTimestampsWithoutAttachments(desc))
+            requestsMultiviewWithoutAttachments(desc))
         {
             return std::unexpected(Error{
                 ErrorCode::invalidState,
@@ -1306,6 +1306,13 @@ namespace rachis::vulkan
             {
                 return added;
             }
+        }
+        if (desc.attachmentless.has_value())
+        {
+            rendering->width = desc.attachmentless->width;
+            rendering->height = desc.attachmentless->height;
+            rendering->layerCount = desc.attachmentless->layerCount;
+            rendering->sampleCount = desc.attachmentless->sampleCount;
         }
         if (auto referenced = resources_->retainSwapchainImages(commandBuffer.native(), builder.swapchainLeases);
             !referenced)
