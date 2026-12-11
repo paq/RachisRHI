@@ -146,7 +146,8 @@ namespace rachis::vulkan
             std::shared_ptr<CacheKeepAlive> keepAlive;
             std::set<PipelineCacheEntry> entries;
             std::string label;
-            std::mutex mutex;
+            std::shared_mutex serializationMutex;
+            std::mutex entriesMutex;
         };
 
         struct PipelineKeepAlive final
@@ -331,7 +332,7 @@ namespace rachis::vulkan
         struct VertexInputLayout;
 
         [[nodiscard]] Result<std::shared_ptr<CacheRecord>> findCacheRecord(PipelineCacheHandle pipelineCache) const;
-        [[nodiscard]] Result<LockedPipelineCache> lockCacheAndConsumeEntry(ResolvedCache& cache);
+        [[nodiscard]] Result<LockedPipelineCache> lockCacheAndConsumeEntry(ResolvedCache& cache, bool isolated);
         [[nodiscard]] bool isolatesShaderModules(const VulkanNativePipelineLayout& layout) const noexcept;
         [[nodiscard]] Status validateRequiredSubgroupSize(const PreparedComputeCompilation& prepared) const;
         [[nodiscard]] Result<VkPipeline> createNativeComputePipeline(

@@ -1050,7 +1050,7 @@ namespace rachis::vulkan
             cache = *found;
         }
 
-        const std::scoped_lock lock(cache->mutex);
+        const std::unique_lock lock(cache->serializationMutex);
         if (cache->entries.size() > std::numeric_limits<std::uint32_t>::max())
         {
             return std::unexpected(Error{
@@ -1466,19 +1466,29 @@ namespace rachis::vulkan
 
     struct VulkanPipelineManager::LockedPipelineCache final
     {
-        std::unique_lock<std::mutex> lock;
+        std::shared_lock<std::shared_mutex> lock;
         VkPipelineCache native = VK_NULL_HANDLE;
     };
 
     Result<VulkanPipelineManager::LockedPipelineCache> VulkanPipelineManager::lockCacheAndConsumeEntry(
-        ResolvedCache& cache)
+        ResolvedCache& cache, bool isolated)
     {
         LockedPipelineCache locked;
         if (cache.record == nullptr)
         {
             return locked;
         }
-        locked.lock = std::unique_lock(cache.record->mutex);
+        if (isolated)
+        {
+            if (cache.policy == PipelineCachePolicy::requireHit)
+            {
+                return std::unexpected(Error{
+                    ErrorCode::pipelineCacheMiss, 0, "The driver requires this pipeline to bypass the native cache."});
+            }
+            return locked;
+        }
+        locked.lock = std::shared_lock(cache.record->serializationMutex);
+        const std::scoped_lock entriesLock(cache.record->entriesMutex);
         if (auto consumed = consumeCacheEntry(cache); !consumed)
         {
             return std::unexpected(std::move(consumed.error()));
@@ -1687,21 +1697,23 @@ namespace rachis::vulkan
             }
         }
 
-        auto lockedCache = lockCacheAndConsumeEntry(*cache);
+        auto lockedCache = lockCacheAndConsumeEntry(*cache, isolates);
         if (!lockedCache)
         {
             return std::unexpected(std::move(lockedCache.error()));
         }
 
-        auto pipeline = createNativeComputePipeline(shader,
-                                                    layout.pipelineLayout,
-                                                    isolates ? VK_NULL_HANDLE : lockedCache->native,
-                                                    prepared.requiredSubgroupSize);
+        auto pipeline = createNativeComputePipeline(
+            shader, layout.pipelineLayout, lockedCache->native, prepared.requiredSubgroupSize);
         if (!pipeline)
         {
             return std::unexpected(std::move(pipeline.error()));
         }
-        static_cast<void>(storeCacheEntry(*cache));
+        if (lockedCache->native != VK_NULL_HANDLE)
+        {
+            const std::scoped_lock entriesLock(cache->record->entriesMutex);
+            static_cast<void>(storeCacheEntry(*cache));
+        }
 
         auto keepAlive = adoptComputePipeline(*pipeline, layout.owner, shader.owner);
         if (!keepAlive)
@@ -3341,7 +3353,7 @@ namespace rachis::vulkan
             }
         }
 
-        auto lockedCache = lockCacheAndConsumeEntry(*cache);
+        auto lockedCache = lockCacheAndConsumeEntry(*cache, isolates);
         if (!lockedCache)
         {
             return std::unexpected(std::move(lockedCache.error()));
@@ -3355,13 +3367,17 @@ namespace rachis::vulkan
             return std::unexpected(std::move(valid.error()));
         }
 
-        auto pipeline = createNativeGraphicsPipeline(
-            desc, *shaders, *vertexLayout, layout.pipelineLayout, isolates ? VK_NULL_HANDLE : lockedCache->native);
+        auto pipeline =
+            createNativeGraphicsPipeline(desc, *shaders, *vertexLayout, layout.pipelineLayout, lockedCache->native);
         if (!pipeline)
         {
             return std::unexpected(std::move(pipeline.error()));
         }
-        static_cast<void>(storeCacheEntry(*cache));
+        if (lockedCache->native != VK_NULL_HANDLE)
+        {
+            const std::scoped_lock entriesLock(cache->record->entriesMutex);
+            static_cast<void>(storeCacheEntry(*cache));
+        }
 
         const auto keepAlive = adoptGraphicsPipeline(*pipeline, layout.owner, *shaders);
         labelPipeline(*pipeline, desc.label);

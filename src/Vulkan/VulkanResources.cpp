@@ -121,6 +121,14 @@ namespace rachis::vulkan
                 }
                 freeDedicatedMemory();
                 break;
+            case Kind::shadingRateView:
+#ifdef RACHIS_TESTING
+                if (view != VK_NULL_HANDLE)
+                {
+                    test::liveShadingRateViews().fetch_sub(1, std::memory_order_relaxed);
+                }
+#endif
+                [[fallthrough]];
             case Kind::view:
                 if (device != VK_NULL_HANDLE && table != nullptr && table->vkDestroyImageView != nullptr &&
                     view != VK_NULL_HANDLE)
@@ -926,7 +934,8 @@ namespace rachis::vulkan
             for (const auto& weakKeepAlive : keepAlives)
             {
                 if (auto keepAlive = weakKeepAlive.lock();
-                    keepAlive != nullptr && keepAlive->kind == VulkanNativeKeepAlive::Kind::view)
+                    keepAlive != nullptr && (keepAlive->kind == VulkanNativeKeepAlive::Kind::view ||
+                                             keepAlive->kind == VulkanNativeKeepAlive::Kind::shadingRateView))
                 {
                     keepAlive->releaseNow();
                 }
@@ -4237,7 +4246,7 @@ namespace rachis::vulkan
         record.submittedLayouts = makeSubmittedLayouts(record.desc, record.layout);
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
-        return emplaceRecordLocked(textures_, std::move(record));
+        return publishTextureLocked(std::move(record));
     }
 
     namespace
@@ -4407,7 +4416,7 @@ namespace rachis::vulkan
         record.submittedLayouts = makeSubmittedLayouts(record.desc, record.layout);
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
-        return emplaceRecordLocked(textures_, std::move(record));
+        return publishTextureLocked(std::move(record));
     }
 
     Result<SharedHandle> VulkanResourceAllocator::exportSharedTexture(TextureHandle texture)
@@ -4677,7 +4686,7 @@ namespace rachis::vulkan
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
         return publishImportIdentity(
-            [&] { return emplaceRecordLocked(textures_, std::move(record)); }, std::move(entry), identityOwner);
+            [&] { return publishTextureLocked(std::move(record)); }, std::move(entry), identityOwner);
 #endif
     }
 
@@ -4793,7 +4802,7 @@ namespace rachis::vulkan
         record.submittedLayouts = makeSubmittedLayouts(record.desc, record.layout);
         record.swapchainLease = std::move(lease);
         const std::scoped_lock lock(mutex_);
-        return emplaceRecordLocked(textures_, std::move(record));
+        return publishTextureLocked(std::move(record));
     }
 
     Status VulkanResourceAllocator::forgetSwapchainImage(TextureHandle texture)
@@ -5485,6 +5494,33 @@ namespace rachis::vulkan
         return {};
     }
 
+    Result<TextureHandle> VulkanResourceAllocator::publishTextureLocked(TextureRecord&& record)
+    {
+        if (hasAny(record.desc.usage, TextureUsage::shadingRateSource))
+        {
+            auto view = makeVulkanNativeKeepAlive(VulkanNativeKeepAlive::Kind::shadingRateView, device_, table_);
+            const VkImageViewCreateInfo info{
+                .sType = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO,
+                .image = record.image,
+                .viewType = VK_IMAGE_VIEW_TYPE_2D,
+                .format = VK_FORMAT_R8_UINT,
+                .subresourceRange = {.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT, .levelCount = 1, .layerCount = 1},
+            };
+            const auto created = table_->vkCreateImageView(device_, &info, nullptr, &view->view);
+            if (created != VK_SUCCESS)
+            {
+                return std::unexpected(makeVulkanError(vulkanResultErrorCode(created), created, "vkCreateImageView"));
+            }
+#ifdef RACHIS_TESTING
+            test::liveShadingRateViews().fetch_add(1, std::memory_order_relaxed);
+#endif
+            view->parent = record.keepAlive;
+            trackKeepAliveLocked(view);
+            record.shadingRateView = std::move(view);
+        }
+        return emplaceRecordLocked(textures_, std::move(record));
+    }
+
     Result<VulkanResourceAllocator::ResolvedTexture> VulkanResourceAllocator::resolveTexture(
         TextureHandle texture) const
     {
@@ -5502,6 +5538,7 @@ namespace rachis::vulkan
             .image = record->image,
             .desc = record->desc,
             .keepAlive = record->keepAlive,
+            .shadingRateView = record->shadingRateView,
         };
     }
 

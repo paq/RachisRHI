@@ -59,6 +59,7 @@ namespace rachis::vulkan
             buffer,
             image,
             view,
+            shadingRateView,
             sampler,
         };
 
@@ -358,6 +359,7 @@ namespace rachis::vulkan
             VkImage image = VK_NULL_HANDLE;
             TextureDesc desc{};
             std::shared_ptr<void> keepAlive;
+            std::shared_ptr<VulkanNativeKeepAlive> shadingRateView;
         };
 
         [[nodiscard]] Result<ResolvedBindingBuffer> resolveBindingBuffer(BufferHandle buffer) const;
@@ -561,6 +563,7 @@ namespace rachis::vulkan
             std::shared_ptr<PlacedResourceLease> placement;
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
+            std::shared_ptr<VulkanNativeKeepAlive> shadingRateView;
         };
 
         struct TextureViewRecord final
@@ -585,6 +588,7 @@ namespace rachis::vulkan
             std::shared_ptr<VulkanNativeKeepAlive> keepAlive;
         };
 
+        [[nodiscard]] Result<TextureHandle> publishTextureLocked(TextureRecord&& record);
         [[nodiscard]] Status validateBufferDesc(const BufferDesc& desc) const;
         [[nodiscard]] Status validateResidencyRequest(ResidencyPriority priority, ResourceAllocationFlag flags) const;
         [[nodiscard]] Status validateAllocationSize(std::uint64_t bytes, MemoryType memoryType) const;
