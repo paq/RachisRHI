@@ -408,7 +408,7 @@ TEST_CASE("Portable declared same-size integer texture views", RACHIS_VIEW_FORMA
     auto created = createDeviceOrSkip(spec);
     if (!created)
     {
-        return;
+        SKIP("Backend unavailable for the texture view contract");
     }
     auto& device = *created;
     const auto alternate = GENERATE(rachis::Format::rgba8Uint, rachis::Format::r32Uint);
