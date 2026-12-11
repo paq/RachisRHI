@@ -44,7 +44,7 @@
 (***************************************************************************)
 EXTENDS Naturals, Sequences
 
-CONSTANTS
+CONSTANTS AtomicBatch, CheckTextureUses,
     SelectiveCommit,        \* TRUE: submit commits only target[c]
     DeferPublishToSubmit,   \* TRUE: record does not mutate committed
     CheckBeforeLayouts      \* TRUE: before-layouts are checked at record and submit
@@ -153,8 +153,52 @@ submit(c) ==
     /\ misused' = (misused \/ WrongBefore(c))
     /\ UNCHANGED target
 
+\* Validate the second command against the first command's private exit state.
+BatchMatches(a,b) ==
+  /\ EntryMatches(a)
+  /\ (entry[b] = Undefined \/ entry[b] =
+        IF target[a] = target[b] THEN staged[a][target[a]] ELSE committed[target[b]])
+
+submitPair(a,b) ==
+  /\ a # b /\ phase[a] = "recorded" /\ phase[b] = "recorded"
+  /\ BatchMatches(a,b)
+  /\ phase' = [phase EXCEPT ![a] = "submitted", ![b] = "submitted"]
+  /\ staged' = [staged EXCEPT ![a] = InitialCells, ![b] = InitialCells]
+  /\ entry' = [entry EXCEPT ![a] = Undefined, ![b] = Undefined]
+  /\ inOrder' = [inOrder EXCEPT ![a] = TRUE, ![b] = TRUE]
+  /\ committed' = [committed EXCEPT ![target[a]] = a+1, ![target[b]] = b+1]
+  /\ accepted' = accepted \o <<[cell |-> target[a], hazard |-> a+1],
+                              [cell |-> target[b], hazard |-> b+1]>>
+  /\ actual' = [actual EXCEPT ![target[a]] = a+1, ![target[b]] = b+1]
+  /\ misused' = (misused \/ ~inOrder[a] \/ ~inOrder[b] \/
+        (TRUE /\ entry[a] # Undefined /\ entry[a] # actual[target[a]]) \/
+        (TRUE /\ entry[b] # Undefined /\ entry[b] #
+          IF target[a] = target[b] THEN a+1 ELSE actual[target[b]]))
+  /\ UNCHANGED target
+
+\* Failure after validating the first command must publish neither command.
+rejectPair(a,b) ==
+  /\ a # b /\ phase[a] = "recorded" /\ phase[b] = "recorded"
+  /\ EntryMatches(a)
+  /\ IF AtomicBatch THEN UNCHANGED committed
+     ELSE committed' = [committed EXCEPT ![target[a]] = a+1]
+  /\ UNCHANGED <<phase,target,staged,entry,inOrder,actual,accepted,misused>>
+
+\* Uses within a command consult its staged cell. Layouts 0, 1, and 2
+\* represent presentation, rendering, and copy source respectively.
+use(c, cell, required) ==
+  /\ phase[c] \in {"empty", "recorded"}
+  /\ LET local == phase[c] = "recorded" /\ cell = target[c]
+         observed == IF local THEN staged[c][cell] ELSE committed[cell]
+         expected == IF local THEN c+1 ELSE actual[cell]
+     IN /\ CheckTextureUses => required = observed
+        /\ misused' = (misused \/ required # expected)
+  /\ UNCHANGED <<phase,target,staged,entry,inOrder,committed,actual,accepted>>
+
 Next ==
-    \E c \in Commands :
+  \/ \E a,b \in Commands : submitPair(a,b) \/ rejectPair(a,b)
+  \/ \E c \in Commands :
+        \/ \E cell \in Cells, required \in Hazards : use(c, cell, required)
         \/ \E s \in Cells, before \in BeforeLayouts : record(c, s, before)
         \/ \E before \in BeforeLayouts : rebarrier(c, before)
         \/ reset(c)
@@ -226,5 +270,7 @@ Safety ==
     /\ TrackedLayoutsMatchGpu
     /\ NoMisusedBarrierSubmitted
     /\ RefusalsAreGenuine
+
+StepSafety == [][(accepted' = accepted /\ DeferPublishToSubmit) => committed' = committed]_vars
 
 =============================================================================
