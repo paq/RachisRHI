@@ -4,6 +4,7 @@
 #include "Rachis/Error.h"
 #include "Rachis/Pipeline.h"
 
+#include <array>
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -36,7 +37,7 @@ namespace rachis::metal
         std::uint32_t pushConstantMetalIndex = 0;
         std::vector<std::uint32_t> vertexInputLocations;
         std::optional<ShaderWorkgroupSize> workgroupSize;
-        std::vector<std::uint32_t> workgroupSizeSpecIds;
+        std::array<std::optional<std::uint32_t>, 3> workgroupSizeSpecIds;
         std::vector<detail::StageInterfaceVariable> stageInputs;
         std::vector<detail::StageInterfaceVariable> stageOutputs;
         std::vector<MetalSpirvSpecializationConstant> specializationConstants;

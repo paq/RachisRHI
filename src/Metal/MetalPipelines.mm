@@ -956,13 +956,6 @@ namespace rachis::metal
                             "A pipeline specialization constant format does not match the shader's declared scalar "
                             "type."));
                     }
-                    if (std::ranges::binary_search(stage->workgroupSizeSpecIds, constant.id))
-                    {
-                        return std::unexpected(metalSelectionError(
-                            ErrorCode::unsupported,
-                            "Metal cannot override a workgroup-size specialization constant at pipeline creation; set "
-                            "it on the shader module."));
-                    }
                 }
             }
             for (auto* stage : stages)
@@ -975,6 +968,22 @@ namespace rachis::metal
                     stage->specialization, *normalized, [&](std::uint32_t id) {
                         return findDeclared(*stage, id) != nullptr;
                     });
+                if (auto& workgroup = stage->snapshot.workgroupSize)
+                {
+                    const std::array dimensions{&workgroup->x, &workgroup->y, &workgroup->z};
+                    for (std::size_t axis = 0; axis < dimensions.size(); ++axis)
+                    {
+                        if (const auto id = stage->workgroupSizeSpecIds[axis])
+                        {
+                            const auto value =
+                                std::ranges::find(stage->specialization, *id, &SpecializationConstant::id);
+                            if (value != stage->specialization.end())
+                            {
+                                *dimensions[axis] = value->valueBits;
+                            }
+                        }
+                    }
+                }
             }
             return {};
         }
@@ -1834,7 +1843,7 @@ namespace rachis::metal
             std::optional<MetalReflectedStageInterface> stageInterface{};
             ShaderInterfaceSnapshot snapshot{};
             std::vector<MetalSpirvSpecializationConstant> declaredConstants{};
-            std::vector<std::uint32_t> workgroupSizeSpecIds{};
+            std::array<std::optional<std::uint32_t>, 3> workgroupSizeSpecIds{};
             std::vector<SpecializationConstant> defaults{};
         };
 

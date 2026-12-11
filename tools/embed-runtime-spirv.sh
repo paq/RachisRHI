@@ -17,12 +17,13 @@ tmp="$work/RuntimeSpirvShaders.h"
     echo "namespace rachis::test::runtime_spirv"
     echo "{"
 } >"$tmp"
-for fixture in vert frag comp subpass.frag subpass.vert; do
+for fixture in vert frag comp subpass.frag subpass.vert workgroup.comp; do
     stage="${fixture##*.}"
     case "$fixture" in
         vert) symbol=vertex ;;
         frag) symbol=pixel ;;
         comp) symbol=compute ;;
+        workgroup.comp) symbol=workgroupCompute ;;
         subpass.frag) symbol=subpassPixel ;;
         subpass.vert) symbol=subpassVertex ;;
     esac

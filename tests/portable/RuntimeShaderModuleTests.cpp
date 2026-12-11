@@ -317,7 +317,8 @@ namespace
     [[nodiscard]] std::vector<std::uint32_t> dispatchAndRead(rachis::Device& device,
                                                              rachis::PipelineHandle pipeline,
                                                              rachis::BindingSetHandle set,
-                                                             rachis::BufferHandle output)
+                                                             rachis::BufferHandle output,
+                                                             std::uint32_t groups = 1)
     {
         auto readback = device.createBuffer({
             .size = computeCount * sizeof(std::uint32_t),
@@ -330,7 +331,7 @@ namespace
         REQUIRE(command.has_value());
         REQUIRE(device.bindComputePipeline(*command, pipeline).has_value());
         REQUIRE(device.bindComputeBindingSet(*command, 0, set).has_value());
-        REQUIRE(device.dispatch(*command, 1).has_value());
+        REQUIRE(device.dispatch(*command, groups).has_value());
         REQUIRE(device
                     .bufferBarrier(*command,
                                    {
@@ -582,6 +583,44 @@ TEST_CASE("Runtime SPIR-V vertex and pixel shaders draw with pipeline specializa
         const auto counts = device.diagnosticCounts();
         CHECK(counts.errors == 0);
         CHECK(counts.corruptions == 0);
+    }
+}
+
+TEST_CASE("Metal SPIR-V compute pipelines specialize their threadgroup dimensions", RACHIS_RUNTIME_SHADER_TAGS)
+{
+    using namespace rachis;
+    for (const auto& spec : runtimeBackends())
+    {
+        if (spec.desc.backend != Backend::metal)
+            continue;
+        auto device = createDevice(spec.desc);
+        REQUIRE(device);
+        const std::array defaults{SpecializationConstant::makeUnsignedInt32(0, computeCount)};
+        auto desc = spirvModule(ShaderStage::compute, spirvBytes(spirv::workgroupCompute), "Specialized threadgroup");
+        desc.specializationConstants = defaults;
+        auto module = device->createShaderModule(desc);
+        REQUIRE(module);
+        const std::array modules{*module};
+        const auto layout = createDerivedLayout(*device, modules);
+        const auto output = createComputeOutput(*device);
+        const std::array writes{BindingWrite{.binding = 0, .resource = BufferBinding{.buffer = output}}};
+        const auto set = createSet(*device, layout, 0, writes);
+        for (const auto width : {32U, 64U})
+        {
+            const std::array overrides{SpecializationConstant::makeUnsignedInt32(0, width)};
+            ComputePipelineDesc pipelineDesc{.layout = layout.pipelineLayout, .computeShader = *module};
+            if (width != computeCount)
+                pipelineDesc.specializationConstants = overrides;
+            auto pipeline = device->createComputePipeline(pipelineDesc);
+            REQUIRE(pipeline);
+            const auto values = dispatchAndRead(*device, *pipeline, set.set, output, computeCount / width);
+            CHECK(std::ranges::all_of(values, [width](auto value) { return value == width; }));
+            CHECK(device->destroyPipeline(*pipeline));
+        }
+        destroySet(*device, set);
+        CHECK(device->destroyBuffer(output));
+        destroyLayout(*device, layout);
+        CHECK(device->destroyShaderModule(*module));
     }
 }
 

@@ -684,22 +684,17 @@ namespace rachis::metal
                 .y = compiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, 1),
                 .z = compiler.get_execution_mode_argument(spv::ExecutionModeLocalSize, 2),
             };
-            if (compiler.get_work_group_size_specialization_constants(x, y, z) != 0)
+            compiler.get_work_group_size_specialization_constants(x, y, z);
+            const std::array constants{x, y, z};
+            const std::array dimensions{&size.x, &size.y, &size.z};
+            for (std::size_t axis = 0; axis < constants.size(); ++axis)
             {
-                const std::array<std::pair<sc::SpecializationConstant*, std::uint32_t*>, 3> axes{{
-                    {&x, &size.x},
-                    {&y, &size.y},
-                    {&z, &size.z},
-                }};
-                for (const auto& [constant, value] : axes)
+                const auto& constant = constants[axis];
+                if (constant.id != 0)
                 {
-                    if (constant->id != 0)
-                    {
-                        *value = specializedValue(compiler, *constant, moduleDefaults);
-                        translation.workgroupSizeSpecIds.push_back(constant->constant_id);
-                    }
+                    *dimensions[axis] = specializedValue(compiler, constant, moduleDefaults);
+                    translation.workgroupSizeSpecIds[axis] = constant.constant_id;
                 }
-                std::ranges::sort(translation.workgroupSizeSpecIds);
             }
             translation.workgroupSize = size;
         }
