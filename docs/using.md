@@ -91,6 +91,8 @@ All public headers live under `Rachis/`, and C++ symbols live in namespace `rach
 
 ## Creating a device
 
+On Vulkan, `maxBufferSize` reports the maximum size of one buffer. When the Vulkan 1.3 property is unavailable, Rachis reports the storage-buffer range as a conservative fallback. `maxStorageBufferBindingSize` limits the range accessible through one storage-buffer binding.
+
 ```cpp
 #include <Rachis/Device.h>
 

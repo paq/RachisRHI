@@ -1217,6 +1217,7 @@ namespace
         std::ranges::copy(deviceName, pProperties->deviceName);
         pProperties->limits.timestampComputeAndGraphics = VK_TRUE;
         pProperties->limits.timestampPeriod = 1.0F;
+        pProperties->limits.maxStorageBufferRange = 1U << 27;
     }
 
     VKAPI_ATTR void VKAPI_CALL mockGetPhysicalDeviceProperties2(VkPhysicalDevice physical,
@@ -5092,6 +5093,7 @@ namespace
             else if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES)
             {
                 auto* v13 = reinterpret_cast<VkPhysicalDeviceVulkan13Properties*>(next);
+                v13->maxBufferSize = 1ULL << 34;
                 v13->minSubgroupSize = 16;
                 v13->maxSubgroupSize = 64;
                 v13->maxComputeWorkgroupSubgroups = 64;
@@ -5145,6 +5147,8 @@ TEST_CASE("Vulkan publishes required compute subgroup sizes whether or not the d
         const auto capabilities = publish(operations);
         CHECK(capabilities.subgroupOperations == ((operations & VK_SUBGROUP_FEATURE_ARITHMETIC_BIT) != 0));
         CHECK(capabilities.subgroup.requiredSizeStages == rachis::ShaderStage::compute);
+        CHECK(capabilities.limits.maxBufferSize == (1ULL << 34));
+        CHECK(capabilities.limits.maxStorageBufferBindingSize == (1U << 27));
         CHECK(capabilities.subgroup.minSize == 16);
         CHECK(capabilities.subgroup.maxSize == 64);
     }

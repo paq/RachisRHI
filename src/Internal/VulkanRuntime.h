@@ -123,6 +123,7 @@ namespace rachis::vulkan
         std::string driverId;
         bool moltenVk = false;
         VkPhysicalDeviceProperties properties{};
+        VkDeviceSize maxBufferSize = 0;
         VkPhysicalDeviceMemoryProperties memory{};
         VkResolveModeFlags depthResolveModes = 0;
         VkResolveModeFlags stencilResolveModes = 0;
