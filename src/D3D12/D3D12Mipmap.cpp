@@ -67,7 +67,7 @@ namespace rachis::d3d12
             case TextureLayout::shaderResource:
                 return hasAny(usage, TextureUsage::sampled);
             case TextureLayout::unorderedAccess:
-                return hasAny(usage, TextureUsage::storage);
+                return hasAny(usage, storageTextureUsages);
             case TextureLayout::renderTarget:
                 return hasAny(usage, TextureUsage::renderTarget);
             case TextureLayout::copySource:
@@ -348,7 +348,7 @@ namespace rachis::d3d12
         [[nodiscard]] Status validateMipmapEligibility(const TextureDesc& desc, TextureAspect aspect)
         {
             if (desc.sampleCount != 1 || !hasAny(desc.usage, TextureUsage::sampled) ||
-                !hasAny(desc.usage, TextureUsage::storage) || aspect != TextureAspect::color)
+                !hasAny(desc.usage, storageTextureUsages) || aspect != TextureAspect::color)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,

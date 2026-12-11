@@ -654,6 +654,7 @@ namespace rachis
         renderTarget = 1U << 4U,
         depthStencil = 1U << 5U,
         shadingRateSource = 1U << 6U,
+        storageWriteOnly = 1U << 7U,
     };
 
     [[nodiscard]] constexpr TextureUsage operator|(TextureUsage left, TextureUsage right) noexcept
@@ -661,6 +662,8 @@ namespace rachis
         return static_cast<TextureUsage>(static_cast<std::underlying_type_t<TextureUsage>>(left) |
                                          static_cast<std::underlying_type_t<TextureUsage>>(right));
     }
+
+    inline constexpr TextureUsage storageTextureUsages = TextureUsage::storage | TextureUsage::storageWriteOnly;
 
     [[nodiscard]] constexpr TextureUsage operator&(TextureUsage left, TextureUsage right) noexcept
     {

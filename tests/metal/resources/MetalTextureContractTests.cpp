@@ -273,7 +273,7 @@ TEST_CASE("Metal static format capability table covers compressed, depth, intege
     CHECK(device.diagnosticCounts().errors == 0);
 }
 
-TEST_CASE("Metal advertises storage only for read-write tier formats and rejects storage usage on the others",
+TEST_CASE("Metal distinguishes write-only storage formats from read-write tier formats",
           "[size:large][rhi][metal][texture][format][regression]")
 {
     auto created = rachis::createDevice(metalDesc());
@@ -287,7 +287,8 @@ TEST_CASE("Metal advertises storage only for read-write tier formats and rejects
         const auto properties = device.queryFormatProperties(format);
         const bool readWrite = rachis::metalReadWriteFormat(format, rachis::MetalReadWriteTextureTier::tier2);
         CHECK(rachis::hasAny(properties.features, rachis::FormatFeature::storageRead) == readWrite);
-        CHECK(rachis::hasAny(properties.features, rachis::FormatFeature::storageWrite) == readWrite);
+        CHECK(rachis::hasAny(properties.features, rachis::FormatFeature::storageWrite) ==
+              rachis::metalWriteOnlyFormat(format));
     }
     for (const auto format : undefinedReadWriteFormats)
     {
@@ -312,6 +313,16 @@ TEST_CASE("Metal advertises storage only for read-write tier formats and rejects
     auto rgRequirements = device.queryTextureMemoryRequirements(rgStorage);
     REQUIRE_FALSE(rgRequirements);
     CHECK(rgRequirements.error().code == rachis::ErrorCode::unsupported);
+    auto writeDesc = rgStorage;
+    writeDesc.usage = rachis::TextureUsage::storageWriteOnly;
+    auto writable = device.createTexture(writeDesc);
+    REQUIRE(writable);
+    REQUIRE(device.queryTextureMemoryRequirements(writeDesc));
+    auto storageView = device.createTextureView({.texture = *writable, .usage = rachis::TextureViewUsage::storage});
+    REQUIRE(storageView);
+    REQUIRE(device.destroyTextureView(*storageView));
+    REQUIRE(device.destroyTexture(*writable));
+
     auto rgSampledDesc = rgStorage;
     rgSampledDesc.usage = rachis::TextureUsage::sampled;
     rgSampledDesc.label = "RG16Float sampled texture";

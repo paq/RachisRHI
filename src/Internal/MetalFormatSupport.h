@@ -45,6 +45,36 @@ namespace rachis
         }
     }
 
+    [[nodiscard]] constexpr bool metalWriteOnlyFormat(Format format) noexcept
+    {
+        if (metalReadWriteFormat(format, MetalReadWriteTextureTier::tier2))
+            return true;
+        switch (format)
+        {
+        case Format::rg8Unorm:
+        case Format::rg8Uint:
+        case Format::rg8Sint:
+        case Format::rg16Float:
+        case Format::rg16Uint:
+        case Format::rg16Sint:
+        case Format::rg32Float:
+        case Format::rg32Uint:
+        case Format::rg32Sint:
+        case Format::r16Unorm:
+        case Format::rg16Unorm:
+        case Format::rgba16Unorm:
+        case Format::r8Snorm:
+        case Format::rg8Snorm:
+        case Format::rgba8Snorm:
+        case Format::r16Snorm:
+        case Format::rg16Snorm:
+        case Format::rgba16Snorm:
+            return true;
+        default:
+            return false;
+        }
+    }
+
     [[nodiscard]] constexpr Format metalLinearViewFormat(Format format) noexcept
     {
         switch (format)

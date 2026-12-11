@@ -140,7 +140,7 @@ namespace rachis::d3d12
             case TextureViewUsage::sampled:
                 return hasAny(textureUsage, TextureUsage::sampled);
             case TextureViewUsage::storage:
-                return hasAny(textureUsage, TextureUsage::storage);
+                return hasAny(textureUsage, storageTextureUsages);
             case TextureViewUsage::renderTarget:
                 return hasAny(textureUsage, TextureUsage::renderTarget);
             case TextureViewUsage::depthStencil:

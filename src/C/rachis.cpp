@@ -381,6 +381,7 @@ namespace
     static_assert(bitsOf(RACHIS_TEXTURE_COPY_SOURCE) == bitsOf(rachis::TextureUsage::copySource));
     static_assert(bitsOf(RACHIS_TEXTURE_COPY_DESTINATION) == bitsOf(rachis::TextureUsage::copyDestination));
     static_assert(bitsOf(RACHIS_TEXTURE_SAMPLED) == bitsOf(rachis::TextureUsage::sampled));
+    static_assert(bitsOf(RACHIS_TEXTURE_STORAGE_WRITE_ONLY) == bitsOf(rachis::TextureUsage::storageWriteOnly));
     static_assert(bitsOf(RACHIS_TEXTURE_STORAGE) == bitsOf(rachis::TextureUsage::storage));
     static_assert(bitsOf(RACHIS_TEXTURE_RENDER_TARGET) == bitsOf(rachis::TextureUsage::renderTarget));
     static_assert(bitsOf(RACHIS_TEXTURE_DEPTH_STENCIL) == bitsOf(rachis::TextureUsage::depthStencil));
@@ -501,9 +502,9 @@ namespace
         RACHIS_ACCESS_COPY_SOURCE | RACHIS_ACCESS_COPY_DESTINATION | RACHIS_ACCESS_INDIRECT_ARGUMENT |
         RACHIS_ACCESS_RENDER_TARGET | RACHIS_ACCESS_DEPTH_STENCIL_READ | RACHIS_ACCESS_DEPTH_STENCIL_WRITE |
         RACHIS_ACCESS_RESOLVE_SOURCE | RACHIS_ACCESS_RESOLVE_DESTINATION | RACHIS_ACCESS_PREDICATE;
-    constexpr std::uint32_t knownTextureUsage = RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION |
-                                                RACHIS_TEXTURE_SAMPLED | RACHIS_TEXTURE_STORAGE |
-                                                RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_DEPTH_STENCIL;
+    constexpr std::uint32_t knownTextureUsage =
+        RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION | RACHIS_TEXTURE_SAMPLED | RACHIS_TEXTURE_STORAGE |
+        RACHIS_TEXTURE_STORAGE_WRITE_ONLY | RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_DEPTH_STENCIL;
     constexpr std::uint32_t knownBindingFlags = RACHIS_BINDING_FLAG_PARTIALLY_BOUND |
                                                 RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT |
                                                 RACHIS_BINDING_FLAG_UPDATE_AFTER_BIND;

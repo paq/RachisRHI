@@ -17,6 +17,10 @@ For a pass that writes storage resources, set `RenderingDesc::attachmentless` to
 
 Set `GraphicsPipelineDesc::depthClipEnabled` to false to clamp out-of-range depth when `DeviceCapabilities::unclippedDepth` is true. In the C API the corresponding fields are `depth_clamp_enabled` and `unclipped_depth`.
 
+## Write-only storage textures
+
+When a shader only writes a storage texture, check `FormatFeature::storageWrite` and create the texture with `TextureUsage::storageWriteOnly` (`RACHIS_TEXTURE_STORAGE_WRITE_ONLY` in C). Bind a storage view and use the unordered-access layout. Metal can use two-channel formats such as RG32Uint for compressor output this way. Check `storageRead` as well when the shader needs read-write access.
+
 ## CPU timestamp readback
 
 Set `TimestampQueryPoolDesc::cpuReadable` when creating a profiling pool. After submitting timestamp writes and waiting for their timeline point, call `device.readQueryResults(pool, firstQuery, queryCount, ticks)` with a span of at least `queryCount` 64-bit integers. Read before resetting or overwriting the slots or resolving them to a GPU buffer. Divide a tick difference by the queue's timestamp frequency to obtain seconds. D3D12 maintains a readback buffer only for pools created with this option.

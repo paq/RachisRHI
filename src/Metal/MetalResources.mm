@@ -115,7 +115,7 @@ namespace rachis::metal
             constexpr auto allowed = static_cast<std::uint32_t>(rachis::TextureUsage::copySource) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::copyDestination) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::sampled) |
-                                     static_cast<std::uint32_t>(rachis::TextureUsage::storage) |
+                                     static_cast<std::uint32_t>(rachis::storageTextureUsages) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::renderTarget) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::depthStencil) |
                                      static_cast<std::uint32_t>(rachis::TextureUsage::shadingRateSource);
@@ -222,7 +222,7 @@ namespace rachis::metal
             {
                 native |= MTLTextureUsageShaderRead;
             }
-            if (rachis::hasAny(usage, rachis::TextureUsage::storage))
+            if (rachis::hasAny(usage, rachis::storageTextureUsages))
             {
                 native |= MTLTextureUsageShaderWrite;
             }
@@ -313,7 +313,7 @@ namespace rachis::metal
             }
             if (desc.sampleCount != 1 &&
                 (desc.dimension != TextureDimension::texture2D || desc.mipLevels != 1 ||
-                 hasAny(desc.usage, TextureUsage::storage) ||
+                 hasAny(desc.usage, storageTextureUsages) ||
                  (hasAny(desc.usage, TextureUsage::renderTarget) == hasAny(desc.usage, TextureUsage::depthStencil))))
             {
                 return std::unexpected(metalSelectionError(
@@ -326,7 +326,7 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument, "The texture mip count exceeds its dimensions."));
             }
             if (metalFormatFootprint(desc.format, TextureAspect::color).compressed &&
-                hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage | TextureUsage::depthStencil))
+                hasAny(desc.usage, TextureUsage::renderTarget | storageTextureUsages | TextureUsage::depthStencil))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::unsupported, "Block-compressed textures support copy and sampled usages only."));
@@ -336,7 +336,7 @@ namespace rachis::metal
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "Depth formats and depth-stencil usage must be specified together."));
             }
-            if (formatIsDepth(desc.format) && (hasAny(desc.usage, TextureUsage::renderTarget | TextureUsage::storage) ||
+            if (formatIsDepth(desc.format) && (hasAny(desc.usage, TextureUsage::renderTarget | storageTextureUsages) ||
                                                desc.dimension == TextureDimension::texture3D))
             {
                 return std::unexpected(metalSelectionError(
@@ -465,9 +465,11 @@ namespace rachis::metal
                                                         std::span<const rachis::FormatProperties> formats) noexcept
         {
             using namespace rachis;
-            return !hasAny(desc.usage, TextureUsage::storage) ||
-                   hasAny(metalFormatAt(formats, metalStorageValidationFormat(desc)).features,
-                          FormatFeature::storageWrite);
+            return !hasAny(desc.usage, storageTextureUsages) ||
+                   hasAll(metalFormatAt(formats, metalStorageValidationFormat(desc)).features,
+                          hasAny(desc.usage, TextureUsage::storage)
+                              ? FormatFeature::storageRead | FormatFeature::storageWrite
+                              : FormatFeature::storageWrite);
         }
 
         [[nodiscard]] rachis::Status validateMetalTextureDesc(const rachis::TextureDesc& desc,
@@ -637,7 +639,7 @@ namespace rachis::metal
                 }
                 break;
             case TextureViewUsage::storage:
-                if (!hasAny(textureDesc.usage, TextureUsage::storage))
+                if (!hasAny(textureDesc.usage, storageTextureUsages))
                 {
                     return std::unexpected(metalSelectionError(ErrorCode::invalidArgument,
                                                                "A storage view requires storage texture usage."));
@@ -720,7 +722,9 @@ namespace rachis::metal
             using namespace rachis;
             const auto properties = metalFormatAt(formats, format);
             const auto required = metalTextureViewRequiredFeature(desc.usage);
-            if (!hasAny(properties.features, required))
+            if (!hasAny(properties.features, required) ||
+                (desc.usage == TextureViewUsage::storage && hasAny(textureDesc.usage, TextureUsage::storage) &&
+                 !hasAny(properties.features, FormatFeature::storageRead)))
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::unsupported, "The texture view format does not support the requested usage."));

@@ -56,7 +56,8 @@ namespace rachis::metal
         {
             if (!rachis::metalReadWriteFormat(format, readWriteTierForDevice(device)))
             {
-                return rachis::FormatFeature::none;
+                return rachis::metalWriteOnlyFormat(format) ? rachis::FormatFeature::storageWrite
+                                                            : rachis::FormatFeature::none;
             }
             return rachis::FormatFeature::storageRead | rachis::FormatFeature::storageWrite;
         }

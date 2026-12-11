@@ -232,7 +232,7 @@ namespace rachis::d3d12
         {
             allowed = allowed | Access::shaderResource;
         }
-        if (hasAny(usage, TextureUsage::storage))
+        if (hasAny(usage, storageTextureUsages))
         {
             allowed = allowed | Access::unorderedAccess;
         }
@@ -362,7 +362,7 @@ namespace rachis::d3d12
         case TextureLayout::shaderResource:
             return hasAny(usage, TextureUsage::sampled);
         case TextureLayout::unorderedAccess:
-            return hasAny(usage, TextureUsage::storage);
+            return hasAny(usage, storageTextureUsages);
         case TextureLayout::renderTarget:
             return hasAny(usage, TextureUsage::renderTarget);
         case TextureLayout::depthStencilWrite:

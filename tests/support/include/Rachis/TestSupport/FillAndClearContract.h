@@ -479,7 +479,11 @@ namespace rachis::test::fill_and_clear
 
     [[nodiscard]] inline ClearedTexture createStorageTexture(Device& device, TextureDesc desc)
     {
-        desc.usage = desc.usage | TextureUsage::storage | TextureUsage::copyDestination | TextureUsage::copySource;
+        if (!hasAny(desc.usage, storageTextureUsages))
+        {
+            desc.usage = desc.usage | TextureUsage::storage;
+        }
+        desc.usage = desc.usage | TextureUsage::copyDestination | TextureUsage::copySource;
         auto texture = device.createTexture(desc);
         INFO((texture ? std::string{} : texture.error().message));
         REQUIRE(texture.has_value());
@@ -622,6 +626,7 @@ namespace rachis::test::fill_and_clear
                                                          .width = 4,
                                                          .height = 4,
                                                          .format = Format::rgba8Unorm,
+                                                         .usage = TextureUsage::storageWriteOnly,
                                                      });
         const auto floating = createStorageTexture(device,
                                                    TextureDesc{

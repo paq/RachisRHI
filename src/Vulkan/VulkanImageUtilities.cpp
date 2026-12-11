@@ -77,7 +77,7 @@ namespace rachis::vulkan
             case TextureLayout::shaderResource:
                 return hasAny(usage, TextureUsage::sampled);
             case TextureLayout::unorderedAccess:
-                return hasAny(usage, TextureUsage::storage);
+                return hasAny(usage, storageTextureUsages);
             case TextureLayout::renderTarget:
                 return hasAny(usage, TextureUsage::renderTarget);
             case TextureLayout::copySource:
@@ -1484,7 +1484,7 @@ namespace rachis::vulkan
         {
             const auto& desc = texture.desc;
             if (desc.sampleCount != 1 || !hasAny(desc.usage, TextureUsage::sampled) ||
-                !hasAny(desc.usage, TextureUsage::storage) || generation.subresources.aspect != TextureAspect::color)
+                !hasAny(desc.usage, storageTextureUsages) || generation.subresources.aspect != TextureAspect::color)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
