@@ -3026,7 +3026,6 @@ TEST_CASE("C ABI reports indirect, mesh, binding-array, 64-bit atomic and subgro
     CHECK(rachis_device_query_capabilities(device.get(), &capabilities, &error) == RACHIS_STATUS_ABI_MISMATCH);
     capabilities.struct_size = sizeof(capabilities);
     requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
-    CHECK(capabilities.reserved2 == 0);
     CHECK(capabilities.max_draw_indirect_count >= 1);
     if (capabilities.multi_draw_indirect != 0)
     {

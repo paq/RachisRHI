@@ -666,7 +666,6 @@ extern "C"
         uint32_t max_mesh_total_workgroups;
         uint32_t max_draw_indirect_count;
         uint32_t independent_front_and_back_stencil_reference;
-        uint32_t reserved2;
         uint32_t dlss;
     } rachis_device_capabilities;
 
