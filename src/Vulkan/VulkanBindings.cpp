@@ -653,9 +653,9 @@ namespace rachis::vulkan
             case BindingType::readOnlyStorageBuffer:
             case BindingType::storageBuffer:
                 return DescriptorLimitClass::storageBuffer;
-            case BindingType::uniformTexelBuffer:
             case BindingType::inputAttachment:
                 return DescriptorLimitClass::inputAttachment;
+            case BindingType::uniformTexelBuffer:
             case BindingType::combinedTextureSampler:
             case BindingType::sampledTexture:
                 return DescriptorLimitClass::sampledImage;
