@@ -1061,7 +1061,7 @@ namespace rachis::vulkan
                 "A buffer-copy batch must contain at least one region and fit within portable count limits."));
         }
 
-        const std::scoped_lock lock(mutex_);
+        std::unique_lock lock(mutex_);
         if (table_ == nullptr || table_->vkCmdCopyBuffer == nullptr || table_->vkCmdPipelineBarrier2 == nullptr ||
             command == VK_NULL_HANDLE)
         {
@@ -1072,8 +1072,10 @@ namespace rachis::vulkan
             });
         }
 
-        auto* sourceRecord = findBuffer(source);
-        auto* destinationRecord = findBuffer(destination);
+        const auto* sourceSlot = buffers_.find(source);
+        const auto* destinationSlot = buffers_.find(destination);
+        auto sourceRecord = sourceSlot ? *sourceSlot : nullptr;
+        auto destinationRecord = destinationSlot ? *destinationSlot : nullptr;
         if (sourceRecord == nullptr || !sourceRecord->alive || sourceRecord->buffer == VK_NULL_HANDLE)
         {
             return std::unexpected(invalidCopy("A buffer-copy batch references an invalid or stale source buffer."));
@@ -1089,6 +1091,7 @@ namespace rachis::vulkan
             return std::unexpected(invalidCopy("Buffer copy usages do not include copy source and copy destination."));
         }
 
+        lock.unlock();
         auto copies = resolveBufferCopies(sourceRecord->desc, destinationRecord->desc, source == destination, regions);
         if (!copies)
         {

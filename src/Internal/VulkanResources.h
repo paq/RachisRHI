@@ -516,6 +516,7 @@ namespace rachis::vulkan
 
         struct BufferRecord final
         {
+            mutable std::mutex hostMutex;
             VkBuffer buffer = VK_NULL_HANDLE;
             VmaAllocation allocation = VK_NULL_HANDLE;
             VmaAllocationInfo allocationInfo{};
@@ -852,7 +853,9 @@ namespace rachis::vulkan
         }
 
         mutable std::mutex mutex_;
-        detail::HandleTable<BufferRecord, BufferHandle> buffers_;
+        detail::HandleTable<std::shared_ptr<BufferRecord>, BufferHandle> buffers_;
+        [[nodiscard]] Result<BufferHandle> emplaceBufferLocked(std::shared_ptr<BufferRecord> record);
+        [[nodiscard]] std::shared_ptr<BufferRecord> acquireHostBuffer(BufferHandle buffer) const;
         detail::HandleTable<TextureRecord, TextureHandle> textures_;
         detail::HandleTable<TextureViewRecord, TextureViewHandle> views_;
         detail::HandleTable<SamplerRecord, SamplerHandle> samplers_;

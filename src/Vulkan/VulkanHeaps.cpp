@@ -737,7 +737,8 @@ namespace rachis::vulkan
             return std::unexpected(makeVulkanError(vulkanResultErrorCode(bound), bound, "vkBindBufferMemory"));
         }
 
-        BufferRecord record{};
+        auto bufferOwner = std::make_shared<BufferRecord>();
+        auto& record = *bufferOwner;
         record.buffer = buffer;
         record.desc = desc;
         record.sharingFamilies = sharing;
@@ -774,7 +775,7 @@ namespace rachis::vulkan
 
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
-        return emplaceRecordLocked(buffers_, std::move(record));
+        return emplaceBufferLocked(std::move(bufferOwner));
     }
 
     namespace
