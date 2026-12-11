@@ -1439,6 +1439,16 @@ extern "C"
             }
             native.applicationName = optionalString(desc->application_name);
             native.engineName = optionalString(desc->engine_name);
+            native.enableDlss = desc->enable_dlss != 0;
+            if (native.enableDlss)
+            {
+                if (desc->dlss_engine_type > RACHIS_DLSS_ENGINE_OMNIVERSE)
+                    return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid DLSS engine type");
+                native.dlssEngineType = static_cast<rachis::DlssEngineType>(desc->dlss_engine_type);
+                native.dlssProjectId = optionalString(desc->dlss_project_id);
+                native.dlssDataPath = optionalString(desc->dlss_data_path);
+                native.dlssEngineVersion = optionalString(desc->dlss_engine_version);
+            }
             if (device->callback != nullptr)
             {
                 native.diagnosticCallback = onDiagnostic;
@@ -1612,6 +1622,7 @@ extern "C"
             output->min_storage_buffer_offset_alignment = capabilities->limits.minStorageBufferOffsetAlignment;
             output->swapchain_view_formats = capabilities->swapchainViewFormats ? 1U : 0U;
             output->reserved1 = 0;
+            output->dlss = capabilities->dlss ? 1U : 0U;
             const auto flag = [](bool value) noexcept { return value ? 1U : 0U; };
             output->indirect_dispatch = flag(capabilities->indirectDispatch);
             output->multi_dispatch_indirect = flag(capabilities->multiDispatchIndirect);
@@ -1654,7 +1665,6 @@ extern "C"
             output->max_draw_indirect_count = capabilities->limits.maxDrawIndirectCount;
             output->independent_front_and_back_stencil_reference =
                 flag(capabilities->independentFrontAndBackStencilReference);
-            output->reserved2 = 0;
             return RACHIS_STATUS_OK;
         });
     }

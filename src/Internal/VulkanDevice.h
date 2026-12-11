@@ -39,6 +39,7 @@ namespace rachis::vulkan
                      std::uint64_t deviceToken) noexcept;
         ~VulkanDevice() override;
 
+        void initializeDlss(const DeviceDesc&);
         void adoptInstance(VulkanInstanceInfo instance) noexcept;
         [[nodiscard]] Status initializeResources();
 
