@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Tests: shorten the Metal minimize and restore loop test from 24 to 6 cycles so it no longer runs close to its CTest timeout (about 26 s down to about 7 s).
+
 ## 0.8.0
 
 - C ABI version 8 (`RACHIS_ABI_VERSION` 8, `librachis.so.8` / `librachis.8.dylib`):
