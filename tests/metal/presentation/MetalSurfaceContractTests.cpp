@@ -1692,7 +1692,9 @@ TEST_CASE("Metal acquires the first frame after each restore in a minimize and r
         REQUIRE(swapchain);
         REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
 
-        constexpr int cycles = 24;
+        // Each miniaturize or deminiaturize waits for the window server's animation (about 0.5 s), and a stale
+        // cached visibility already fails the first restore, so a few cycles prove the round trip repeats.
+        constexpr int cycles = 6;
         int restoredFrames = 0;
         int completedCycles = 0;
         for (int cycle = 0; cycle < cycles; ++cycle)
