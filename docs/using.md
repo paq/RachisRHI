@@ -49,7 +49,7 @@ Call `rachis_enumerate_adapters` with a null array and zero capacity to get the 
 
 ## CMake targets
 
-An installed Rachis package (`find_package(Rachis 0.7 CONFIG REQUIRED)`) exports the following targets:
+An installed Rachis package (`find_package(Rachis 0.8 CONFIG REQUIRED)`) exports the following targets:
 
 | Target | Kind | Purpose |
 | --- | --- | --- |
@@ -63,7 +63,7 @@ An installed Rachis package (`find_package(Rachis 0.7 CONFIG REQUIRED)`) exports
 Minimal C++ consumer configuration:
 
 ```cmake
-find_package(Rachis 0.7 CONFIG REQUIRED)
+find_package(Rachis 0.8 CONFIG REQUIRED)
 
 add_executable(app main.cpp)
 target_compile_features(app PRIVATE cxx_std_23)
@@ -84,7 +84,7 @@ CMake searches `<prefix>/<libdir>/cmake/Rachis` (or an explicit `Rachis_DIR` dir
 - **Bundled internal libraries:** The installed package bundles private copies of `volk` and `D3D12MemoryAllocator` under `<libdir>/Rachis` with no headers or CMake package configs exported, preventing other copies on `CMAKE_PREFIX_PATH` from replacing them (`find_package(Rachis)` only looks up `Threads` for Vulkan). If your own targets also link static `volk` or `D3D12MemoryAllocator` (or define `VMA_IMPLEMENTATION`), embed RachisRHI from source instead of consuming the installed package to avoid duplicate symbols; see [Using the source tree directly](building.md#using-the-source-tree-directly).
 - **MSVC multi-configuration linking:** `Rachis::RHI` must link with a matching Debug or Release CRT configuration (mismatching triggers `LNK2038`). A combined prefix built per [Debug and Release in one prefix](building.md#debug-and-release-in-one-prefix) satisfies both (`RelWithDebInfo` and `MinSizeRel` resolve to the Release libraries). `Rachis::C` (`rachis.dll`) is configuration-independent.
 - **Backend detection and components:** Enabled backends are exposed as boolean target properties on `Rachis::RHI`: `RACHIS_ENABLE_D3D12`, `RACHIS_ENABLE_VULKAN`, and `RACHIS_ENABLE_METAL`. Package components drop the `Rachis::` prefix and report `Rachis_<component>_FOUND`:
-  - `find_package(Rachis 0.7 CONFIG REQUIRED COMPONENTS RHI RHIVulkan)` fails configuration if the Vulkan backend is absent.
+  - `find_package(Rachis 0.8 CONFIG REQUIRED COMPONENTS RHI RHIVulkan)` fails configuration if the Vulkan backend is absent.
   - Passing components under `OPTIONAL_COMPONENTS` leaves `Rachis_<component>_FOUND` for conditional checks without failing configure.
 - **C ABI consumers:** Link `Rachis::C` instead of `Rachis::RHI`; no C++ toolchain or standard library linkage is required by the caller. On Windows, deploy `rachis.dll` alongside the executable. See [`tests/package/consumer`](../tests/package/consumer) for a complete package consumer example.
 
@@ -314,7 +314,7 @@ Cooking conventions and cross-backend rules:
 - `STAGE` passes the profile directly to `dxc`, `-stage` to `slangc`, and `-S` to `glslangValidator`, so shaders do not need `[shader(...)]` attributes.
 - **Registers & binding slots:** `register(<class>N, spaceM)` maps to binding `N` in set `M`. Binding numbers must be unique across register classes within each set on every backend. For example, a constant buffer at `b0` and a structured buffer at `t0` collide in the same space. Use `t1` and set its layout binding to 1, or place the buffers in different spaces. Push constants use `register(b0, space4)` on Direct3D 12 and `[[vk::push_constant]]` on Vulkan and Metal. D3D12 vertex inputs at location `N` use semantic `TEXCOORDn`.
 - **Storage buffer writability:** `t` (`StructuredBuffer`, `ByteAddressBuffer`) maps to `BindingType::readOnlyStorageBuffer`, while `u` (`RWStructuredBuffer`) maps to `BindingType::storageBuffer`. On Vulkan, `createShaderModule` checks `NonWritable` on the SPIR-V variable (Slang) or on every block member (`dxc`).
-- Set `BindingLayoutEntry::immutableSamplers` to one sampler handle per array element to bake a fixed sampler binding into the layout. Omit writes to that binding when creating or updating sets. The layout retains its samplers, so their public handles can be destroyed after layout creation. C callers use `immutable_sampler_count` and `immutable_samplers` in ABI 18.
+- Set `BindingLayoutEntry::immutableSamplers` to one sampler handle per array element to bake a fixed sampler binding into the layout. Omit writes to that binding when creating or updating sets. The layout retains its samplers, so their public handles can be destroyed after layout creation. C callers use `immutable_sampler_count` and `immutable_samplers` in ABI 8.
 - Metal packs fixed buffer, texture and sampler descriptors into separate native tables. A buffer array at logical binding 0 can share a layout with a different buffer at binding 1. Metal selects vertex buffer slots after the highest native buffer slot used by the vertex shader.
 - **Matrix packing:** RachisRHI assumes HLSL's default `column_major` order (do not pass `-Zpr` or `-Zpc`). In constant buffers and push constants, `float3x4` (4 columns of 3 floats) pads every column to 16 bytes (`64` bytes total) on all backends. In structured buffers, `float3x4` is tightly packed (`48` bytes) on Direct3D 12 and Metal, but padded to 16-byte columns (`64` bytes) on Vulkan; `float4x4` and `float4x3` use 16-byte columns on all backends. Explicit `row_major` packs rows contiguously (`dxc` writes SPIR-V `RowMajor` for `column_major` and `ColMajor` for `row_major`, and Vulkan accepts both in push-constant blocks).
 

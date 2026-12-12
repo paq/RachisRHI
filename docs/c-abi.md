@@ -90,7 +90,7 @@ For a complete end-to-end C sample (buffer upload, copy, submit, wait, readback)
 Supported C ABI surface:
 - Buffers, textures (`RACHIS_FORMAT_*` texture formats), texture leases, and texture views
 - Buffer mapping, with flush and invalidate for mapped ranges
-- ABI 16 adds `resolve_view` and `resolve_mode` to render attachments and `resolve_aspect` to depth/stencil attachments. Leave the resolve view zero to disable the operation.
+- ABI 8 adds `resolve_view` and `resolve_mode` to render attachments and `resolve_aspect` to depth/stencil attachments. Leave the resolve view zero to disable the operation.
 - Transfer clears via `rachis_command_clear_texture` take a texture handle and aspect, mip and layer range in `rachis_texture_clear_desc`. Use the copy-destination layout. Initialize the descriptor size and ABI version, and specify a positive count or `RACHIS_REMAINING_SUBRESOURCES` for each range.
 - Buffer copies, bidirectional buffer-texture copies, buffer fills (`rachis_command_fill_buffer`), and storage-texture clears (`rachis_command_clear_storage_texture`)
 - Global, buffer, and texture barriers
@@ -298,7 +298,7 @@ Calls on a single `rachis_device*` are thread-safe, provided nothing else calls 
 
 ### Upscalers
 
-ABI 13 adds `rachis_upscaler_query_render_sizes`, `rachis_upscaler_create`,
+ABI 8 adds `rachis_upscaler_query_render_sizes`, `rachis_upscaler_create`,
 `rachis_command_upscale`, and `rachis_upscaler_destroy`. Query the device's
 `dlss` capability before allocating one handle per camera. Unavailable devices
 return `RACHIS_STATUS_UNSUPPORTED` for sizing and creation. Select
@@ -314,4 +314,4 @@ subrect coordinates, and ordering follow the [C++ upscaling contract](using.md#t
 
 ### Instance surfaces
 
-ABI 15 adds pre-device surface creation. Pass the usual device defaults to `rachis_instance_create`, create a platform surface with `rachis_instance_surface_create`, and pass that surface to `rachis_instance_enumerate_adapters`. Pass the selected adapter ID to `rachis_instance_device_create`. `rachis_device_attach_surface` transfers the native surface to a device from the same instance and returns a device surface handle. Destroy the instance-surface wrapper after attachment with `rachis_instance_surface_destroy`. Devices and pending surfaces keep the instance alive after `rachis_instance_destroy`. Keep diagnostic callback user data valid until those objects are destroyed.
+ABI 8 adds pre-device surface creation. Pass the usual device defaults to `rachis_instance_create`, create a platform surface with `rachis_instance_surface_create`, and pass that surface to `rachis_instance_enumerate_adapters`. Pass the selected adapter ID to `rachis_instance_device_create`. `rachis_device_attach_surface` transfers the native surface to a device from the same instance and returns a device surface handle. Destroy the instance-surface wrapper after attachment with `rachis_instance_surface_destroy`. Devices and pending surfaces keep the instance alive after `rachis_instance_destroy`. Keep diagnostic callback user data valid until those objects are destroyed.

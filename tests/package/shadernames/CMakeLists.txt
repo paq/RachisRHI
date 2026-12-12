@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 4.0)
 project(RachisShaderNames LANGUAGES CXX)
 
-find_package(Rachis 0.7 CONFIG REQUIRED)
+find_package(Rachis 0.8 CONFIG REQUIRED)
 enable_testing()
 
 set(rachis_shader_names_backends)
