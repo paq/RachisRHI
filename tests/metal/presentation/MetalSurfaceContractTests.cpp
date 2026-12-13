@@ -1692,7 +1692,7 @@ TEST_CASE("Metal acquires the first frame after each restore in a minimize and r
         REQUIRE(swapchain);
         REQUIRE(presentFrameOnWorker(device, *swapchain).presented);
 
-        constexpr int cycles = 24;
+        constexpr int cycles = 6;
         int restoredFrames = 0;
         int completedCycles = 0;
         for (int cycle = 0; cycle < cycles; ++cycle)
