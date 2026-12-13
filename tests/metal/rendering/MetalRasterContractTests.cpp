@@ -1179,8 +1179,6 @@ TEST_CASE("Metal indexed strips restart at the strip index format and reject str
     REQUIRE(device.bindGraphicsPipeline(*command, *uint32Strip).has_value());
     bindDefaultDrawState(device, *command);
     REQUIRE(device.bindVertexBuffers(*command, 0, vertexBindings).has_value());
-    // The uint16 index buffer stays bound across the pipeline change, and its format disagrees with this
-    // pipeline's uint32 strip index format.
     auto carriedIndirect = device.drawIndexedIndirect(*command, {.argumentBuffer = *indirectBuffer});
     REQUIRE_FALSE(carriedIndirect);
     CHECK(carriedIndirect.error().code == rachis::ErrorCode::invalidArgument);
