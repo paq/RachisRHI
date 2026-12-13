@@ -908,8 +908,9 @@ TEST_CASE("Portable ETC2 and ASTC textures create single-layer views in their sR
                 .firstArrayLayer = 1,
                 .arrayLayerCount = 1,
             });
-            REQUIRE_FALSE(flatOfLayered.has_value());
-            CHECK(flatOfLayered.error().code == rachis::ErrorCode::invalidArgument);
+            INFO("createTextureView: " << (flatOfLayered ? std::string{} : flatOfLayered.error().message));
+            REQUIRE(flatOfLayered.has_value());
+            REQUIRE(device.destroyTextureView(*flatOfLayered).has_value());
             REQUIRE(device.destroyTexture(*layered).has_value());
 
             auto single = device.createTexture({
