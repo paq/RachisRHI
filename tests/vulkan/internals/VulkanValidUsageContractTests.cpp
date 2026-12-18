@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <cstdlib>
@@ -650,10 +651,27 @@ namespace
         VkCommandBuffer command = VK_NULL_HANDLE;
     };
 
+    // Unlike the default immediate mock, this script can stop between two signals and hold a
+    // submission's retirement fence even after a different queue waited for its semaphore.
+    struct TimelineStep final
+    {
+        VkSemaphoreSubmitInfo signal{};
+        VkSemaphoreSubmitInfo wait{};
+        VkFence fence = VK_NULL_HANDLE;
+        bool held = false;
+    };
+
+    struct TimelineScript final
+    {
+        std::vector<TimelineStep> steps;
+        std::size_t signaled = 0;
+    };
+
     struct MockVulkanDispatch final
     {
         std::uintptr_t nextHandle = 0x1000;
         std::uint64_t semaphoreCounter = 0;
+        TimelineScript script;
         std::size_t hostQueryResetCount = 0;
         std::vector<RecordedPushConstantCall> pushConstants;
         std::vector<RecordedQueryResetCall> cmdQueryResets;
@@ -690,6 +708,52 @@ namespace
     };
 
     thread_local MockVulkanDispatch* gMock = nullptr;
+
+    VKAPI_ATTR VkResult VKAPI_CALL recordTimelineSubmit(VkQueue,
+                                                        std::uint32_t count,
+                                                        const VkSubmitInfo2* submits,
+                                                        VkFence fence)
+    {
+        if (count != 1 || submits->signalSemaphoreInfoCount != 1 || submits->waitSemaphoreInfoCount > 1)
+        {
+            return VK_ERROR_UNKNOWN;
+        }
+        gMock->script.steps.push_back({
+            .signal = submits->pSignalSemaphoreInfos[0],
+            .wait = submits->waitSemaphoreInfoCount == 0 ? VkSemaphoreSubmitInfo{} : submits->pWaitSemaphoreInfos[0],
+            .fence = fence,
+        });
+        return VK_SUCCESS;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL scriptedCounter(VkDevice, VkSemaphore semaphore, std::uint64_t* value)
+    {
+        *value = 0;
+        const auto& script = gMock->script;
+        for (std::size_t i = 0; i < script.signaled; ++i)
+        {
+            const auto& signal = script.steps[i].signal;
+            if (signal.semaphore == semaphore)
+            {
+                *value = signal.value;
+            }
+        }
+        return VK_SUCCESS;
+    }
+
+    VKAPI_ATTR VkResult VKAPI_CALL scriptedFence(VkDevice, VkFence fence)
+    {
+        const auto& script = gMock->script;
+        for (std::size_t i = 0; i < script.signaled; ++i)
+        {
+            const auto& step = script.steps[i];
+            if (step.fence == fence && !step.held)
+            {
+                return VK_SUCCESS;
+            }
+        }
+        return VK_NOT_READY;
+    }
 
     VKAPI_ATTR VkResult VKAPI_CALL mockCreateSemaphore(VkDevice,
                                                        const VkSemaphoreCreateInfo*,
@@ -1674,6 +1738,125 @@ TEST_CASE("Vulkan submission retirement fences recycle command buffers only afte
     reused->reset();
 
     queueManager.shutdown();
+    commands.shutdown();
+    resources.shutdown();
+    gMock = nullptr;
+}
+
+TEST_CASE("Vulkan cross-queue signals and local retirement fences give distinct evidence of completion",
+          "[size:small][rhi][vulkan][vuid][retirement][timeline]")
+{
+    using rachis::QueueType;
+    using rachis::TimelinePointStatus;
+    MockVulkanDispatch mock;
+    gMock = &mock;
+    auto table = makeMockDeviceTable();
+    table.vkQueueSubmit2 = &recordTimelineSubmit;
+    table.vkGetSemaphoreCounterValue = &scriptedCounter;
+    table.vkGetFenceStatus = &scriptedFence;
+
+    const auto device = fakeHandle<VkDevice>(0x25);
+    const rachis::vulkan::VulkanQueueFamilies families{.graphics = 0, .compute = 1, .transfer = 1};
+    const rachis::vulkan::VulkanQueueHandles handles{
+        .graphics = fakeHandle<VkQueue>(0x35),
+        .compute = fakeHandle<VkQueue>(0x36),
+        .copy = fakeHandle<VkQueue>(0x36),
+        .families = families,
+        .retireOnSubmissionFence = true,
+    };
+    constexpr std::uint64_t kDeviceToken = 0xABC5;
+    rachis::vulkan::VulkanResourceAllocator resources;
+    resources.initializeDispatchForTesting(device, &table, nullptr, VK_NULL_HANDLE, families);
+    rachis::vulkan::VulkanCommandAllocator commands;
+    commands.initialize(device, &table, handles, kDeviceToken, &resources);
+    rachis::vulkan::VulkanQueueManager queues;
+    REQUIRE(queues.initialize(device, &table, handles, kDeviceToken));
+
+    // Both entries share one value. A fence on the second entry would let the first retire early.
+    auto head = std::make_shared<int>(0);
+    auto tail = std::make_shared<int>(0);
+    const std::weak_ptr<int> headLifetime = head;
+    const std::weak_ptr<int> tailLifetime = tail;
+    const auto submit = [&](QueueType queue, std::span<const rachis::TimelinePoint> waits) {
+        const auto pool = commands.createCommandPool({.queueType = queue, .maxCommandBuffers = 2});
+        REQUIRE(pool);
+        auto firstCommand = commands.acquireCommandBuffer(*pool);
+        auto secondCommand = commands.acquireCommandBuffer(*pool);
+        REQUIRE(firstCommand);
+        REQUIRE(secondCommand);
+        static_cast<rachis::vulkan::VulkanCommandBuffer&>(**firstCommand).retained().push_back(head);
+        static_cast<rachis::vulkan::VulkanCommandBuffer&>(**secondCommand).retained().push_back(tail);
+        std::array batch{std::move(*firstCommand), std::move(*secondCommand)};
+        auto point = queues.submit(batch, waits);
+        REQUIRE(point);
+        return *point;
+    };
+
+    // G1 is fenced, the presentation bridge G2 is not. Compute K waits for G2.
+    const auto g1 = submit(QueueType::graphics, {});
+    const auto g2 = queues.submitGraphicsPresentationSync({.waitTimeline = g1});
+    REQUIRE(g2);
+    const auto k = submit(QueueType::compute, std::array{*g2});
+    head.reset();
+    tail.reset();
+    REQUIRE_FALSE(headLifetime.expired());
+    REQUIRE_FALSE(tailLifetime.expired());
+    auto& script = mock.script;
+    REQUIRE(script.steps.size() == 3);
+    auto& first = script.steps[0];
+    const auto& bridge = script.steps[1];
+    auto& last = script.steps[2];
+    REQUIRE(first.signal.semaphore == bridge.signal.semaphore);
+    REQUIRE(first.signal.semaphore != last.signal.semaphore);
+    REQUIRE(first.signal.value == g1.value());
+    REQUIRE(bridge.signal.value == g2->value());
+    REQUIRE(last.signal.value == k.value());
+    REQUIRE(bridge.wait.semaphore == first.signal.semaphore);
+    REQUIRE(bridge.wait.value == g1.value());
+    REQUIRE(last.wait.semaphore == bridge.signal.semaphore);
+    REQUIRE(last.wait.value == g2->value());
+    REQUIRE(first.fence != VK_NULL_HANDLE);
+    REQUIRE(bridge.fence == VK_NULL_HANDLE);
+    REQUIRE(last.fence != VK_NULL_HANDLE);
+    REQUIRE(first.fence != last.fence);
+
+    // Each run starts from a fresh submission history. Do not rewind after collectGarbage.
+    script.signaled = GENERATE(0U, 1U, 2U, 3U);
+    first.held = GENERATE(false, true);
+    last.held = GENERATE(false, true);
+    CAPTURE(script.signaled, first.held, last.held);
+    const auto check = [&](rachis::TimelinePoint point, bool expected) {
+        const auto queried = queues.queryTimelinePoint(point);
+        REQUIRE(queried);
+        CHECK(*queried == (expected ? TimelinePointStatus::complete : TimelinePointStatus::pending));
+        const auto polled = queues.wait(point, std::chrono::nanoseconds::zero());
+        REQUIRE(polled);
+        CHECK(*polled == *queried);
+        CHECK((queues.completedValue(point.queueType()) >= point.value()) == expected);
+    };
+    const bool graphicsDone = script.signaled >= 1 && !first.held;
+    const bool computeDone = script.signaled >= 3 && !last.held;
+    check(g1, graphicsDone);
+    check(*g2, script.signaled >= 2 && !first.held);
+    check(k, computeDone);
+    queues.collectGarbage();
+    CHECK(headLifetime.expired() == (graphicsDone && computeDone));
+    CHECK(tailLifetime.expired() == (graphicsDone && computeDone));
+
+    // Reading Graphics before progress and Compute afterwards can give (1, 1).
+    // In that case the two confirmations suffice for G2 even though the earlier read fell short.
+    const auto earlyGraphics = queues.completedValue(QueueType::graphics);
+    CHECK(earlyGraphics == (graphicsDone ? (script.signaled >= 2 ? g2->value() : g1.value()) : 0));
+    script.signaled = 3;
+    first.held = false;
+    last.held = false;
+    CHECK(queues.completedValue(QueueType::compute) == k.value());
+    CHECK(queues.completedValue(QueueType::graphics) == g2->value());
+    queues.collectGarbage();
+    CHECK(headLifetime.expired());
+    CHECK(tailLifetime.expired());
+    CHECK(mock.fenceResets == 2);
+    queues.shutdown();
     commands.shutdown();
     resources.shutdown();
     gMock = nullptr;
