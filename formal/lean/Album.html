@@ -1,0 +1,320 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>時刻をなくした街</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --ink: var(--foreground, light-dark(#182636,#e3ebf5));
+  --quiet: color-mix(in srgb,var(--ink) 78%, transparent);
+  --line: var(--border, light-dark(#d7dce4,#414c60));
+  --muted-bg: var(--secondary, light-dark(#eef2f5,#242e40));
+  --warm: light-dark(#996321, #f2c578);
+  --sea: light-dark(#1a6a83, #85d8e4);
+}
+* {box-sizing:border-box}
+body {margin:0 auto;max-width:860px;font:14px/1.65 var(--font-sans, system-ui),sans-serif;color:var(--ink)}
+button {appearance:none;cursor:pointer;font:inherit;color:inherit;background:transparent;padding:0;border:0;touch-action:manipulation}
+button:focus-visible {outline:3px solid var(--ring,#79afce);outline-offset:3px}
+button:active {transform:translateY(1px)}
+[hidden] {display:none!important}
+p,h1 {margin:0}
+.lead {font-size:clamp(13px,2.3vw,15px);letter-spacing:.025em;margin:0 0 10px;text-wrap:pretty}
+#scene {display:block;width:100%;height:auto;border-radius:var(--radius,13px);background:#0c1b32}
+#town .bright {transition:opacity .32s ease}
+#town .bright {opacity:0}
+#town .on .bright {opacity:1}
+.changes,.restore {display:grid;gap:8px;margin:10px 0 0;grid-template-columns:1fr 1fr}
+.changes button, .restore button {display:flex;gap:8px;justify-content:center;align-items:center;border-radius:var(--radius,10px);border:1px solid var(--line);min-height:49px;padding:5px 7px}
+.changes b {font-family:var(--font-mono,monospace);font-size:17px;letter-spacing:.07em;line-height:1.2;white-space:pre;color:var(--sea);font-weight:600}
+.changes span, .restore button {font-size:13px}
+.controls {display:flex;gap:8px;align-items:center;justify-content:space-between;margin:15px 0 9px}
+.controls strong {font-weight:630;letter-spacing:.04em}
+#mode {border:1px solid var(--line);border-radius:19px;padding:4px 12px;font-size:13px}
+#mode:hover, .changes button:hover,.restore button:hover {background:var(--muted-bg)}
+#tiles {display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:7px}
+.tile {display:block;position:relative;border-radius:7px;overflow:hidden;isolation:isolate}
+.tile svg {display:block;width:100%;height:auto}
+.tile:hover svg {filter:brightness(1.2)}
+.tile.origin:after {content:"";position:absolute;top:7%;right:4%;width:6.5%;aspect-ratio:1;transform:rotate(45deg);background:#ffda86;border:1.6px solid #14283f}
+.tile.sel,.tile.source {outline:2px solid var(--warm);outline-offset:1px}
+.tile.end {outline:2px solid var(--sea);outline-offset:1px}
+.tile .badge {position:absolute;top:0;left:0;padding:0 6px;border-radius:5px 0 6px 0;background:#f8d38c;color:#182b40;font-size:12px;font-weight:700;line-height:1.5}
+.end .badge {background:#aee5ed}
+.tile.absent {border:1px dashed var(--line);background:var(--muted-bg);color:var(--quiet);display:flex;align-items:center;justify-content:center;font-size:12px}
+#caption {margin-top:11px;font-size:13.5px;min-height:3.4em;color:var(--quiet);text-wrap:pretty}
+#caption strong {color:var(--ink);font-weight:620}
+#caption .mark {color:var(--warm)}
+#tools {min-height:59px}
+.restore {align-items:center;grid-template-columns:auto 1fr}
+#tally {display:flex;gap:3px;justify-content:space-evenly;color:var(--quiet);font-family:var(--font-mono,monospace);font-size:13px}
+#tally b {color:var(--warm)}
+@media(max-width:560px) {
+  .changes button{flex-direction:column;gap:3px}
+  .changes span{font-size:11px}
+  .changes b{font-size:15px}
+  #tiles{gap:6px}
+  .tile{border-radius:5px}
+  .tile .badge{font-size:10px;padding:0 3px;line-height:1.24}
+  .tile.origin:after{border-width:1px}
+  .restore button{font-size:11px}
+  #tally{font-size:11px}
+  .controls strong, #mode,#caption{font-size:12px}
+  #mode{padding-inline:9px;white-space:nowrap}
+}
+@media(max-width:490px) {
+  #tiles{grid-template-columns:repeat(3,minmax(0,1fr))}
+  .changes button{gap:5px}
+  .tile .badge{font-size:11px;padding:0 5px;line-height:1.45}
+  #caption {min-height:5em}
+}
+@media(prefers-reduced-motion:reduce){*{transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<p class="lead">五つの窓が一度ずつ明暗を変える。あり得る夜景をすべて集めた。どれが最初の夜だろう。</p>
+<svg id="scene" viewBox="0 0 900 348" role="img" aria-label="川の両岸に建つ五軒の家" xmlns="http://www.w3.org/2000/svg">
+<defs>
+  <linearGradient id="sky" x2="0" y2="1">
+    <stop stop-color="#091531"/><stop offset=".53" stop-color="#22466a"/><stop offset=".83" stop-color="#638898"/><stop offset="1" stop-color="#e7ad81"/>
+  </linearGradient>
+  <radialGradient id="haze">
+    <stop stop-color="#ffeeb4" stop-opacity=".95"/><stop offset=".19" stop-color="#ffdfa0" stop-opacity=".43"/><stop offset=".56" stop-color="#d7e4da" stop-opacity=".12"/><stop offset="1" stop-color="#f4e9ba" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="glow">
+    <stop stop-color="#ffe49f" stop-opacity=".92"/><stop offset=".4" stop-color="#ffb65c" stop-opacity=".46"/><stop offset=".7" stop-color="#efa453" stop-opacity=".11"/><stop offset="1" stop-color="#f0bd69" stop-opacity="0"/>
+  </radialGradient>
+  <linearGradient id="water" x2="0.06" y2="1">
+    <stop stop-color="#527c89"/><stop offset=".23" stop-color="#274c65"/><stop offset="1" stop-color="#09162c"/>
+  </linearGradient>
+  <linearGradient id="flame" x2=".1" y2="1">
+    <stop stop-color="#fffed5"/><stop offset=".6" stop-color="#ffda79"/><stop offset="1" stop-color="#ee9450"/>
+  </linearGradient>
+  <pattern id="brick" width="24" height="14" patternUnits="userSpaceOnUse">
+    <path d="M0 1h16M13 8h12M6 1v7M19 8v6" stroke="#abd6de" opacity=".095" fill="none"/>
+  </pattern>
+  <filter id="grain">
+    <feTurbulence type="fractalNoise" baseFrequency=".83" numOctaves="3" stitchTiles="stitch"/>
+    <feColorMatrix type="saturate" values="0"/>
+  </filter>
+</defs>
+<rect width="900" height="237" fill="url(#sky)"/>
+<circle cx="448" cy="82" r="170" fill="url(#haze)"/>
+<g id="skyline"></g>
+<g id="town"></g>
+<rect width="900" height="348" filter="url(#grain)" opacity=".074" style="mix-blend-mode:screen" pointer-events="none"/>
+</svg>
+<div id="tools">
+  <div id="reverse" class="changes">
+    <button id="left"><span>↶ 左岸の時間を逆に</span><b></b></button>
+    <button id="right"><span>↶ 右岸の時間を逆に</span><b></b></button>
+  </div>
+  <div class="restore" id="combine" hidden><button id="witness">別の三枚</button><div id="tally"></div></div>
+</div>
+<div class="controls"><strong id="heading"></strong><button id="mode"></button></div>
+<div id="tiles" role="group" aria-label="時刻のないアルバム"></div>
+<p id="caption" aria-live="polite"></p>
+</main>
+<script>
+"use strict"
+
+const $=id=>document.getElementById(id)
+const names='ABCDE'
+const bit=(p,i)=>(p>>i)&1
+const poses=[[74,148,116,3],[197,102,111,0],[313,157,103,1],[615,140,126,1],[772,108,124,2]]
+let seed=591
+function rnd(){seed=(Math.imul(1664525,seed)+1013904223)>>>0;return seed/4294967296}
+const range=(n,f)=>Array.from({length:n},(_,i)=>f(i)).join('')
+const path=(d,fill,other='')=>`<path d="${d}" fill="${fill}" ${other}/>`
+const stroke=(d,c,w=1,o=1)=>path(d,'none',`stroke="${c}" stroke-width="${w}" opacity="${o}" stroke-linecap="round"`)
+const box=(x,y,w,h,c,o=1)=>`<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}" opacity="${o}"/>`
+const dot=(x,y,r,c,o=1)=>`<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" opacity="${o}"/>`
+const label=(x,y,t)=>`<text x="${x}" y="${y}" font-family="Georgia,serif" font-size="24" font-weight="bold" text-anchor="middle" fill="#ebdaae">${t}</text>`
+const pine=(x,y,s,c)=>`<g transform="translate(${x} ${y}) scale(${s})">${box(-.9,-38,1.8,38,c)}${range(9,i=>path(`M0 ${-61+i*5}l${3+i*1.2} ${12+i*.45}l-${3+i*1.2} -3l-${3+i*1.2} 3Z`,c))}</g>`
+const run=(x,y,s,color,n)=>range(n,i=>pine(x+i*s*.8,y+rnd()*5,s*(.5+rnd())*.1,color))
+const hills=(y,h,col,phase)=>{
+ let d=`M-8 245`
+ for(let x=-8;x<928;x+=6)d+=`L${x} ${y+h*Math.sin(x/56+phase)+h*.45*Math.cos(x/17+phase*.32)+rnd()*3}`
+ return path(d+'V245Z',col)
+}
+const lights=(x,y,w,top,n,color)=>range(n,i=>{
+ const off=rnd()-.5
+ const d=rnd()
+ return stroke(`M${x+off*w*(d+.35)} ${y+top*d}h${.5+rnd()*13}`,color,(1-d*.4)*(.6+rnd()*1.7),.2+rnd()*.66)
+})
+function sky(){
+ let a=range(200,i=>{
+   const x=rnd()*900,y=rnd()*170
+   if(Math.hypot(448-x,82-y)<42)return ''
+   return dot(x,y,.4+rnd()*.9,'#fff9d8',.26+rnd()*.67)+(i%22===1?stroke(`M${x} ${y-4}v8M${x-3} ${y}h6`,'#ffefc8',1,.74):'')
+ })
+ a+=dot(448,82,35,'#ffedb9')+dot(446,81,33,'#fff5d0')
+ for(let i=0;i<14;i++){
+   let x=418+rnd()*56,y=60+rnd()*47
+   if(Math.hypot(x-448,y-82)<27)a+=dot(x,y,rnd()*6,'#e2af74',.13)
+ }
+ a+=range(22,i=>{
+  const x=rnd()*930-95,y=rnd()*130+36,w=rnd()*125+40
+  return path(`M${x} ${y}q${w*.3} -4 ${w*.4} -3l${w*.12} -2l${w*.19} 3l${w*.29} 1Z`,'#efc6ab',`opacity="${.04+rnd()*.12}"`)
+ })
+ a+=stroke('M526 98q6 0 8 4q1-6 9-8M548 90q4 0 6 3q2-5 7-5M504 100q5 2 7 5q1-5 7-6','#16273c',1.7)
+ a+=hills(169,16,'#466783',2.6)+hills(188,13,'#2e5268',.3)+hills(214,14,'#1f4158',4.5)
+ a+=run(304,232,4.1,'#234259',87)
+ a+=path('M405 219q27-10 50-9t46 6l24 16H392Z','#172f47')
+ a+=box(0,228,900,122,'url(#water)')+box(0,228,900,2.3,'#f3d798',.6)
+ a+=range(420,i=>stroke(`M${rnd()*902} ${231+rnd()*120}h${6+rnd()*37}`,i%2?'#0c172f':'#8fb3ba',.45+rnd()*2.1,.08+rnd()*.22))
+ a+=lights(443,229,81,119,135,'#efcb93')+lights(442,230,43,86,65,'#fff4c4')
+ a+=path('M0 189Q179 188 351 211L419 239L402 246L325 263L0 291ZM900 176Q676 184 548 208L501 244L626 271L900 289Z','#102337')
+ a+=run(0,199,11,'#0d2031',44)+run(551,207,12,'#112439',40)
+ a+=pine(361,231,1.62,'#0a2131')+pine(384,232,1.08,'#0a2030')+pine(544,233,1.8,'#0c2030')+pine(521,239,1.2,'#0d2334')
+ a+=pine(880,234,2,'#091e30')+pine(848,238,1.48,'#0c2435')
+ a+=stroke('M0 270h377l26-21M900 270H545l-31-20','#809297',3)
+ a+=path('M0 272H375L346 299H0ZM900 272H544L585 299H900Z','#08172a')
+ a+=box(0,270,362,29,'url(#brick)')+box(570,270,333,29,'url(#brick)')
+ a+=path('M402 251l-33 23h-11l39-27zM513 251l36 23h15l-41-27z','#203547')
+ return a
+}
+function house([x,y,w,style],i){
+ const h=222-y, s=x>450?-1:1, depth=18*s, edge=s*w*.49, roof=style===2?76:style===0?63:style===3?49:41
+ const wall=['#374258','#50516a','#2d5060','#66505a','#344b65'][i]
+ const base='#102136',line='#6b8191'
+ let a=box(-w/2,0,w,h,wall)+box(-w/2,0,w,h,'url(#brick)')+box(-w/2,0,w,10,'#142237',.51)
+ a+=path(`M${edge} 0h${depth}v${h}h${-depth}Z`,'#14283b')
+ a+=path(`M${edge} 0h${depth}l${-edge} ${-roof}h${-depth}Z`,'#14243a')
+ a+=box(-w*.33,-roof+7,13,roof,'#112439')+box(-w*.33-3,-roof+4,19,6,'#192437')
+ a+=box(-w*.33-3,-roof+3,19,1.5,'#69899c')
+ a+=path(`M${-w/2} 0L0 -${roof}L${w/2} 0Z`,wall)
+ a+=path(`M${-w/2} 0L0 -${roof}L${w/2} 0Z`,'url(#brick)')
+ a+=stroke(`M${-w/2-6} 1L0 -${roof+6}L${w/2+6} 1`,'#0a182c',10)
+ a+=stroke(`M${-w/2-6} -3L0 -${roof+10}L${w/2+6} -3`,'#5c7b91',2.3)
+ a+=stroke(`M${-w/2} 7H${w/2}M${-w/2} ${h-5}H${w/2}`,line,2.1,.7)
+ a+=box(-w/2,3,4,h-3,'#131f33')+box(w/2-5,3,5,h-3,'#131f33')
+ a+=dot(0,-roof*.4,8,'#0e2233')+dot(0,-roof*.4,6.4,wall)
+ a+=stroke(`M-5 -${roof*.4}H5M0 ${-roof*.4-5}v10`,'#142638',1.5)
+ if(style===2||style===0)a+=stroke(`M0 -${roof}v-31M-7 -${roof+24}h14`,'#0c1d33',2.4)+dot(0,-roof-33,2.3,'#f2d498')
+ const cy=h*.45+6,wt=38,ht=Math.min(59,h*.67),top=cy-ht/2
+ a+=box(-30,top-6,60,ht+16,'#192c3e',.65)+box(-25,top-5,50,ht+10,'#11243a')
+ for (const u of [-1,1]){
+   const sx=u===1?26:-41
+   a+=box(sx,top-2,15,ht+4,'#0d2433')
+   a+=range(7,j=>stroke(`M${sx+2} ${top+3+ht*j/7}h11`,'#426174',2,.7))
+ }
+ a+=box(-wt/2,top,wt,ht,'#41617c')+box(-wt/2,top,wt,ht*.54,'#1e374d')
+ a+=`<g class="bright">${dot(0,cy,85,'url(#glow)')}${box(-wt/2,top,wt,ht,'url(#flame)')}${path(`M-19 ${top}q17 13 0 ${ht}ZM19 ${top}q-17 13 0 ${ht}Z`,'#a65739','opacity=".46"')}</g>`
+ a+=stroke(`M0 ${top}v${ht}M-20 ${top+ht*.40}h40`,'#15263a',3)+box(-29,top+ht+4,58,4,'#0c1b2b')
+ a+=stroke(`M-27 ${top+ht+4}h54`,'#89a1a2',1,.74)
+ a+=box(-w*.5,h,w,47,'#0c2031')+box(-w*.5,h,w,46,'url(#brick)')
+ a+=stroke(`M${-w*.5} ${h-1}h${w}`,'#09192b',6)
+ a+=box(-21,h+6,42,34,'#142c3e')+label(0,h+32,names[i])
+ a+=`<g class="bright">${lights(0,h+78,67,58,40,'#dfa25a')}${lights(0,h+77,39,43,18,'#ffdb88')}</g>`
+ return `<g id="lamp${i}" transform="translate(${x} ${y})">${a}</g>`
+}
+$('skyline').innerHTML=sky()
+$('town').innerHTML=poses.map(house).join('')
+
+
+/* Each five-bit number is a photograph. Low bit = A. The order is arbitrary. */
+const album=[14,27,21,23,18, 30,13,11,10,31, 26,29,15,22,19]
+const firsts=album.filter(x=>album.includes(31^x))
+const missing=31
+const vote=([p,q,r])=>p&q|q&r|r&p
+const complement=x=>31^x
+const arrow=(x,i,j)=>album.every(y=>!bit(x^y,j)||bit(x^y,i))?'→':'←'
+// Each witness is a triple of other photos whose majority is the missing one.
+const rest=album.filter(x=>x!==missing)
+const proofs=[]
+let total=0
+for(const x of rest)for(const y of rest)for(const z of rest)
+  if(x<y && y<z){
+    total++
+    if(vote([x,y,z])===missing)proofs.push([x,y,z])
+  }
+proofs.sort((a,b)=>(a[0]&a[1]&a[2])-(b[0]&b[1]&b[2]))
+const proof=proofs[0]
+let proofIndex=0
+let start=21,photo=start,repair=false,chosen=[...proof]
+function miniature(x){
+  const houses=range(5,i=>{
+    const u=[16,47,78,122,155][i], y=[30,21,31,28,23][i], v=bit(x,i)
+    return path(`M${u-15} 58V${y}l15 -13l15 13V58Z`,'#0c1d34')+
+      (v?dot(u,y+10,15,'#ffc461',.15):'')+
+      box(u-7,y+2,14,17,v?'#ffdb89':'#415a74')+
+      stroke(`M${u} ${y+2}v17M${u-7} ${y+9}h14`,'#142237',1.7)+
+      (v?path(`M${u-6} 59h14l-4 1h-7ZM${u-3} 63h7l-2 1h-5Z`,'#eec179'):'')
+  })
+  return `<svg aria-hidden="true" viewBox="0 0 172 66"><rect width="172" height="66" fill="#1d3550"/><path d="M0 44L40 31L94 46L120 32L172 39V66H0Z" fill="#34536b"/><circle cx="100" cy="15" r="6.5" fill="#f7e6c2"/><path d="M97 54h8m-4 3h5m-8 4h4" stroke="#b1b9b7"/>${houses}</svg>`
+}
+const lamps=x=>Array.from(names).filter((_,i)=>bit(x,i)).join('・')||'なし'
+const tiles=album.map(x=>{
+  const b=document.createElement('button')
+  b.className='tile'
+  b.addEventListener('click',()=>{
+    if(repair){
+      if(chosen.includes(x)||x===missing)return
+      chosen=[chosen[1],chosen[2],x]
+    }else{
+      photo=x
+      if(firsts.includes(x))start=x
+    }
+    refresh()
+  })
+  $('tiles').appendChild(b)
+  return b
+})
+function refresh(){
+  const show=repair?vote(chosen):photo
+  const middle=!repair&&!firsts.includes(photo)
+  for(let i=0;i<5;i++)$('lamp'+i).classList.toggle('on',!!bit(show,i))
+  $('scene').setAttribute('aria-label',`点灯中の窓 ${lamps(show)}`)
+  $('reverse').hidden=repair||middle
+  $('combine').hidden=!(repair||middle)
+  $('mode').textContent=repair?'アルバムに戻る':'一枚を隠す'
+  $('left').querySelector('b').textContent=`A ${arrow(start,0,1)} B ${arrow(start,1,2)} C`
+  $('right').querySelector('b').textContent=`D ${arrow(start,3,4)} E`
+  if(repair) {
+    $('heading').textContent=`三枚の多数決　復元 ${proofs.length} / ${total} 組`
+    $('witness').textContent=show===missing?'別の三枚で復元':'欠けた夜を復元'
+    $('tally').innerHTML=range(5,i=>`<span>${names[i]} <b>${chosen.reduce((n,p)=>n+bit(p,i),0)}</b>/3</span>`)
+    $('caption').innerHTML=(show===missing?
+      '<strong>全窓が灯った夜が戻った。</strong> ①②③で窓ごとに多数決をとった。各窓に二票以上の灯りがある。':
+      '<strong>この合成写真は残りの十四枚にある。</strong> 窓ごとに二票以上あれば灯りがつく。')+
+      ' 別の写真を押すと①から順に入れ替わる。'
+  }else if(middle){
+    $('heading').textContent='途中の夜　全15枚'
+    $('witness').textContent='始点に戻る'
+    $('tally').textContent='灯り　'+lamps(photo)
+    $('caption').innerHTML='<strong>この一枚からは始められない。</strong> すべての窓が一度ずつ変わった先に来るはずの、明暗が正反対の一枚がない。'
+  }else{
+    $('heading').textContent=`全15枚　始点の候補は${firsts.length}枚`
+    $('caption').innerHTML='<strong class="mark">◆</strong> は始まりに選べる写真。矢印は窓が変わる順序を表す。片岸だけ時間を逆にしても、写真は同じ十五枚のまま。'
+  }
+  tiles.forEach((b,i)=>{
+    const x=album[i],lost=repair&&x===missing
+    const src=repair?chosen.indexOf(x):-1
+    const sel=show===x&&!lost
+    const last=!repair&&!middle&&x===complement(photo)
+    const badge=src!==-1?'①②③'[src]:sel?(repair?'合':middle?'今':'始'):last?'終':''
+    b.className='tile'+(lost?' absent':'')+(src!==-1?' source':'')+(sel?' sel':'')+(last?' end':'')+(!repair&&firsts.includes(x)?' origin':'')
+    b.innerHTML=lost?'？':miniature(x)+(badge?`<span class="badge">${badge}</span>`:'')
+    b.disabled=lost||src!==-1
+    b.setAttribute('aria-label',lost?'隠した一枚':`${badge} 点灯中の窓 ${lamps(x)}`)
+    b.setAttribute('aria-pressed',String(repair?src!==-1:sel))
+  })
+}
+$('left').onclick=()=>{photo=start=start^7;refresh()}
+$('right').onclick=()=>{photo=start=start^24;refresh()}
+$('mode').onclick=()=>{repair=!repair;photo=start;proofIndex=0;chosen=[...proof];refresh()}
+$('witness').onclick=()=>{if(repair){
+    proofIndex=(proofIndex+1)%proofs.length
+    chosen=[...proofs[proofIndex]]
+  }else photo=start
+  refresh()}
+refresh()
+
+
+</script>
+</body>
+</html>
