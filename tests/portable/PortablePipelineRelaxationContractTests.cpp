@@ -168,7 +168,6 @@ namespace
 
     [[nodiscard]] rachis::ShaderModuleDesc unreadVertexModuleDesc(rachis::Backend api)
     {
-        // Declare the unread input even when the compiler omits it from the entry point.
         static constexpr std::array locations{0U, 1U, 2U};
         auto desc = unreadVertex::moduleDesc(api, "Unread input vertex");
         desc.shaderInterface.vertexInputLocations = locations;
