@@ -1082,7 +1082,14 @@ namespace rachis::shader_tool
                         return std::unexpected("The resource '" + name +
                                                "' is a subpass input that requires a runtime shader module.");
                     }
-                    type = element->operands.at(5) == 2 ? "storageTexture" : "sampledTexture";
+                    if (element->operands.at(5) == 2)
+                    {
+                        type = "storageTexture";
+                    }
+                    else
+                    {
+                        type = element->operands.at(4) == 1 ? "multisampledTexture" : "sampledTexture";
+                    }
                     break;
                 }
                 case opTypeAccelerationStructure:

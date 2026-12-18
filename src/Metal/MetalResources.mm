@@ -435,6 +435,10 @@ namespace rachis::metal
             if (hasAny(desc.usage, TextureUsage::sampled))
             {
                 required |= FormatFeature::sampled;
+                if (desc.sampleCount > 1)
+                {
+                    required |= FormatFeature::multisampleLoad;
+                }
             }
             if (hasAny(desc.usage, TextureUsage::renderTarget))
             {
@@ -2149,6 +2153,10 @@ namespace rachis::metal
         {
             return std::unexpected(metalSelectionError(
                 ErrorCode::invalidArgument, "createTextureView received a stale or foreign texture handle."));
+        }
+        if (const auto* violation = detail::multisampledViewViolation(texture->desc, desc); violation != nullptr)
+        {
+            return std::unexpected(metalSelectionError(ErrorCode::invalidArgument, violation));
         }
         auto resolved = resolveMetalTextureView(texture->desc, texture->viewFormats, desc, formats_);
         if (!resolved)

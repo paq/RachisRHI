@@ -895,6 +895,116 @@ TEST_CASE("C ABI texture and sampler bindings validate handles and publish a set
     requireNoValidationErrors(device.get(), error);
 }
 
+TEST_CASE("C ABI multisampled texture bindings accept only views of multisampled textures",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi][graphics]")
+{
+    static_assert(RACHIS_BINDING_MULTISAMPLED_TEXTURE == 16);
+    static_assert(RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD == 1U << 16U);
+
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_format_properties properties{};
+    properties.struct_size = sizeof(properties);
+    requireOk(rachis_device_query_format_properties(device.get(), RACHIS_FORMAT_RGBA8_UNORM, &properties, &error),
+              error);
+    const bool multisampleLoad = (properties.features & RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD) != 0U;
+    if (!multisampleLoad || (properties.sample_counts & RACHIS_SAMPLE_COUNT_4_BIT) == 0U)
+    {
+        SKIP("RGBA8_UNORM has no sampled 4x multisampled textures on this device.");
+    }
+
+    rachis_texture_desc textureDesc{};
+    textureDesc.struct_size = sizeof(textureDesc);
+    textureDesc.abi_version = RACHIS_ABI_VERSION;
+    textureDesc.dimension = RACHIS_TEXTURE_2D;
+    textureDesc.format = RACHIS_FORMAT_RGBA8_UNORM;
+    textureDesc.usage = RACHIS_TEXTURE_RENDER_TARGET | RACHIS_TEXTURE_SAMPLED;
+    textureDesc.width = 4;
+    textureDesc.height = 4;
+    textureDesc.depth_or_array_layers = 1;
+    textureDesc.mip_levels = 1;
+    textureDesc.sample_count = 4;
+    textureDesc.label = "C ABI multisampled texture";
+    rachis_handle multisampled = 0;
+    requireOk(rachis_texture_create(device.get(), &textureDesc, &multisampled, &error), error);
+    const auto singleSampled =
+        createTexture(device.get(), RACHIS_FORMAT_RGBA8_UNORM, 4, 4, RACHIS_TEXTURE_SAMPLED, error);
+
+    rachis_texture_view_desc viewDesc{};
+    viewDesc.struct_size = sizeof(viewDesc);
+    viewDesc.abi_version = RACHIS_ABI_VERSION;
+    viewDesc.texture = multisampled;
+    viewDesc.usage = RACHIS_VIEW_USAGE_SAMPLED;
+    viewDesc.dimension = RACHIS_VIEW_2D;
+    viewDesc.aspect = RACHIS_ASPECT_COLOR;
+    viewDesc.mip_level_count = 1;
+    viewDesc.array_layer_count = 1;
+    rachis_handle multisampledView = 0;
+    requireOk(rachis_texture_view_create(device.get(), &viewDesc, &multisampledView, &error), error);
+    viewDesc.texture = singleSampled;
+    rachis_handle singleView = 0;
+    requireOk(rachis_texture_view_create(device.get(), &viewDesc, &singleView, &error), error);
+
+    const std::array entries{
+        rachis_binding_layout_entry{0, RACHIS_BINDING_MULTISAMPLED_TEXTURE, RACHIS_SHADER_COMPUTE, 1, 0},
+        rachis_binding_layout_entry{1, RACHIS_BINDING_SAMPLED_TEXTURE, RACHIS_SHADER_COMPUTE, 1, 0},
+    };
+    rachis_binding_layout_desc layoutDesc{};
+    layoutDesc.struct_size = sizeof(layoutDesc);
+    layoutDesc.abi_version = RACHIS_ABI_VERSION;
+    layoutDesc.entries = entries.data();
+    layoutDesc.entry_count = static_cast<std::uint32_t>(entries.size());
+    rachis_handle layout = 0;
+    requireOk(rachis_binding_layout_create(device.get(), &layoutDesc, &layout, &error), error);
+    const rachis_binding_layout_entry unknownType{
+        0, RACHIS_BINDING_MULTISAMPLED_TEXTURE + 1, RACHIS_SHADER_COMPUTE, 1, 0};
+    layoutDesc.entries = &unknownType;
+    layoutDesc.entry_count = 1;
+    rachis_handle rejectedLayout = 0;
+    CHECK(rachis_binding_layout_create(device.get(), &layoutDesc, &rejectedLayout, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+
+    const std::array sizes{
+        rachis_binding_pool_size{RACHIS_BINDING_MULTISAMPLED_TEXTURE, 4},
+        rachis_binding_pool_size{RACHIS_BINDING_SAMPLED_TEXTURE, 4},
+    };
+    rachis_binding_pool_desc poolDesc{};
+    poolDesc.struct_size = sizeof(poolDesc);
+    poolDesc.abi_version = RACHIS_ABI_VERSION;
+    poolDesc.max_binding_sets = 4;
+    poolDesc.sizes = sizes.data();
+    poolDesc.size_count = static_cast<std::uint32_t>(sizes.size());
+    rachis_handle pool = 0;
+    requireOk(rachis_binding_pool_create(device.get(), &poolDesc, &pool, &error), error);
+
+    const auto createSet = [&](rachis_handle multisampledSlot, rachis_handle sampledSlot, rachis_handle& set) {
+        const std::array writes{rachis_texture_binding{0, 0, multisampledSlot},
+                                rachis_texture_binding{1, 0, sampledSlot}};
+        rachis_binding_set_desc setDesc{};
+        setDesc.struct_size = sizeof(setDesc);
+        setDesc.abi_version = RACHIS_ABI_VERSION;
+        setDesc.layout = layout;
+        setDesc.pool = pool;
+        setDesc.texture_writes = writes.data();
+        setDesc.texture_write_count = static_cast<std::uint32_t>(writes.size());
+        set = 0;
+        return rachis_binding_set_create(device.get(), &setDesc, &set, &error);
+    };
+    rachis_handle set = 0;
+    CHECK(createSet(singleView, singleView, set) == RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(createSet(multisampledView, multisampledView, set) == RACHIS_STATUS_INVALID_ARGUMENT);
+    requireOk(createSet(multisampledView, singleView, set), error);
+    requireOk(rachis_binding_set_destroy(device.get(), set, &error), error);
+
+    requireOk(rachis_binding_pool_destroy(device.get(), pool, &error), error);
+    requireOk(rachis_binding_layout_destroy(device.get(), layout, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), singleView, &error), error);
+    requireOk(rachis_texture_view_destroy(device.get(), multisampledView, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), singleSampled, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), multisampled, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+
 TEST_CASE("C ABI buffer bindings reject ranges and offsets past the reported limits",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {

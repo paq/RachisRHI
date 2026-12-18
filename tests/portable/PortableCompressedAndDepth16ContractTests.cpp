@@ -185,7 +185,8 @@ namespace
             module_ = *module;
             for (const auto& entry : entries)
             {
-                if (entry.type == rachis::BindingType::sampledTexture)
+                if (entry.type == rachis::BindingType::sampledTexture ||
+                    entry.type == rachis::BindingType::multisampledTexture)
                 {
                     textureBinding_ = entry.binding;
                 }
@@ -1458,6 +1459,193 @@ TEST_CASE("Portable shaders read individual color and depth samples from multisa
                 REQUIRE(device.destroyTexture(*texture));
             }
         }
+        CHECK(device.diagnosticCounts().errors == 0);
+    }
+}
+
+TEST_CASE("Multisampled texture bindings accept only views of multisampled textures",
+          RACHIS_FORMAT_CONTRACT_TAGS "[msaa]")
+{
+    namespace ms = rachis_shaders::reflection::MultisampleLoad;
+    using namespace rachis;
+    for (const auto& backend : portableBackends())
+    {
+        CAPTURE(backend.name);
+        auto created = createDeviceOrSkip(backend);
+        if (!created)
+        {
+            continue;
+        }
+        auto& device = *created;
+        const auto api = backend.desc.backend;
+
+        // The reflected interface and the generated layout use the dedicated binding type.
+        const auto msDesc = ms::moduleDesc(api, "Multisample load");
+        REQUIRE(msDesc.shaderInterface.bindings.size() == 2U);
+        CHECK(msDesc.shaderInterface.bindings[0].type == ShaderResourceType::multisampledTexture);
+        CHECK(ms::bindingLayout(api, 0)[0].type == BindingType::multisampledTexture);
+        const auto texelDesc = texelLoad::moduleDesc(api, "Texel load");
+        REQUIRE_FALSE(texelDesc.shaderInterface.bindings.empty());
+        CHECK(texelDesc.shaderInterface.bindings[0].type == ShaderResourceType::sampledTexture);
+
+        // Pipelines accept only the binding type the shader declares.
+        const auto msModule = device.createShaderModule(msDesc);
+        const auto texelModule = device.createShaderModule(texelDesc);
+        REQUIRE(msModule);
+        REQUIRE(texelModule);
+        const auto pipelineResult = [&](ShaderModuleHandle module, BindingType textureType) {
+            const std::array entries{
+                BindingLayoutEntry{.binding = 0, .type = textureType, .visibility = ShaderStage::compute},
+                BindingLayoutEntry{
+                    .binding = 1, .type = BindingType::storageBuffer, .visibility = ShaderStage::compute},
+            };
+            auto layout = device.createBindingLayout({.entries = entries});
+            REQUIRE(layout);
+            const std::array layouts{*layout};
+            auto pipelineLayout = device.createPipelineLayout({.bindingLayouts = layouts});
+            REQUIRE(pipelineLayout);
+            auto pipeline = device.createComputePipeline({.layout = *pipelineLayout, .computeShader = module});
+            const auto code = pipeline ? std::optional<ErrorCode>{} : std::optional{pipeline.error().code};
+            if (pipeline)
+            {
+                REQUIRE(device.destroyPipeline(*pipeline));
+            }
+            REQUIRE(device.destroyPipelineLayout(*pipelineLayout));
+            REQUIRE(device.destroyBindingLayout(*layout));
+            return code;
+        };
+        CHECK_FALSE(pipelineResult(*msModule, BindingType::multisampledTexture).has_value());
+        CHECK(pipelineResult(*msModule, BindingType::sampledTexture).has_value());
+        CHECK_FALSE(pipelineResult(*texelModule, BindingType::sampledTexture).has_value());
+        CHECK(pipelineResult(*texelModule, BindingType::multisampledTexture).has_value());
+        REQUIRE(device.destroyShaderModule(*texelModule));
+        REQUIRE(device.destroyShaderModule(*msModule));
+
+        // FormatFeature::multisampleLoad reports exactly which formats create sampled multisampled textures.
+        for (const auto format : {Format::rgba8Unorm,
+                                  Format::rgba16Float,
+                                  Format::r32Float,
+                                  Format::rgba32Float,
+                                  Format::r32Uint,
+                                  Format::d16Unorm,
+                                  Format::d32Float,
+                                  Format::d24UnormS8Uint,
+                                  Format::d32FloatS8Uint})
+        {
+            CAPTURE(format);
+            const auto properties = device.queryFormatProperties(format);
+            const bool depth = hasAny(properties.features, FormatFeature::depthStencilAttachment);
+            const auto attachment = depth ? FormatFeature::depthStencilAttachment : FormatFeature::colorAttachment;
+            std::uint32_t sampleCount = 0;
+            for (const auto count : {8U, 4U, 2U})
+            {
+                if (sampleCount == 0 && supportsSampleCount(properties.sampleCounts, count))
+                {
+                    sampleCount = count;
+                }
+            }
+            if (sampleCount == 0 || !hasAny(properties.features, attachment))
+            {
+                CHECK_FALSE(hasAny(properties.features, FormatFeature::multisampleLoad));
+                continue;
+            }
+            CAPTURE(sampleCount);
+            const auto texture = device.createTexture(
+                {.width = 4,
+                 .height = 4,
+                 .sampleCount = sampleCount,
+                 .format = format,
+                 .usage = (depth ? TextureUsage::depthStencil : TextureUsage::renderTarget) | TextureUsage::sampled});
+            INFO("createTexture: " << (texture ? std::string{} : texture.error().message));
+            CHECK(texture.has_value() == hasAny(properties.features, FormatFeature::multisampleLoad));
+            if (texture)
+            {
+                REQUIRE(device.destroyTexture(*texture));
+            }
+            else
+            {
+                CHECK(texture.error().code == ErrorCode::unsupported);
+            }
+        }
+
+        const auto msProperties = device.queryFormatProperties(Format::rgba8Unorm);
+        if (!hasAny(msProperties.features, FormatFeature::multisampleLoad) ||
+            !supportsSampleCount(msProperties.sampleCounts, 4))
+        {
+            continue;
+        }
+        const auto multisampled = device.createTexture({.width = textureSize,
+                                                        .height = textureSize,
+                                                        .depthOrArrayLayers = 2,
+                                                        .sampleCount = 4,
+                                                        .format = Format::rgba8Unorm,
+                                                        .usage = TextureUsage::renderTarget | TextureUsage::sampled});
+        const auto singleSampled = device.createTexture({.width = textureSize,
+                                                         .height = textureSize,
+                                                         .format = Format::rgba8Unorm,
+                                                         .usage = TextureUsage::sampled});
+        REQUIRE(multisampled);
+        REQUIRE(singleSampled);
+        const auto msView = device.createTextureView({.texture = *multisampled,
+                                                      .usage = TextureViewUsage::sampled,
+                                                      .dimension = TextureViewDimension::texture2D});
+        const auto msArrayView = device.createTextureView({.texture = *multisampled,
+                                                           .usage = TextureViewUsage::sampled,
+                                                           .dimension = TextureViewDimension::texture2DArray});
+        const auto singleView = device.createTextureView({.texture = *singleSampled,
+                                                          .usage = TextureViewUsage::sampled,
+                                                          .dimension = TextureViewDimension::texture2D});
+        REQUIRE(msView);
+        REQUIRE(msArrayView);
+        REQUIRE(singleView);
+
+        // Multisampled textures have only 2D and 2D-array views, and no storage views.
+        const auto cubeView = device.createTextureView(
+            {.texture = *multisampled, .usage = TextureViewUsage::sampled, .dimension = TextureViewDimension::cube});
+        REQUIRE_FALSE(cubeView);
+        CHECK(cubeView.error().code == ErrorCode::invalidArgument);
+        const auto storageView = device.createTextureView({.texture = *multisampled,
+                                                           .usage = TextureViewUsage::storage,
+                                                           .dimension = TextureViewDimension::texture2D});
+        REQUIRE_FALSE(storageView);
+        CHECK(storageView.error().code == ErrorCode::invalidArgument);
+
+        const std::array entries{
+            BindingLayoutEntry{
+                .binding = 0, .type = BindingType::multisampledTexture, .visibility = ShaderStage::compute},
+            BindingLayoutEntry{.binding = 1, .type = BindingType::sampledTexture, .visibility = ShaderStage::compute},
+        };
+        const auto layout = device.createBindingLayout({.entries = entries, .label = "Multisampled bindings"});
+        REQUIRE(layout);
+        const std::array poolSizes{BindingPoolSize{BindingType::multisampledTexture, 2},
+                                   BindingPoolSize{BindingType::sampledTexture, 2}};
+        const auto pool = device.createBindingPool({.maxBindingSets = 2, .sizes = poolSizes});
+        REQUIRE(pool);
+        const auto bindingSetResult = [&](TextureViewHandle multisampledSlot, TextureViewHandle sampledSlot) {
+            const std::array writes{BindingWrite{.binding = 0, .resource = multisampledSlot},
+                                    BindingWrite{.binding = 1, .resource = sampledSlot}};
+            auto set = device.createBindingSet({.layout = *layout, .writes = writes, .pool = *pool});
+            UNSCOPED_INFO("createBindingSet: " << (set ? std::string{} : set.error().message));
+            const auto code = set ? std::optional<ErrorCode>{} : std::optional{set.error().code};
+            if (set)
+            {
+                REQUIRE(device.destroyBindingSet(*set));
+            }
+            return code;
+        };
+        CHECK_FALSE(bindingSetResult(*msView, *singleView).has_value());
+        CHECK_FALSE(bindingSetResult(*msArrayView, *singleView).has_value());
+        CHECK(bindingSetResult(*singleView, *singleView) == ErrorCode::invalidArgument);
+        CHECK(bindingSetResult(*msView, *msView) == ErrorCode::invalidArgument);
+        CHECK(bindingSetResult(*singleView, *msView) == ErrorCode::invalidArgument);
+
+        REQUIRE(device.destroyBindingPool(*pool));
+        REQUIRE(device.destroyBindingLayout(*layout));
+        REQUIRE(device.destroyTextureView(*singleView));
+        REQUIRE(device.destroyTextureView(*msArrayView));
+        REQUIRE(device.destroyTextureView(*msView));
+        REQUIRE(device.destroyTexture(*singleSampled));
+        REQUIRE(device.destroyTexture(*multisampled));
         CHECK(device.diagnosticCounts().errors == 0);
     }
 }

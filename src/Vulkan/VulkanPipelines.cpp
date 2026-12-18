@@ -175,6 +175,8 @@ namespace rachis::vulkan
                 return ShaderResourceType::combinedTextureSampler;
             case BindingType::sampledTexture:
                 return ShaderResourceType::sampledTexture;
+            case BindingType::multisampledTexture:
+                return ShaderResourceType::multisampledTexture;
             case BindingType::storageTexture:
                 return ShaderResourceType::storageTexture;
             case BindingType::sampler:

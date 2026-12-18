@@ -41,6 +41,8 @@ namespace rachis
                 return BindingType::combinedTextureSampler;
             case ShaderResourceType::sampledTexture:
                 return BindingType::sampledTexture;
+            case ShaderResourceType::multisampledTexture:
+                return BindingType::multisampledTexture;
             case ShaderResourceType::storageTexture:
                 return BindingType::storageTexture;
             case ShaderResourceType::sampler:
@@ -75,6 +77,8 @@ namespace rachis
                 return "combined texture sampler";
             case ShaderResourceType::sampledTexture:
                 return "sampled texture";
+            case ShaderResourceType::multisampledTexture:
+                return "multisampled texture";
             case ShaderResourceType::storageTexture:
                 return "storage texture";
             case ShaderResourceType::sampler:

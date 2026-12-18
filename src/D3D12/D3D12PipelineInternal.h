@@ -455,6 +455,8 @@ namespace rachis::d3d12
                 return ShaderResourceType::storageTexelBuffer;
             case BindingType::sampledTexture:
                 return ShaderResourceType::sampledTexture;
+            case BindingType::multisampledTexture:
+                return ShaderResourceType::multisampledTexture;
             case BindingType::storageTexture:
                 return ShaderResourceType::storageTexture;
             case BindingType::sampler:
