@@ -1,4 +1,4 @@
-RACHIS_ABI_VERSION=8
+RACHIS_ABI_VERSION=9
 rachis_abi_version
 rachis_binding_layout_create
 rachis_binding_layout_destroy
@@ -44,6 +44,7 @@ rachis_command_draw_indirect
 rachis_command_end_conditional_execution
 rachis_command_end_rendering
 rachis_command_fill_buffer
+rachis_command_generate_mipmaps
 rachis_command_pool_create
 rachis_command_pool_destroy
 rachis_command_reset_queries
