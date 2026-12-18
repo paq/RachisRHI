@@ -1,11 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- C ABI version 9 (`RACHIS_ABI_VERSION` 9, `librachis.so.9` / `librachis.9.dylib`):
-  - GPU mip generation: `rachis_command_generate_mipmaps` and `rachis_texture_mipmap_desc` fill a texture's mip chain from its base level on Metal, Vulkan, and Direct3D 12.
-  - Anisotropic filtering: `rachis_sampler_desc::max_anisotropy` (formerly `reserved0`; `0` disables it) is clamped to the new `rachis_device_capabilities::max_sampler_anisotropy` (formerly `reserved0`), which is at most `16`.
-
 ## 0.8.0
 
 - C ABI version 8 (`RACHIS_ABI_VERSION` 8, `librachis.so.8` / `librachis.8.dylib`):

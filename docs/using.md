@@ -529,7 +529,6 @@ Using an invalid transfer target or releasing from a non-`common` layout returns
 ## Samplers
 
 - Setting `maxAnisotropy > 1` forces `minFilter` and `magFilter` to `FilterMode::linear`.
-- `maxAnisotropy` must be in `[1, min(16, DeviceLimits::maxSamplerAnisotropy)]` (`ErrorCode::invalidArgument` otherwise). The C ABI clamps `max_anisotropy` into that range instead (`0` means `1`).
 - `mipFilter` supports `MipmapFilterMode::none`, `nearest`, and `linear`. On Direct3D 12, combining `MipmapFilterMode::nearest` with `maxAnisotropy > 1` requires `AnisoFilterWithPointMipSupported` (`D3D12_FEATURE_DATA_D3D12_OPTIONS19`) and fails with `ErrorCode::unsupported` otherwise.
 - `lodBias` must be finite and within `[-maxSamplerLodBias, +maxSamplerLodBias]` (`ErrorCode::invalidArgument` outside range—RachisRHI does not clamp). Hardware bounds are at least `2` on Vulkan, `15.99` on Direct3D 12, and `15.999` on Metal. (In the C ABI, `lodBias` is fixed to `0.0f`.)
 
