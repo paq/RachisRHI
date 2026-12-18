@@ -166,6 +166,15 @@ namespace
     constexpr std::array<float, 4> unreadVertexPush{7.0F, 7.0F, 7.0F, 7.0F};
     constexpr std::array<std::uint8_t, 4> expectedPixel{128, 191, 128, 255};
 
+    [[nodiscard]] rachis::ShaderModuleDesc unreadVertexModuleDesc(rachis::Backend api)
+    {
+        // Declare the unread input even when the compiler omits it from the entry point.
+        static constexpr std::array locations{0U, 1U, 2U};
+        auto desc = unreadVertex::moduleDesc(api, "Unread input vertex");
+        desc.shaderInterface.vertexInputLocations = locations;
+        return desc;
+    }
+
     struct GraphicsFixture final
     {
         rachis::Device& device;
@@ -181,7 +190,7 @@ namespace
             INFO("vertex module: " << (vertexModule ? std::string{} : vertexModule.error().message));
             REQUIRE(vertexModule.has_value());
             vertex = *vertexModule;
-            auto unreadModule = device.createShaderModule(unreadVertex::moduleDesc(api, "Unread input vertex"));
+            auto unreadModule = device.createShaderModule(unreadVertexModuleDesc(api));
             INFO("unread-input module: " << (unreadModule ? std::string{} : unreadModule.error().message));
             REQUIRE(unreadModule.has_value());
             unreadInput = *unreadModule;
@@ -535,11 +544,7 @@ TEST_CASE("Portable shader modules reject vertex input locations that omit an in
             CHECK(rejected.error().code == rachis::ErrorCode::invalidArgument);
         }
 
-        // Declaring a location the shader does not read is allowed; unreadInputVertex declares one.
-        auto desc = unreadVertex::moduleDesc(api, "Unread input vertex");
-        CHECK(std::ranges::find(desc.shaderInterface.vertexInputLocations, 2U) !=
-              desc.shaderInterface.vertexInputLocations.end());
-        auto accepted = device.createShaderModule(desc);
+        auto accepted = device.createShaderModule(unreadVertexModuleDesc(api));
         INFO("unread-input module: " << (accepted ? std::string{} : accepted.error().message));
         REQUIRE(accepted.has_value());
         REQUIRE(device.destroyShaderModule(*accepted).has_value());
