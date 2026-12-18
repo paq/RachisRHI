@@ -3,3 +3,6 @@ defaultTargets = ["Rhi"]
 
 [[lean_lib]]
 name = "Rhi"
+
+[[lean_lib]]
+name = "Observer"

@@ -1,0 +1,772 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>川向こうの郵便局</title>
+<style>
+:root {
+  color-scheme:light dark;
+  --ink:var(--foreground, light-dark(#1d3143,#e4ebf3));
+  --quiet:color-mix(in srgb,var(--ink) 78%,transparent);
+  --line:var(--border,light-dark(#cbd4db,#414c5f));
+  --soft:var(--secondary,light-dark(#edf2f4,#243041));
+  --ochre:light-dark(#91561c,#f4c377);
+  --accent-ink:light-dark(#186580,#93dce7);
+  --amber-bg:color-mix(in srgb,var(--ochre) 11%,transparent);
+  --teal-bg:color-mix(in srgb,var(--accent-ink) 10%,transparent);
+  --serif:Georgia,"Yu Mincho","Hiragino Mincho ProN",serif;
+  --round:var(--radius,12px);
+}
+* {box-sizing:border-box}
+body {margin:0 auto;max-width:880px;font:14px/1.7 var(--font-sans,system-ui),sans-serif;color:var(--ink);font-variant-numeric:tabular-nums}
+[hidden] {display:none!important}
+button {appearance:none;cursor:pointer;font:inherit;color:inherit;background:transparent;padding:0;border:none;touch-action:manipulation}
+button:focus-visible,summary:focus-visible {outline:3px solid var(--ring,#62bace);outline-offset:2px}
+button:disabled {opacity:.44;cursor:default}
+p,figure {margin:0}
+strong,b {font-weight:650}
+nav {display:grid;grid-template-columns:repeat(3,1fr);gap:10px;margin-bottom:12px}
+nav button {color:var(--quiet);border-bottom:2px solid var(--line);padding:5px 0 9px;letter-spacing:.04em;font-weight:540}
+nav button[aria-pressed=true] {color:var(--ink);border-color:var(--ochre);font-weight:680}
+nav em {font:italic 17px var(--serif);margin-right:.65em;color:var(--ochre)}
+nav button:hover {border-color:var(--ochre)}
+#view {position:relative;isolation:isolate}
+#scene {display:block;width:100%;height:auto;border-radius:var(--round)}
+#targets {position:absolute;inset:0}
+#targets button {position:absolute;top:13%;bottom:4%;width:16.9%;transform:translateX(-50%);border-radius:8px}
+#targets button:not(:disabled):hover {box-shadow:inset 0 0 0 2px #ffdc8e8f;background:#ffe49c0b}
+.light {opacity:0;transition:opacity .35s ease-out}
+.lit .light {opacity:1}
+figcaption {font-size:12px;text-align:center;margin:6px 0 11px;color:var(--quiet);text-wrap:pretty}
+.tools,.inline,.meter,.toggle,.action {display:flex;align-items:center}
+.tools,.action {justify-content:space-between;gap:10px;margin:11px 0}
+.inline {gap:8px}
+.caption {color:var(--quiet);font-size:13px}
+.btn,.edge,.stepper,.toggle,.keylist span {border:1px solid var(--line);border-radius:var(--round);min-height:41px;font-size:13.5px;white-space:nowrap}
+.btn,.edge {padding:6px 15px;font-weight:570}
+.edge {font-family:var(--serif);font-size:16px;letter-spacing:.07em;font-weight:600;padding:4px 17px}
+.edge[aria-pressed=true],.btn[aria-pressed=true],.btn.primary {
+  background:var(--amber-bg);border-color:color-mix(in srgb,var(--ochre) 75%,transparent);color:var(--ochre)
+}
+.edge[aria-pressed=false] {color:var(--quiet);text-decoration:line-through}
+.toggle {position:relative;padding:4px 13px;gap:9px}
+.toggle:before {content:"";background:var(--line);box-shadow:inset 0 0 0 1px var(--line);width:26px;height:15px;border-radius:12px}
+.toggle:after {content:"";width:11px;height:11px;background:var(--ink);border-radius:50%;position:absolute;transform:translateX(2px);transition:transform .15s}
+.toggle[aria-pressed=true] {color:var(--accent-ink);border-color:var(--accent-ink)}
+.toggle[aria-pressed=true]:before {background:var(--accent-ink);box-shadow:none}
+.toggle[aria-pressed=true]:after {transform:translateX(13px);background:light-dark(white,#132332)}
+.stepper {display:grid;grid-template-columns:38px 44px 38px;align-items:stretch;text-align:center;overflow:hidden}
+.stepper span {font:600 21px/39px var(--serif);color:var(--ochre)}
+.stepper button {font-size:18px;line-height:1}
+.btn:not(:disabled):hover,.stepper button:not(:disabled):hover,.edge:hover,.toggle:hover,.dots button:hover {background:var(--soft)}
+.stepper button:focus-visible {outline-offset:-3px}
+.result {display:grid;grid-template-columns:auto minmax(0,1fr);align-items:center;gap:20px;border-top:1px solid var(--line);padding-top:12px;margin-top:15px}
+.meter {min-width:104px;flex-flow:column;line-height:1.24}
+.meter span {font-size:12px;color:var(--quiet)}
+.meter b.digits {font:600 34px/1.17 var(--serif)}
+.meter b {font-size:28px;line-height:1.4;font-weight:600;color:var(--accent-ink);letter-spacing:.025em}
+.copy {font-size:14px;line-height:1.72;text-wrap:pretty}
+.copy strong {color:var(--ochre)}
+.copy em {color:var(--accent-ink);font-style:normal;font-weight:650}
+.dots {display:grid;grid-template-columns:repeat(11,1fr);gap:5px}
+.dots button {font:600 17px/2.05 var(--serif);border:1px solid var(--line);border-radius:7px;position:relative}
+.dots button.done {color:var(--accent-ink);background:var(--teal-bg);border-color:transparent}
+.dots button[aria-pressed=true] {color:var(--ochre);background:var(--amber-bg);border-color:var(--ochre)}
+.keylist {display:grid;grid-template-columns:repeat(5,1fr);gap:8px}
+.keylist span {display:flex;align-items:center;justify-content:center;gap:9px;line-height:1;min-height:34px}
+.keylist b {font:600 16px var(--serif);color:var(--accent-ink)}
+.keylist .closed {color:var(--quiet)}
+.keylist .closed b {color:var(--quiet)}
+details {color:var(--quiet);font-size:13px;margin-top:15px;line-height:1.82}
+summary {cursor:pointer;width:max-content;max-width:100%;padding:4px 0}
+details p {margin:7px 0}
+details b {color:var(--ink)}
+#book {white-space:pre-line;font-variant-numeric:tabular-nums}
+@media(max-width:565px) {
+  body {font-size:13px}
+  nav {gap:5px;margin-bottom:9px}
+  nav button {font-size:12px;letter-spacing:0;padding-bottom:7px}
+  nav em {font-size:14px;margin-right:.36em}
+  figcaption {font-size:11.5px;margin:6px 0 9px;text-align:left}
+  .tools,.action {margin:9px 0;gap:6px}
+  .inline {gap:5px}
+  .btn,.edge,.toggle,.stepper {font-size:12px;min-height:39px;padding:4px 8px}
+  .edge {font-size:14px;letter-spacing:0}
+  .caption {font-size:12px}
+  .stepper {grid-template-columns:31px 30px 31px;padding:0}
+  .stepper span {font-size:17px;line-height:37px}
+  .toggle {gap:6px}
+  .result {gap:11px;margin-top:12px;padding-top:10px}
+  .meter {min-width:63px}
+  .meter b {font-size:21px}
+  .meter b.digits {font-size:25px}
+  .meter span {font-size:11px}
+  .copy {font-size:13px}
+  .dots {gap:3px}
+  .dots button {font-size:14px;line-height:2.5}
+  .keylist {gap:5px}
+  .keylist span {font-size:12px;gap:4px}
+  .keylist b {font-size:13px}
+  .narrow {display:none}
+  details {font-size:12px}
+}
+@media(max-width:355px) {
+  nav button {font-size:11px}
+  .caption,.btn,.toggle {font-size:11px}
+  .edge {padding-inline:6px;font-size:13px}
+  .tools,.action,.inline {flex-wrap:wrap}
+  .result {gap:7px}
+}
+@media(prefers-reduced-motion:reduce) {*{transition:none!important}}
+</style>
+</head>
+<body>
+<main aria-label="川向こうの郵便局">
+<nav aria-label="章を選ぶ">
+  <button id="chapter0" aria-controls="part0"><em>I</em>同じ消印</button>
+  <button id="chapter1" aria-controls="part1"><em>II</em>十度の訂正</button>
+  <button id="chapter2" aria-controls="part2"><em>III</em>最後の鍵</button>
+</nav>
+<figure>
+<div id="view">
+<svg id="scene" viewBox="0 0 960 441" xmlns="http://www.w3.org/2000/svg" role="img" aria-labelledby="sceneDesc">
+<title id="sceneDesc">川向こうの五軒と、郵便局の机に並んだ五通の手紙。</title>
+<defs>
+  <linearGradient id="sky" x2=".07" y2="1">
+    <stop stop-color="#08152e"/><stop offset=".38" stop-color="#204269"/><stop offset=".69" stop-color="#657a93"/><stop offset=".9" stop-color="#e7ad8f"/><stop offset="1" stop-color="#fcd599"/>
+  </linearGradient>
+  <linearGradient id="lake" x2=".1" y2="1">
+    <stop stop-color="#558295"/><stop offset=".44" stop-color="#285270"/><stop offset="1" stop-color="#101f3b"/>
+  </linearGradient>
+  <linearGradient id="copper" x2="1" y2=".03">
+    <stop stop-color="#6f4435"/><stop offset=".29" stop-color="#bd7651"/><stop offset=".5" stop-color="#ffdf9b"/><stop offset=".66" stop-color="#de9354"/><stop offset=".9" stop-color="#8e4c2d"/><stop offset="1" stop-color="#542935"/>
+  </linearGradient>
+  <linearGradient id="lamp" x2=".06" y2="1">
+    <stop stop-color="#fffddd"/><stop offset=".58" stop-color="#ffda72"/><stop offset="1" stop-color="#f78641"/>
+  </linearGradient>
+  <linearGradient id="desk" x2="0" y2="1">
+    <stop stop-color="#422933"/><stop offset=".12" stop-color="#905239"/><stop offset=".64" stop-color="#713c2b"/><stop offset="1" stop-color="#281c25"/>
+  </linearGradient>
+  <linearGradient id="paper" x2=".7" y2="1">
+    <stop stop-color="#fff3cd"/><stop offset=".46" stop-color="#f1d7a3"/><stop offset="1" stop-color="#c89864"/>
+  </linearGradient>
+  <radialGradient id="halo">
+    <stop stop-color="#fffbd9"/><stop offset=".23" stop-color="#ffd983" stop-opacity=".4"/><stop offset=".6" stop-color="#ffbf88" stop-opacity=".13"/><stop offset="1" stop-color="#ffe7bc" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="amber">
+    <stop stop-color="#ffffcc"/><stop offset=".26" stop-color="#ffce66" stop-opacity=".66"/><stop offset=".66" stop-color="#ff9b3e" stop-opacity=".17"/><stop offset="1" stop-color="#ff8d3e" stop-opacity="0"/>
+  </radialGradient>
+  <radialGradient id="shade" cx=".48" cy=".43" r=".7">
+    <stop offset=".49" stop-color="#0d1225" stop-opacity="0"/><stop offset="1" stop-color="#050a22" stop-opacity=".76"/>
+  </radialGradient>
+  <pattern id="shingles" width="18" height="11" patternUnits="userSpaceOnUse">
+    <path d="M-5 0Q0 9 5 0Q9 9 14 0Q18 9 23 0M0 5Q5 15 9 5Q14 15 18 5" stroke="#a1c8dd" opacity=".2" fill="none"/>
+  </pattern>
+  <pattern id="stone" width="25" height="14" patternUnits="userSpaceOnUse">
+    <path d="M0 1H14M17 1h8M7 1v7h13V1M-3 8h7M11 8v6" stroke="#abc7ca" opacity=".154" fill="none"/>
+  </pattern>
+  <filter id="paperGrain" x="0" y="0" width="1" height="1">
+    <feTurbulence type="fractalNoise" baseFrequency=".62" numOctaves="3" stitchTiles="stitch" seed="4"/>
+    <feColorMatrix type="saturate" values="0"/>
+  </filter>
+</defs>
+<g id="bay"></g>
+<g id="village"></g>
+<g id="canal"></g>
+<g id="paths"></g>
+<g id="table"></g>
+<g id="letters"></g>
+<g id="locked"></g>
+<rect width="960" height="441" filter="url(#paperGrain)" opacity=".088" style="mix-blend-mode:soft-light" pointer-events="none"/>
+</svg>
+<div id="targets" role="group" aria-label="窓を選ぶ"></div>
+</div>
+<figcaption id="legend"></figcaption>
+</figure>
+<section id="part0" aria-label="同じ消印">
+  <div class="tools">
+    <div class="inline" role="group" aria-label="依存を一本ずつ切り替える">
+      <span class="caption narrow">再現する街</span>
+      <button class="edge" id="edge0">B → A</button>
+      <button class="edge" id="edge1">B → C</button>
+      <button class="edge" id="edge2">D → E</button>
+    </div>
+    <button class="btn primary" id="other"></button>
+  </div>
+  <div class="tools">
+    <div class="inline">
+      <span class="caption" id="hold"></span>
+      <div class="stepper">
+        <button id="earlier" aria-label="区間を一つ戻す">−</button>
+        <span id="interval" aria-live="polite"></span>
+        <button id="later" aria-label="区間を一つ進める">＋</button>
+      </div>
+    </div>
+    <button class="toggle" id="limit">上限 2 を知る</button>
+  </div>
+</section>
+<section id="part1" aria-label="十度の訂正" hidden>
+  <div class="dots" id="steps" role="group" aria-label="訂正回数で日記をたどる"></div>
+  <div class="action">
+    <button class="btn" id="reveal">本当の街を見る</button>
+    <div class="inline">
+      <button class="btn" id="back">戻る</button>
+      <button class="btn primary" id="advance"></button>
+    </div>
+  </div>
+</section>
+<section id="part2" aria-label="最後の鍵" hidden>
+  <div class="keylist" id="keys"></div>
+  <div class="action">
+    <button class="btn" id="reset">最初から</button>
+    <div class="inline">
+      <button class="btn" id="assist">一晩おまかせ</button>
+      <button class="btn primary" id="rest">残りを開ける</button>
+    </div>
+  </div>
+</section>
+<div class="result" role="status">
+  <div class="meter"><span id="measure">残る街</span><b id="number"></b><span id="unit"></span></div>
+  <p id="story" class="copy"></p>
+</div>
+<details id="guide">
+<summary id="question"></summary>
+<div id="guide0">
+  <p>窓が一度灯ると、郵便局に手紙が一通届く。鐘は 0 番から。区間 3 は 3 番の鐘の後、4 番の鐘の前。消印は<b>届いた区間</b>を表す。窓を押すと鍵を預かる家が替わる。</p>
+  <p>毎晩、選んだ一軒の鍵を指定の鐘まで預かり、他の四軒は 0 番で開ける。五軒を一巡するごとに一つ長く待つ。残りの街の数には、ここまでの<b id="nights"></b>の開錠と到着を全部使っている。</p>
+  <p>B → A なら、A の点灯には B の点灯が必要。絵では、必要な鍵がそろい次第、順に灯した。上限は<b>全ての必要な鍵がそろってから手紙が届くまで</b>の遅れを指す。全晩で共通の有限値だが、値を知らない局員もいる。</p>
+  <p id="cost"></p>
+</div>
+<div id="guide1" hidden>
+  <p id="inferred"></p>
+  <p>局員への問いは「異なる二軒の間の必要関係は全部で奇数本か」。絵の矢印は、迂回路があれば省いた。例えば A → B → C は、A → C も数えるので<b>三本</b>。</p>
+  <p>五晩で全ての窓の鍵を一度ずつ預かり、次の五晩では返す鐘を一つ遅らせる。日記と両立する全ての街の矢印を含む街があれば、それを推理として発表する。なければ前の発表を残す。初回は訂正に数えない。</p>
+  <p>この日記はこの局員に十回の訂正をさせる一例。別の推理法でも、最後には必ず正解するなら、まず十本の街で正解するまで待つ。その有限の日記を九本の街で再現して続きを書き、訂正を待つ。零本まで同じことができる。</p>
+</div>
+<div id="guide2" hidden>
+  <p>この章の遅れは<b>常に 0</b>。必要な鍵が全て開いた区間に手紙が届く。一軒ずつ開けても、残りを同時に開けてもよい。届いた手紙を見てから次を選べる。</p>
+  <p>相手は、ここまでの全晩を同じ法則で説明できるように応答する。三軒以上が自由な間は、最後に開く一軒を残りの全員の必要条件にできる。二軒になったら、独立として応答する。早く開けた方がもう一方に必要でも同じ到着になる。</p>
+  <p>一軒だけを 1 番まで残すと、その窓を必要とする窓が全部分かる。これを各窓で試せば、どんな街も五晩以内に分かる。「一晩おまかせ」は、まだ答えが分かれる一軒でこれを試す。</p>
+  <p id="answer"></p>
+  <p id="book"></p>
+</div>
+</details>
+</main>
+<script id="model">
+"use strict"
+const names = 'ABCDE'
+const ids = [0, 1, 2, 3, 4]
+const before = (p, x, y) => (p[y] & (1 << x)) !== 0
+const independent = ids.map(x => 1 << x)
+const fork = [[1, 0], [1, 2], [3, 4]]
+
+// p[y] のビット x が立つとき、かつそのときに限り、x が y の必要条件。
+// 新しい点の前と後に来る集合を選び、推移律を保つものだけを延ばす。
+function orders(n) {
+  const out = []
+  function grow(p) {
+    const j = p.length, bit = 1 << j
+    if (j === n) { out.push(p); return }
+    for (let a = 0; a < bit; a++) {
+      if (p.some((pred, i) => (a >> i & 1) && (pred & ~a))) continue
+      for (let b = 0; b < bit; b++) {
+        if (a & b) continue
+        if (p.some((pred, i) => (b >> i & 1) ? (a & ~pred) : pred & b)) continue
+        grow([...p.map((pred, i) => pred | ((b >> i & 1) << j)), a | bit])
+      }
+    }
+  }
+  grow([])
+  return out
+}
+
+const laws = orders(5)
+function arrows(p) {
+  return ids.flatMap(y => ids.filter(x => x !== y && before(p, x, y)).map(x => [x, y]))
+}
+function fromEdges(edges) {
+  const p = [...independent]
+  for (const [x, y] of edges) p[y] |= 1 << x
+  return p
+}
+function earliest(p, key) {
+  return p.map(mask => {
+    let m = 0
+    for (let x = 0; x < 5; x++) if (mask & (1 << x)) m = Math.max(m, key[x])
+    return m
+  })
+}
+function page(p, x, t, floor = 0) {
+  const key = ids.map(i => i === x ? t : 0)
+  const arrival = earliest(p, key).map(v => Math.max(v, floor))
+  return {key, arrival}
+}
+function price(p, book) {
+  let bound = 0
+  for (const {key, arrival} of book) {
+    const first = earliest(p, key)
+    for (let y = 0; y < 5; y++) {
+      if (first[y] > arrival[y]) return Infinity
+      bound = Math.max(bound, arrival[y] - first[y])
+    }
+  }
+  return bound
+}
+
+// 第 I 章。指定した区間 t で一軒ずつ鍵を返す五晩を一周とする。
+// 以前の周は、この周で矛盾しない街にこれ以上の遅れを要求しない。
+const actual = fromEdges(fork)
+function example(mask) {
+  return fromEdges(fork.filter((_, i) => mask >> i & 1))
+}
+function ledger(t) {
+  const pages = ids.map(x => page(actual, x, t, 2))
+  const costs = laws.map(p => price(p, pages))
+  return {pages, unknown: costs.filter(Number.isFinite).length,
+          known: costs.filter(v => v <= 2).length}
+}
+
+// 第 II 章。全順序から Pairs.lean の順で一本ずつ消す。
+// 各晩とも真の街は独立。最大 10 区間までの配達の遅れだけで記録を作れる。
+const erase = ids.flatMap(y => ids.filter(x => x < y).reverse().map(x => [x, y]))
+const remaining = step => fromEdges(erase.slice(step))
+function revision(step) {
+  const p = remaining(step)
+  const focus = step === 0 ? 0 : erase[step - 1][0]
+  const pages = ids.map(x => page(p, x, step + 1))
+  return {p, focus, pages, count: laws.filter(q => Number.isFinite(price(q, pages))).length}
+}
+
+// 第 III 章。既知の根が順に全員の必要条件になる街。残りの内部は自由。
+function rooted(roots) {
+  const p = [...independent]
+  for (let i = 0; i < roots.length; i++) {
+    for (const y of ids) if (!roots.slice(0, i + 1).includes(y)) p[y] |= 1 << roots[i]
+  }
+  return p
+}
+const empty = () => ids.map(() => Infinity)
+const fresh = () => ({roots: [], keys: empty(), mail: empty(), tick: 0, log: [], pool: laws})
+const complete = g => !g.keys.includes(Infinity)
+const won = g => complete(g) && g.pool.length === 1
+const tomorrow = g => ({...g, keys: empty(), mail: empty(), tick: 0})
+
+function release(g, group) {
+  if (!group.length || !group.every(x => g.keys[x] === Infinity)) throw Error('開錠済み')
+  const keys = g.keys.map((k, i) => group.includes(i) ? g.tick : k)
+  const inner = ids.filter(x => !g.roots.includes(x))
+  const last = inner.reduce((i, j) => keys[i] > keys[j] ? i : j)
+  // 最後に開く根が未確定の間、内側の手紙はまだ一通も届かない。
+  const roots = inner.length > 2 ? [...g.roots, last] : g.roots
+  const mail = earliest(rooted(roots), keys)
+  const pool = g.pool.filter(p => earliest(p, keys).every((v, i) => v === mail[i]))
+  const state = {...g, keys, mail, pool, tick: g.tick + 1}
+  if (complete(state)) {
+    state.roots = roots
+    state.log = [...g.log, {key: keys, arrival: mail}]
+  }
+  return state
+}
+
+// 手紙の結果がまだ割れる行を一つ選ぶ。既に決まった行は再検査しない。
+function suggest(g) {
+  return ids.find(x => ids.some(y => g.pool.some(p =>
+    before(p, x, y) !== before(g.pool[0], x, y))))
+}
+function assisted(g) {
+  if (won(g)) return g
+  if (complete(g)) g = tomorrow(g)
+  if (g.tick) return release(g, ids.filter(i => g.keys[i] === Infinity))
+  const x = suggest(g)
+  return release(release(g, ids.filter(i => i !== x)), [x])
+}
+</script>
+<script>
+"use strict"
+const $ = id => document.getElementById(id)
+const mid = [151, 316, 480, 644, 809]
+const topY = [123, 99, 129, 113, 121]
+const a = (n, f) => Array.from({length:n}, (_, i) => f(i)).join('')
+let seed = 31314
+const random = () => ((seed = (Math.imul(seed,1664525) + 1013904223) >>> 0) / 4294967296)
+const rect = (x,y,w,h,c,o=1,r=0) => `<rect x="${x}" y="${y}" width="${w}" height="${h}" fill="${c}" opacity="${o}" rx="${r}"/>`
+const circle = (x,y,r,c,o=1) => `<circle cx="${x}" cy="${y}" r="${r}" fill="${c}" opacity="${o}"/>`
+const shape = (d,c,o=1) => `<path d="${d}" fill="${c}" opacity="${o}"/>`
+const line = (d,c,w=1,o=1) => `<path d="${d}" stroke="${c}" stroke-width="${w}" stroke-linecap="round" fill="none" opacity="${o}"/>`
+const note = (x,y,t,c,s,w=600) => `<text x="${x}" y="${y}" fill="${c}" font-family="Georgia,'Yu Mincho',serif" text-anchor="middle" font-size="${s}" font-weight="${w}">${t}</text>`
+const group = (x,y,html,theta=0,s=1) => `<g transform="translate(${x} ${y}) rotate(${theta}) scale(${s})">${html}</g>`
+
+function fir(x,y,size,c) {
+  return group(x,y,rect(-.9,-54,1.8,54,c) + a(8,i =>
+    shape(`M0 ${-65+i*6}l${3+i*1.2} 14l-${3+i*1.2} -3l-${3+i*1.2} 3Z`,c)),0,size)
+}
+function ridge(y,h,c,tint,phase) {
+  let d = 'M0 230', trees = ''
+  for (let x = -12; x <= 976; x += 4) {
+    const yy = y + h * (Math.sin(x / 88 + phase) + Math.cos(x / 33 + .4) / 3 + random() / 6)
+    d += `L${x} ${yy}`
+    if (tint) trees += fir(x,yy+2,(.15+random()*.36)*tint,c)
+  }
+  return shape(d+'V230Z',c) + trees
+}
+function shimmers(x,y,w,h,n,c) {
+  return a(n, () => {
+    const d = random(), px = x + w * (.5 - random()) * (.48 + d)
+    return line(`M${px} ${y + h*d}h${2+random()*13}`,c,.6+random()*2,.8-.65*random())
+  })
+}
+function nightSky() {
+  let sky = rect(0,0,960,231,'url(#sky)')
+  sky += a(261,i => {
+    const x = random()*961, y = random()*162
+    const star = circle(x,y,.45+random()*1.2,'#fff6ce',.18+random()*.82)
+    return i%24 ? star : star+line(`M${x-3} ${y}h6M${x} ${y-4.5}v9`,'#ffebae',1,.76)
+  })
+  sky += circle(561,60,176,'url(#halo)') + circle(561,60,33.8,'#ffdea3') + circle(560,59,32.4,'#fff2c2')
+  sky += a(35,() => {
+    const x=random()*54-27, y=random()*54-27
+    return Math.hypot(x,y)<25 ? circle(561+x,60+y,random()*6,'#c4906a',.1) : ''
+  })
+  sky += a(21,() => {
+    const x=random()*1024-123, y=random()*80+47, w=random()*104+34
+    return shape(`M${x} ${y}l${w*.5} -4l${w*.21} 1l${w*.1} 2h${w*.44}l-3 2H${x}Z`,'#f7dbc4',random()*.128+.03)
+  })
+  sky += line('M479 53q7 -2 10 4q2-6 10-7M498 42q5-1 7 4q3-5 7-5M468 63q4-1 6 2q2-4 6-4','#162b45',1.8,.95)
+  sky += ridge(136,15,'#556581',0,1.7)+ridge(169,19,'#394f69',.49,4.7)+ridge(199,9,'#213a52',1.05,.2)
+  sky += rect(0,231,960,100,'url(#lake)')
+  sky += a(491,i => line(`M${random()*966} ${233+random()*96}h${5+random()*33}`,i%2?'#a1cfda':'#0c1e36',.5+random()*1.8,.12+random()*.15))
+  sky += shimmers(559,233,95,78,103,'#ebc98a')+shimmers(558,233,61,61,36,'#fff6bc')
+  sky += shape('M0 199Q157 192 375 204L439 224H546L508 239H0ZM960 203L629 197L575 217L578 235H960Z','#132538')
+  sky += rect(0,217,507,23,'#132438')+rect(578,217,396,21,'#132438')
+  sky += rect(0,217,507,23,'url(#stone)')+rect(578,217,396,21,'url(#stone)')
+  sky += line('M0 219H503Q538 198 582 219H960','#94a9ac',3)
+  sky += shape('M498 220Q542 191 582 220V239H575C574 212 517 210 515 241H498Z','#122438')
+  sky += line('M500 220Q541 194 584 220','#6a8791',1.8)
+  for (const [x,h] of [[34,1.3],[59,1.8],[233,1.24],[254,.92],[387,1.73],[406,1.18],[567,1.02],[724,1.47],[737,1.98],[883,1.58],[903,2.3]]) {
+    sky += fir(x,222,h,'#11283a')
+  }
+  return sky
+}
+function home(i) {
+  const x = mid[i], y = topY[i], h = 218-y, w=[118,124,108,111,126][i], r=w/2
+  const wall = ['#694d53','#3a5568','#99614c','#535575','#3a606d'][i]
+  const peak = [49,59,41,47,45][i], side = x>540 ? -1:1
+  let s = shape(`M${-r} 0L0 ${-peak}H${21*side}L${r+21*side} 0V${h}H${-r}Z`,'#112439')
+  s += shape(`M${r*side} 0h${21*side}v${h}h${-21*side}Z`,'#162c41')
+  s += rect(-r*.71,-peak+3,14,peak,'#1d3043')+rect(-r*.71-3,-peak,20,6,'#273d53')
+  s += line(`M${-r*.71-3} ${-peak}h20`,'#8ea9b0',2)
+  const front = `M${-r} 0L0 ${-peak}L${r} 0V${h}H${-r}Z`
+  s += shape(front,wall) + shape(front,'url(#stone)') + rect(-r,1,w,9,'#101d35',.5)
+  s += shape(`M${-r-10} 0L-9 ${-peak-6}H11L${r+10} 0Z`,'#162740')
+  s += shape(`M${-r-10} 0L-8 ${-peak-6}H10L${r+10} 0Z`,'url(#shingles)')
+  s += line(`M${-r-11} -2L0 ${-peak-11}L${r+11} -2`,'#0d1c33',7)
+  s += line(`M${-r-11} -4L0 ${-peak-14}L${r+11} -4`,'#92aab2',2.4)
+  s += line(`M${-r} 1H${r}M${-r} ${h-4}H${r}`,'#0e2033',5)
+  s += line(`M${-r} 4H${r}M${-r} ${h-6}H${r}`,'#9eb6ba',1.45,.7)
+  s += circle(0,-18,11,'#101c32')+circle(0,-18,9,'#467084')
+  s += line('M0 -27v18M-9 -18H9','#102136',2)
+  const ww = i === 2 ? 39 : 45, wh = Math.min(74,h*.61), t = (h-wh)/2+2, l = -ww/2
+  s += rect(l-6,t-6,ww+12,wh+14,'#1a2331')+rect(l,t,ww,wh,'#365771')+rect(l,t,ww,wh*.51,'#132c48')
+  for (let k of [-1,1]) {
+    const u=k===-1?l-24:6-l
+    s += rect(u,t-3,18,wh+7,'#182b38')
+    s += a(8,j=>line(`M${u+3} ${t+3+j*wh/8}h12`,'#407079',2.9,.84))
+  }
+  s += '<g class="light">' + circle(0,t+wh/2,102,'url(#amber)') + rect(l,t,ww,wh,'url(#lamp)')
+  s += shape(`M${l} ${t}q21 8 4 ${wh}h-4ZM${-l} ${t}q-21 7 -4 ${wh}h4Z`,'#cc6235',.62)
+  s += circle(0,-18,8,'#ffc96b',.68)+line('M0 -27v18M-9 -18H9','#402230',2)
+  s += shimmers(0,h+22,75,67,63,'#ffc469')+shimmers(0,h+21,38,57,23,'#ffe6a5')+'</g>'
+  s += line(`M0 ${t-1}v${wh+3}M${l} ${t+wh*.43}h${ww}`,'#17243a',3.7)
+  s += rect(l-12,t+wh+4,ww+24,7,'#0e1e30') + rect(l-11,t+wh+4,ww+22,2,'#8ca5a7')
+  return `<g id="house${i}" transform="translate(${x} ${y})">${s}</g>`
+}
+
+function ferry() {
+  const boat = shape('M-61 -8Q-14 -2 59 -12L42 2H-43Z','#0a182a')+
+    line('M-61 -8Q-14 -2 59 -12','#d29561',2)+line('M42 -10V-40h-9','#0b1728',2)+
+    circle(33,-29,31,'url(#amber)')+rect(29,-35,8,11,'#ffdb8d')+
+    rect(28,-36,10,2,'#382133')+rect(28,-24,10,2,'#382133')+
+    shape('M-38 -8v-13h44l12 13Z','#0b2138')+rect(-31,-18,12,8,'#dca365')+
+    line('M-39 -22H6M-25 -18v8','#362531',2)+line('M-24 -35l-26 44','#5c473e',2.5)
+  return group(558,263,boat,0,.87)+shimmers(584,267,25,25,11,'#ffce75')+
+    line('M496 269h73M475 272h53M590 268h21','#89b3b8',1.6,.54)
+}
+function lamp() {
+  let s = circle(0,-76,138,'url(#amber)',.7)
+  s += shape('M-33 1L-30 -13H-18L-13 -31H13L18 -13H30L33 1Z','url(#copper)')
+  s += rect(-36,0,72,9,'#3a2121',1,3)+rect(-34,-5,68,6,'url(#copper)',1,3)
+  s += shape('M-14 -34Q-39 -54 -17 -91L-14 -126H14L17 -91Q39 -54 14 -34Z','#ffda81',.7)
+  s += line('M-14 -34Q-39 -54 -17 -91L-14 -126H14L17 -91Q39 -54 14 -34Z','#ffebad',1.6)
+  s += circle(0,-63,89,'url(#amber)')+shape('M0 -97C-1 -75 -21 -59 0 -47C12 -49 20 -61 0 -97Z','#fffbd5')
+  s += shape('M-22 -34H22L12 -44H6V-50H-6V-44H-12Z','url(#copper)')+rect(-24,-35,48,6,'#70382a',1,3)
+  s += line('M-24 -35V-119Q-24 -157 0 -157Q24 -157 24 -119V-35','#381e23',4)
+  s += shape('M-26 -111Q-11 -120 -10 -136H10Q11 -120 26 -111Z','url(#copper)')+rect(-27,-112,54,5,'#492322',1,2)
+  return group(28,348,s)
+}
+function tabletop() {
+  let s = rect(0,0,960,331,'url(#shade)')
+  s += shape('M0 0H42L23 20L20 317H0ZM960 0H932L943 23V317H960Z','#0d1428')
+  s += line('M19 25V308M941 25V310','#48586e',3)
+  s += rect(0,311,960,130,'url(#desk)')+rect(0,303,960,13,'#281d29')
+  s += line('M0 304H960M0 318H960','#cf8f5a',2.4,.8)
+  s += a(136,i=>line(`M${random()*1080-133} ${321+120*random()}q35 -3 86 0t101 -1`,i%2?'#220e16':'#ec9e52',.85+random()*1.8,.13))
+  s += line('M185 316L74 442M704 316L798 441','#271b22',2.4)
+  s += shape('M0 398L170 438L3 465Z','#cc935a')+shape('M875 439L960 378V444Z','#ad7757')
+  s += lamp()
+  let ink = shape('M-27 0L-30 -31L-17 -43V-57H16V-43L30 -31L27 0Z','#111427')+
+    shape('M20 -28L30 -31L27 -2L15 -2Z','#293547')+rect(-21,-59,44,6,'url(#copper)',1,2)+
+    rect(-19,-60,40,3,'#18182a',1,2)+rect(-17,-34,34,25,'#b78852',1,2)+
+    note(0,-14,'✦','#493039',21)
+  ink += shape('M0 -72Q-6 -155 39 -208Q50 -174 31 -140L21 -128L29 -132Q26 -110 0 -72Z','#d7c697')
+  ink += shape('M0 -72Q-6 -155 39 -208Q8 -141 0 -72Z','#8f978d')
+  ink += line('M-3 -59Q5 -128 38 -203','#f3dcab',2.5)
+  s += group(933,383,ink,-7)
+  return s
+}
+function envelope(i,when,selected,emph) {
+  const angle = [-5,3,-2,4,-4][i], delivered = Number.isFinite(when)
+  const ink = emph ? '#a03624' : '#263d47'
+  let s = rect(-73,-38,150,99,'#1a0e19',.51,3)+rect(-75,-43,149,98,'#966643',1,3)
+  s += rect(-75,-47,149,99,'url(#paper)',1,3)
+  s += line('M-74 -43L-3 10L72 -43M-74 50L-16 1M10 1L73 50','#bc895a',1.5,.57)
+  s += rect(-70,-41,139,87,'#ffe1a4',.22,2)
+  if (selected) s += line('M-70 -41H69V46H-70Z','#9d3e22',3)
+  s += note(-36,17,names[i],'#392b2b',43,700)
+  s += group(27,0,circle(0,0,30,ink,.88)+circle(0,0,27,'#efd6a4')+
+    circle(0,0,23,ink,.72)+circle(0,0,21,'#f1d9a6')+
+    note(0,11,delivered ? when : '–',ink,when>9?30:35,700),-5-angle)
+  s += line('M-58 28h35M-58 34h25M-57 -28h14',ink,1.4,.72)
+  if (!delivered) s += rect(-75,-47,149,99,'#142436',.42,3)
+  return group(mid[i],366,s,angle)
+}
+function key(i) {
+  const red = '#ac3d29'
+  let s = circle(0,0,19,'#351320',.36)+circle(0,-4,18,red)+circle(0,-4,15,'#d26737')+
+    circle(0,-4,13,red)
+  const metal = '#ffdc91'
+  s += circle(-6,-4,5.5,metal)+circle(-6,-4,2.8,red)+line('M-1 -4H10M6 -4v5M10 -4v4',metal,2.8)
+  return group(mid[i]-46,322,s,-15)
+}
+
+// 天上の矢印は、途中の窓を通る経路で説明できるものを省く。
+function wires(p) {
+  if (!p) return ''
+  return arrows(p).filter(([x,y]) => !ids.some(k =>
+    k !== x && k !== y && before(p,x,k) && before(p,k,y))).map(([x,y]) => {
+    const dir = Math.sign(y-x), span = Math.abs(y-x)
+    const x0 = mid[x] + dir*15, x1 = mid[y] - dir*15
+    const y0 = Math.max(31,topY[x]-65), y1 = Math.max(31,topY[y]-65)
+    const high = Math.max(7, Math.min(y0,y1) - 24 - span*4)
+    const d=`M${x0} ${y0}C${x0+dir*48} ${high} ${x1-dir*48} ${high} ${x1} ${y1}`
+    const c='#f6cd79'
+    return line(d,'#1c263b',6,.65)+line(d,c,2.8)+circle(x0,y0,4,c)+
+      group(x1,y1,shape('M1 0L-14 -7L-11 0L-14 7Z',c),Math.atan2(y1-high,dir*48)*180/Math.PI)
+  }).join('')
+}
+$('bay').innerHTML = nightSky()
+$('village').innerHTML = ids.map(home).join('')
+$('canal').innerHTML = ferry()
+$('table').innerHTML = tabletop()
+
+let chapter = 0, gate = 1, interval = 3, mask = 7, known = false
+let step = 0, reveal = false, focus = 0, game = fresh()
+const pressed = (id, value) => $(id).setAttribute('aria-pressed', String(value))
+const say = (id, value) => $(id).textContent = String(value)
+const edgeName = ([x,y]) => names[x] + ' → ' + names[y]
+const targets = ids.map(i => {
+  const b = document.createElement('button')
+  b.style.left = mid[i]/9.6 + '%'
+  b.onclick = () => {
+    if (chapter === 0) gate = i
+    if (chapter === 1) focus = i
+    if (chapter === 2) game = release(game, [i])
+    render()
+  }
+  $('targets').append(b)
+  return b
+})
+for (let i = 0; i <= 10; i++) {
+  const b = document.createElement('button')
+  b.id = 's' + i
+  b.textContent = i
+  b.setAttribute('aria-label', i ? `${i} 回目の訂正` : '最初の発表')
+  b.onclick = () => turn(i)
+  $('steps').append(b)
+}
+function turn(i) {
+  step = i
+  focus = revision(i).focus
+  render()
+}
+function draw(p, lit, mail, selected, waiting) {
+  $('paths').innerHTML = wires(p)
+  $('letters').innerHTML = ids.map(i =>
+    envelope(i,mail[i],i===selected,waiting[i])).join('')
+  $('locked').innerHTML = selected === null ? '' : key(selected)
+  const arrivals = []
+  ids.forEach(i => {
+    $('house'+i).classList.toggle('lit',lit[i])
+    const desc = names[i] + (Number.isFinite(mail[i]) ? ` の到着 ${mail[i]}` : ' は未着')
+    arrivals.push(desc)
+    const b = targets[i]
+    if (chapter === 2) {
+      b.removeAttribute('aria-pressed')
+      b.disabled = game.keys[i] !== Infinity
+      b.setAttribute('aria-label',b.disabled ? `${desc}、開錠済み` : `${names[i]} の鍵を開ける`)
+    } else {
+      b.disabled = false
+      b.setAttribute('aria-pressed', String(i === selected))
+      b.setAttribute('aria-label',`${desc}。${names[i]} の鍵を預かった晩を見る`)
+    }
+  })
+  const bright = ids.filter(i=>lit[i]).map(i=>names[i]).join('、') || 'なし'
+  say('sceneDesc',`点灯は ${bright}。${arrivals.join('、')}。`)
+}
+function result(label, num, unit, html) {
+  say('measure', label)
+  say('number', num)
+  $('number').classList.toggle('digits',chapter!==1)
+  say('unit', unit)
+  $('story').innerHTML = html
+}
+function snapshot(p,record,x,t) {
+  const early = earliest(p,record.key).map(k=>k<t)
+  draw(p,early,record.arrival,x,record.arrival.map(d=>d>=t))
+}
+function first() {
+  const book = ledger(interval)
+  const p = example(mask), delay = price(p,book.pages)
+  const can = !known || delay <= 2
+  const count = known ? book.known : book.unknown
+  const letter = names[gate]
+  snapshot(p,book.pages[gate],gate,interval)
+  say('legend',`鍵を返す直前の想像図。封筒の数字は到着区間。窓を押すと別の晩へ。`)
+  say('hold',`${letter} に返す区間`)
+  say('interval',interval)
+  $('earlier').disabled = interval === 1
+  $('later').disabled = interval === 99
+  pressed('limit',known)
+  fork.forEach((_,i)=>pressed('edge'+i,Boolean(mask>>i&1)))
+  say('other', mask ? '全て独立に' : '矢印を戻す')
+  say('nights',`${interval * 5} 晩`)
+  const realWait = ids.filter(y=>y!==gate && before(actual,gate,y))
+  const still = realWait.filter(y=>before(p,gate,y)).map(y=>names[y]).join(' と ')
+  const newLights = realWait.filter(y=>!before(p,gate,y)).map(y=>names[y]).join(' と ')
+  let words
+  if (interval <= 2) {
+    words = `毎晩、五通とも区間 <strong>2</strong> に着いた。まだどの街も消えない。返す区間を <em>3</em> にしてみよう。`
+  } else if (!can) {
+    const [x,y] = fork.find(([x,y])=>!before(p,x,y))
+    words = `この再現は<em>不可能</em>。${names[x]} の鍵を預かった晩、${names[y]} には区間 0 で必要な鍵がそろう。区間 <strong>${interval}</strong> の到着では上限 2 を超える。`
+  } else if (known) {
+    words = `上限が 2 なら、区間 0 で用意ができた手紙はもう届くはず。遅れた窓には預かった鍵が必要だった。<em>五晩で全ての矢印が分かる。</em>`
+  } else if (newLights) {
+    words = `<strong>${newLights}</strong> はもう灯っていた。手紙が ${interval} 区間かかっただけ。消印は一つも変わらない。<em>上限 2 を知る</em>とどうなるだろう。`
+  } else if (still) {
+    words = `<strong>${still}</strong> は ${letter} を待っている。けれど、手紙が遅れただけでも同じ消印になる。<em>矢印を消して</em>、窓と手紙を見比べよう。`
+  } else {
+    words = `${letter} の鍵を預かった晩、他の四通は先に届いた。<em>B か D</em> を押すと、別の窓の手紙まで遅れた晩が読める。`
+  }
+  result('残る街',count.toLocaleString('en-US'),`${interval*5} 晩分`,words)
+  say('cost',`今の再現に必要な最小の上限は ${delay} 区間。`+
+    'この日記では 3 周目以降、上限が未知なら八通りの街が残る。矢印を消した街が必要とする上限は周回数とともに増え続ける。無限の全記録に一つの有限上限で合う街は一つだけ。')
+  say('question','手紙の読み方と、八つの街の謎')
+}
+function second() {
+  const {p,pages,count} = revision(step)
+  const t = step + 1, total = arrows(p).length, odd = total%2 === 1
+  snapshot(reveal ? independent : p,pages[focus],focus,t)
+  say('legend',`${reveal ? '本当の街' : '局員の推理'}。${names[focus]} に鍵を返す区間 ${t} の直前。封筒を押すと同じ周の別の晩へ。`)
+  for (let i=0; i<=10; i++) {
+    pressed('s'+i,step===i)
+    $('s'+i).classList.toggle('done',i<step)
+  }
+  $('back').disabled = step===0
+  say('advance',step===10 ? '初回に戻る' : '次の五晩 →')
+  say('reveal',reveal ? '推理に戻る' : '本当の街を見る')
+  pressed('reveal',reveal)
+  let words
+  if (reveal) {
+    words = 'この街に依存は<em>初めから一本もなかった</em>。鍵の開いた窓はすぐ灯り、手紙だけが最大十区間遅れた。全 55 晩をそれだけで説明できる。'
+  } else if (step===0) {
+    words = `「依存の総数は奇数ですか」。まだ ${count} 通りの街が残る。局員は全候補の矢印を合わせ、<strong>十本、偶数</strong>と書いた。推移律で従う矢印も数える。`
+  } else {
+    const [x,y]=erase[step-1]
+    const reason = `この周、${names[x]} の鍵を返す前に ${names[y]} の手紙が届いた。`
+    words = reason+`<strong>${edgeName([x,y])}</strong> を消す。`+
+      (step===10 ? 'ついに零本。この十度の訂正を、<em>一つの街</em>が引き起こした。' :
+        `残る街は ${count} 通り。局員は推理を <em>${total} 本、${odd?'奇数':'偶数'}</em> に訂正した。`)
+  }
+  result('局員の答え',odd?'奇数':'偶数',`訂正 ${step} 回`,words)
+  say('inferred', '今の推理に含まれる依存　' + (arrows(p).map(edgeName).join('、') || 'なし'))
+  say('question','一ビットの問いに、なぜ十回も必要なのか')
+}
+function third() {
+  const g = game, done = complete(g), victory = won(g)
+  const day = g.log.length + Number(!done)
+  const available = ids.filter(i=>g.keys[i]===Infinity)
+  draw(victory ? g.pool[0] : null,g.mail.map(Number.isFinite),g.mail,null,
+    g.mail.map(v=>v===g.tick-1))
+  const cue = done ? (victory?'全晩を説明できる街が決まった。':'今夜の開錠と配達はおしまい。') :
+    `窓を押して区間 ${g.tick} で開錠。手紙は遅れずに届く。`
+  say('legend',`第 ${day} 晩　${cue} 数字は到着区間。`)
+  $('keys').innerHTML = ids.map(i=>`<span class="${available.includes(i)?'closed':''}"><b>${names[i]}</b>${available.includes(i)?'未開錠':'鍵 '+g.keys[i]}</span>`).join('')
+  say('rest',victory?'もう一度':done ? '次の晩へ' : g.tick ? '残りを開ける' : '一斉に開ける')
+  $('assist').disabled = victory || (!done && g.tick > 0)
+  let words
+  if (victory) {
+    words = `この街が、<em>${day} 晩の全ての記録</em>と一致する。矢印は遠回りできるものを省いた。`+
+      (day===5 ? '五晩で特定できた。どんな街でも四晩以内、とはいかない。' : '一軒だけ遅らせる方法なら五晩で必ず判明する。')
+  } else if (done && g.pool.length===2) {
+    const x = suggest(g), y = ids.find(y=>before(g.pool[0],x,y)!==before(g.pool[1],x,y))
+    words = `残る二つの街では <strong>${edgeName([x,y])}</strong> の有無が違う。次の晩は ${names[x]} だけを最後に開けると分かる。`
+  } else if (done && g.pool.length===laws.length) {
+    words = '一斉に開けると、どの街でも同じ区間に五通が届く。次は<em>一軒だけ</em>を残してみよう。'
+  } else if (!done && g.tick) {
+    const arrived = ids.filter(i=>g.mail[i]===g.tick-1).map(i=>names[i]).join('、')
+    words = (arrived ? `<em>${arrived}</em> から手紙が届いた。` : '新しい手紙は来ない。')+
+      (g.pool.length===1?'街は既に分かった。残った鍵も開けて確かめよう。':'次の窓を一つ選ぶか、残りを同時に開けられる。')
+  } else if (done) {
+    words = '今夜届いた手紙と矛盾する街を消した。<em>次の晩</em>には窓だけが元に戻る。局員は今までの全てを覚えている。'
+  } else {
+    words = '<strong>五晩で法則を一つに絞れるだろうか。</strong> 窓を押して一つずつ鍵を開ける。相手は、全ての晩を同じ街で説明できる範囲で法則を隠す。'
+  }
+  result('残る街',g.pool.length.toLocaleString('en-US'),`第 ${day} 晩`,words)
+  say('question','最後の鍵の仕掛けと、これまでの日記')
+  say('answer',victory ? '判明した依存　'+arrows(g.pool[0]).map(edgeName).join('、') : '')
+  say('book',g.log.map(({key,arrival},j)=>`第 ${j+1} 晩　鍵 ${key.join(' ')}　着 ${arrival.join(' ')}`).join('\n'))
+}
+function render() {
+  for (let j=0; j<3; j++) {
+    pressed('chapter'+j,j===chapter)
+    $('part'+j).hidden = $('guide'+j).hidden = j!==chapter
+  }
+  const show = [first,second,third][chapter]
+  show()
+}
+for (let j=0; j<3; j++) {
+  $('chapter'+j).onclick = () => {chapter=j; $('guide').open=false; render()}
+  $('edge'+j).onclick = () => {mask^=1<<j; render()}
+}
+$('other').onclick = () => {mask=mask?0:7; render()}
+$('earlier').onclick = () => {interval--; render()}
+$('later').onclick = () => {interval++; render()}
+$('limit').onclick = () => {known=!known; render()}
+$('reveal').onclick = () => {reveal=!reveal; render()}
+$('advance').onclick = () => turn((step+1)%11)
+$('back').onclick = () => turn(step-1)
+$('reset').onclick = () => {game=fresh(); render()}
+$('assist').onclick = () => {game=assisted(game); render()}
+$('rest').onclick = () => {
+  if (won(game)) game = fresh()
+  else if (complete(game)) game = tomorrow(game)
+  else game = release(game,ids.filter(i=>game.keys[i]===Infinity))
+  render()
+}
+render()
+
+
+</script>
+</body>
+</html>
