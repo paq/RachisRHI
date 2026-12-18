@@ -224,12 +224,32 @@ TEST_CASE("sparse buffer mappings are atomic queue-ordered immutable versions",
             }
             else
             {
+                auto relay = rachis::test::acquireCommandBuffer(device, rachis::QueueType::compute);
+                REQUIRE(relay.has_value());
+                const std::array mappingWait{mappingPoint};
+                const auto relayed = device.submit(std::move(*relay), mappingWait);
+                REQUIRE(relayed.has_value());
+
                 const auto missingWait = device.submit(std::move(*command));
                 REQUIRE_FALSE(missingWait.has_value());
                 CHECK(missingWait.error().code == rachis::ErrorCode::invalidState);
                 REQUIRE(command->isValid());
-                const std::array waits{mappingPoint};
-                submitted = device.submit(std::move(*command), waits);
+
+                const std::array indirectWait{*relayed};
+                const auto indirect = device.submit(std::move(*command), indirectWait);
+                REQUIRE_FALSE(indirect.has_value());
+                CHECK(indirect.error().code == rachis::ErrorCode::invalidState);
+                REQUIRE(command->isValid());
+
+                SECTION("the mapping point alone is sufficient")
+                {
+                    submitted = device.submit(std::move(*command), mappingWait);
+                }
+                SECTION("the mapping and compute points can be waited on together")
+                {
+                    const std::array waits{mappingPoint, *relayed};
+                    submitted = device.submit(std::move(*command), waits);
+                }
             }
             REQUIRE(submitted.has_value());
             REQUIRE(device.wait(*submitted).has_value());

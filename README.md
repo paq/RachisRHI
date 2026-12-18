@@ -108,6 +108,7 @@ target_link_libraries(your_app PRIVATE Rachis::RHI)  # or Rachis::C for the C11 
 | [Examples](examples/README.md) | Compute dispatch and offscreen PPM triangle across every backend |
 | [Tests](tests/README.md) | Suite layout, size/hardware labels, CTest filters, and authoring rules |
 | [TLA+ models](formal/tla/README.md) | 101 formal specifications, counterexample checks, and TLC runner usage |
+| [Lean proofs](formal/lean/README.md) | Minimum timeline waits under completion and resource constraints |
 | [Changelog](CHANGELOG.md) | Release history |
 
 ---

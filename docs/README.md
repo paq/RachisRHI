@@ -22,5 +22,6 @@ These documents live in the source repository (installed packages include `READM
 | [Examples](../examples/README.md) | Standalone compute and offscreen-triangle examples running across every backend |
 | [Tests](../tests/README.md) | Test directory layout, `size:` and `requires:` tags, package tests, and test-authoring rules |
 | [TLA+ models](../formal/tla/README.md) | 101 formal safety models checked with TLC, counterexamples, and trusted boundaries |
+| [Lean proofs](../formal/lean/README.md) | Executable model and optimality proof for timeline wait lists |
 | [Changelog](../CHANGELOG.md) | Release history |
 | [Third-party notices](../THIRD_PARTY_NOTICES.md) | Bundled dependency versions and license locations |
