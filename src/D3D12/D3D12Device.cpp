@@ -560,6 +560,13 @@ namespace rachis::d3d12
                 result.sampleCounts = format::attachmentSampleCounts(device, formats.attachment);
             }
             assignMultisampleResolveModes(device, format, formats, *support, result);
+            const bool multisampled = supportsSampleCount(result.sampleCounts, 2) ||
+                                      supportsSampleCount(result.sampleCounts, 4) ||
+                                      supportsSampleCount(result.sampleCounts, 8);
+            if (multisampled && (support->sampled.Support1 & D3D12_FORMAT_SUPPORT1_MULTISAMPLE_LOAD) != 0)
+            {
+                result.features |= FormatFeature::multisampleLoad;
+            }
             return detail::withoutUnsupportedCapabilities(result);
         }
 

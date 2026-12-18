@@ -465,11 +465,18 @@ namespace rachis::metal
                     metalSelectionError(ErrorCode::invalidArgument, "A texture binding requires a live Metal view."));
             }
             const auto expected =
-                slot.type == BindingType::sampledTexture ? TextureViewUsage::sampled : TextureViewUsage::storage;
+                slot.type == BindingType::storageTexture ? TextureViewUsage::storage : TextureViewUsage::sampled;
             if (view->desc.usage != expected)
             {
                 return std::unexpected(metalSelectionError(
                     ErrorCode::invalidArgument, "The texture view usage does not match the binding layout entry."));
+            }
+            if ((slot.type == BindingType::multisampledTexture) != (view->view.sampleCount > 1))
+            {
+                return std::unexpected(metalSelectionError(
+                    ErrorCode::invalidArgument,
+                    "A multisampled texture binding requires a view of a multisampled texture, and other texture "
+                    "bindings require a single-sampled one."));
             }
             slot.resource = *handle;
             slot.keepAlive = view->owner != nullptr ? std::static_pointer_cast<void>(view->owner) : view->parent;
@@ -548,7 +555,7 @@ namespace rachis::metal
                 return metalWriteBufferSlot(native, write, slot);
             }
             if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
-                isTexelBufferBinding(slot.type))
+                isTexelBufferBinding(slot.type) || slot.type == BindingType::multisampledTexture)
             {
                 return metalWriteTextureSlot(native, write, slot);
             }
@@ -673,7 +680,7 @@ namespace rachis::metal
                 return slot.buffer;
             }
             if (slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
-                isTexelBufferBinding(slot.type))
+                isTexelBufferBinding(slot.type) || slot.type == BindingType::multisampledTexture)
             {
                 return slot.texture;
             }
@@ -697,7 +704,7 @@ namespace rachis::metal
                 word = slot.gpuAddress + slot.offset;
             }
             else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
-                      isTexelBufferBinding(slot.type)) &&
+                      isTexelBufferBinding(slot.type) || slot.type == BindingType::multisampledTexture) &&
                      slot.texture != nil)
             {
                 const MTLResourceID identifier = slot.texture.gpuResourceID;

@@ -208,4 +208,21 @@ namespace rachis::detail
         return static_cast<FormatFeature>(otherFeatures) | (features & depthTextureDimensionFeatures);
     }
 
+    // Views of a multisampled texture are 2D or 2D-array attachment or sampled views, as on Direct3D 12. Returns the
+    // violated rule, or nullptr.
+    [[nodiscard]] constexpr const char* multisampledViewViolation(const TextureDesc& texture,
+                                                                  const TextureViewDesc& view) noexcept
+    {
+        if (texture.sampleCount == 1)
+        {
+            return nullptr;
+        }
+        if (view.usage == TextureViewUsage::storage || (view.dimension != TextureViewDimension::texture2D &&
+                                                        view.dimension != TextureViewDimension::texture2DArray))
+        {
+            return "A multisampled texture requires a 2D or 2D-array attachment or sampled view.";
+        }
+        return nullptr;
+    }
+
 } // namespace rachis::detail

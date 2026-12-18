@@ -359,13 +359,14 @@ namespace rachis::metal
 
         [[nodiscard]] std::optional<ShaderResourceType> argumentBufferResourceType(NSString* name)
         {
-            const std::array<std::pair<NSString*, ShaderResourceType>, 8> types{{
+            const std::array<std::pair<NSString*, ShaderResourceType>, 9> types{{
                 {@"uniformBuffer", ShaderResourceType::uniformBuffer},
                 {@"readOnlyStorageBuffer", ShaderResourceType::readOnlyStorageBuffer},
                 {@"storageBuffer", ShaderResourceType::storageBuffer},
                 {@"uniformTexelBuffer", ShaderResourceType::uniformTexelBuffer},
                 {@"storageTexelBuffer", ShaderResourceType::storageTexelBuffer},
                 {@"sampledTexture", ShaderResourceType::sampledTexture},
+                {@"multisampledTexture", ShaderResourceType::multisampledTexture},
                 {@"storageTexture", ShaderResourceType::storageTexture},
                 {@"sampler", ShaderResourceType::sampler},
             }};
@@ -610,7 +611,11 @@ namespace rachis::metal
                 }
                 else if ([string(type[@"baseShape"]) hasPrefix:@"texture"])
                 {
-                    resource.type = writable ? ShaderResourceType::storageTexture : ShaderResourceType::sampledTexture;
+                    const bool multisampled = [type[@"multisample"] respondsToSelector:@selector(boolValue)] &&
+                                              [type[@"multisample"] boolValue];
+                    resource.type = writable       ? ShaderResourceType::storageTexture
+                                    : multisampled ? ShaderResourceType::multisampledTexture
+                                                   : ShaderResourceType::sampledTexture;
                     nativeKind = @"shaderResource";
                 }
                 else if ([string(type[@"baseShape"]) isEqualToString:@"structuredBuffer"] ||
@@ -1116,7 +1121,8 @@ namespace rachis::metal
             else if (resource.type == ShaderResourceType::sampledTexture ||
                      resource.type == ShaderResourceType::storageTexture ||
                      resource.type == ShaderResourceType::uniformTexelBuffer ||
-                     resource.type == ShaderResourceType::storageTexelBuffer)
+                     resource.type == ShaderResourceType::storageTexelBuffer ||
+                     resource.type == ShaderResourceType::multisampledTexture)
             {
                 kind = 1;
             }

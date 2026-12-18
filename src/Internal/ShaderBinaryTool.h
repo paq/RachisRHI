@@ -2520,6 +2520,11 @@ namespace rachis::shader_tool
                 return writable ? std::string_view{"storageTexelBuffer"} : std::string_view{"uniformTexelBuffer"};
             if (shape != nullptr && shape->starts_with("texture"))
             {
+                const auto* multisample = element->find("multisample");
+                if (multisample != nullptr && multisample->asBool() != nullptr && *multisample->asBool() && !writable)
+                {
+                    return std::string_view{"multisampledTexture"};
+                }
                 return writable ? std::string_view{"storageTexture"} : std::string_view{"sampledTexture"};
             }
             if (shape != nullptr && (*shape == "structuredBuffer" || *shape == "byteAddressBuffer"))

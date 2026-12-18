@@ -515,6 +515,10 @@ namespace rachis
         multisampleResolve = 1U << 13U,
         viewFormatReinterpretation = 1U << 14U,
         logicOperation = 1U << 15U,
+
+        // Textures of the format may be created multisampled, at every count in FormatProperties::sampleCounts, with
+        // TextureUsage::sampled, and read per sample through BindingType::multisampledTexture.
+        multisampleLoad = 1U << 16U,
     };
 
     [[nodiscard]] constexpr FormatFeature operator|(FormatFeature left, FormatFeature right) noexcept

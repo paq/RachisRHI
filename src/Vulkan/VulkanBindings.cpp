@@ -78,6 +78,7 @@ namespace rachis::vulkan
             case BindingType::combinedTextureSampler:
                 return VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
             case BindingType::sampledTexture:
+            case BindingType::multisampledTexture:
                 return VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
             case BindingType::storageTexture:
                 return VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
@@ -658,6 +659,7 @@ namespace rachis::vulkan
             case BindingType::uniformTexelBuffer:
             case BindingType::combinedTextureSampler:
             case BindingType::sampledTexture:
+            case BindingType::multisampledTexture:
                 return DescriptorLimitClass::sampledImage;
             case BindingType::storageTexelBuffer:
             case BindingType::storageTexture:
@@ -1442,6 +1444,17 @@ namespace rachis::vulkan
                     "The texture view usage does not match the binding layout entry.",
                 });
             }
+            // Input attachments read the attachment's own sample count, so only shader texture bindings are checked.
+            if (slot.type != BindingType::inputAttachment &&
+                (slot.type == BindingType::multisampledTexture) != (view->sampleCount > 1))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A multisampled texture binding requires a view of a multisampled texture, and other texture "
+                    "bindings require a single-sampled one.",
+                });
+            }
             slot.resource = *handle;
             slot.swapchainView = view->swapchainLease != nullptr;
             slot.keepAlive = slot.swapchainView ? std::make_shared<SwapchainViewBinding>(SwapchainViewBinding{
@@ -1573,7 +1586,7 @@ namespace rachis::vulkan
                 return bindBuffer(sources.resources, write, sources.bufferLimits, slot);
             }
             if (slot.type == BindingType::inputAttachment || slot.type == BindingType::sampledTexture ||
-                slot.type == BindingType::storageTexture)
+                slot.type == BindingType::storageTexture || slot.type == BindingType::multisampledTexture)
             {
                 return bindTextureView(sources.resources, write, slot);
             }
@@ -1831,7 +1844,9 @@ namespace rachis::vulkan
                     write.pBufferInfo = &buffers_[storageIndex];
                 }
                 else if (entry.type == BindingType::inputAttachment || entry.type == BindingType::sampledTexture ||
-                         entry.type == BindingType::storageTexture || entry.type == BindingType::combinedTextureSampler)
+                         entry.type == BindingType::storageTexture ||
+                         entry.type == BindingType::combinedTextureSampler ||
+                         entry.type == BindingType::multisampledTexture)
                 {
                     images_[storageIndex] = VkDescriptorImageInfo{
                         .sampler = slot.sampler,
