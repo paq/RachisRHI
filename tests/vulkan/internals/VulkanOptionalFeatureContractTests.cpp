@@ -1025,6 +1025,7 @@ namespace
         bool maintenance5 = false;
         bool localRead = false;
         bool core14 = false;
+        bool maintenance6 = false;
         bool khrMaintenance5 = false;
         bool khrLocalRead = false;
         bool conditionalRendering = false;
@@ -1147,6 +1148,7 @@ namespace
             {
                 const auto* core = reinterpret_cast<const VkPhysicalDeviceVulkan14Features*>(cursor);
                 gCapturedDeviceCreate->core14 = true;
+                gCapturedDeviceCreate->maintenance6 = core->maintenance6 == VK_TRUE;
                 gCapturedDeviceCreate->maintenance5 = core->maintenance5 == VK_TRUE;
                 gCapturedDeviceCreate->localRead = core->dynamicRenderingLocalRead == VK_TRUE;
             }
@@ -1248,6 +1250,55 @@ TEST_CASE("createVulkanLogicalDevice enables present_id, present_wait, device_fa
     CHECK(publishedCaps.drawIndirectCount);
 }
 
+TEST_CASE("Maintenance6 dispatch preserves bind points, offsets and push bytes", "[size:small][rhi][vulkan][dispatch]")
+{
+    static VkShaderStageFlags bound;
+    static bool pushed;
+    const auto resolve = +[](VkDevice, const char* name) -> PFN_vkVoidFunction {
+        if (std::string_view(name) == "vkCmdBindDescriptorSets2")
+            return reinterpret_cast<PFN_vkVoidFunction>(+[](VkCommandBuffer, const VkBindDescriptorSetsInfo* info) {
+                if (info->sType == VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO && info->firstSet == 2 &&
+                    info->layout == fakeVk<VkPipelineLayout>(3) && info->descriptorSetCount == 1 &&
+                    info->pDescriptorSets[0] == fakeVk<VkDescriptorSet>(4) && info->dynamicOffsetCount == 2 &&
+                    info->pDynamicOffsets[1] == 256)
+                    bound = info->stageFlags;
+            });
+        if (std::string_view(name) == "vkCmdPushConstants2")
+            return reinterpret_cast<PFN_vkVoidFunction>(+[](VkCommandBuffer, const VkPushConstantsInfo* info) {
+                pushed = info->sType == VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO && info->offset == 16 &&
+                         info->layout == fakeVk<VkPipelineLayout>(3) &&
+                         info->stageFlags == VK_SHADER_STAGE_COMPUTE_BIT && info->size == 4 &&
+                         static_cast<const std::byte*>(info->pValues)[3] == std::byte{7};
+            });
+        return nullptr;
+    };
+    VolkDeviceTable table{};
+    const auto device = fakeVk<VkDevice>(1);
+    rachis::vulkan::loadVulkanDeviceTable(table, device, resolve, true);
+    REQUIRE(table.vkCmdBindDescriptorSets2);
+    REQUIRE(table.vkCmdPushConstants2);
+    const rachis::vulkan::VulkanTrackedCommand command{.handle = fakeVk<VkCommandBuffer>(2)};
+    const auto layout = fakeVk<VkPipelineLayout>(3);
+    const std::array sets{fakeVk<VkDescriptorSet>(4)};
+    const std::array offsets{0U, 256U};
+    for (const auto& [point, stages] :
+         {std::pair{VK_PIPELINE_BIND_POINT_GRAPHICS, VK_SHADER_STAGE_ALL_GRAPHICS},
+          std::pair{VK_PIPELINE_BIND_POINT_COMPUTE, VK_SHADER_STAGE_COMPUTE_BIT},
+          std::pair{VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR, VK_SHADER_STAGE_RAYGEN_BIT_KHR}})
+    {
+        bound = 0;
+        command.bindSets(table, point, layout, 2, sets, offsets);
+        CHECK(bound == static_cast<VkShaderStageFlags>(stages));
+    }
+    pushed = false;
+    const std::array<std::byte, 4> bytes{{{}, {}, {}, std::byte{7}}};
+    command.pushConstants(table, layout, VK_SHADER_STAGE_COMPUTE_BIT, 16, bytes);
+    CHECK(pushed);
+    rachis::vulkan::loadVulkanDeviceTable(table, device, resolve, false);
+    CHECK_FALSE(table.vkCmdBindDescriptorSets2);
+    CHECK_FALSE(table.vkCmdPushConstants2);
+}
+
 TEST_CASE("createVulkanLogicalDevice uses exactly one path for Vulkan 1.4 promoted features",
           "[size:small][rhi][vulkan][device-create]")
 {
@@ -1280,6 +1331,7 @@ TEST_CASE("createVulkanLogicalDevice uses exactly one path for Vulkan 1.4 promot
         {
             CAPTURE(core14, maintenance5);
             record.dynamicRenderingLocalRead = !maintenance5;
+            record.maintenance6 = core14 && !maintenance5;
             record.maintenance5 = maintenance5;
             CapturedDeviceCreation captured;
             gCapturedDeviceCreate = &captured;
@@ -1294,6 +1346,7 @@ TEST_CASE("createVulkanLogicalDevice uses exactly one path for Vulkan 1.4 promot
                                         std::string_view{VK_KHR_MAINTENANCE_5_EXTENSION_NAME}) ==
                   (!core14 && maintenance5));
             CHECK(captured.core14 == core14);
+            CHECK(captured.maintenance6 == record.maintenance6);
             CHECK(captured.localRead == !maintenance5);
             CHECK(captured.khrMaintenance5 == (!core14 && maintenance5));
             CHECK(captured.khrLocalRead == (!core14 && !maintenance5));

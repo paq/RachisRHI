@@ -79,6 +79,63 @@ namespace rachis::vulkan
             VulkanRenderCommands::emit(pending, handle, function, args...);
         }
 
+        // Build pointer-bearing structures at replay time, after emit has copied the spans.
+        void bindSets(const VolkDeviceTable& table,
+                      VkPipelineBindPoint point,
+                      VkPipelineLayout layout,
+                      uint32_t first,
+                      std::span<const VkDescriptorSet> sets,
+                      std::span<const uint32_t> offsets) const noexcept
+        {
+            const auto count = static_cast<uint32_t>(sets.size());
+            const auto dynamicCount = static_cast<uint32_t>(offsets.size());
+            if (const auto fn = table.vkCmdBindDescriptorSets2)
+            {
+                const VkShaderStageFlags stages = point == VK_PIPELINE_BIND_POINT_COMPUTE ? VK_SHADER_STAGE_COMPUTE_BIT
+                                                  : point == VK_PIPELINE_BIND_POINT_RAY_TRACING_KHR
+                                                      ? VK_SHADER_STAGE_RAYGEN_BIT_KHR
+                                                      : VK_SHADER_STAGE_ALL_GRAPHICS;
+                emit(
+                    [=](VkCommandBuffer cb, const VkDescriptorSet* descriptors, const uint32_t* dynamic) {
+                        const VkBindDescriptorSetsInfo info{VK_STRUCTURE_TYPE_BIND_DESCRIPTOR_SETS_INFO,
+                                                            nullptr,
+                                                            stages,
+                                                            layout,
+                                                            first,
+                                                            count,
+                                                            descriptors,
+                                                            dynamicCount,
+                                                            dynamic};
+                        fn(cb, &info);
+                    },
+                    sets,
+                    offsets);
+                return;
+            }
+            emit(table.vkCmdBindDescriptorSets, point, layout, first, count, sets, dynamicCount, offsets);
+        }
+
+        void pushConstants(const VolkDeviceTable& table,
+                           VkPipelineLayout layout,
+                           VkShaderStageFlags stages,
+                           uint32_t offset,
+                           std::span<const std::byte> bytes) const noexcept
+        {
+            const auto size = static_cast<uint32_t>(bytes.size());
+            if (const auto fn = table.vkCmdPushConstants2)
+            {
+                emit(
+                    [=](VkCommandBuffer cb, const std::byte* data) {
+                        const VkPushConstantsInfo info{
+                            VK_STRUCTURE_TYPE_PUSH_CONSTANTS_INFO, nullptr, layout, stages, offset, size, data};
+                        fn(cb, &info);
+                    },
+                    bytes);
+                return;
+            }
+            emit(table.vkCmdPushConstants, layout, stages, offset, size, bytes);
+        }
+
         void pipelineBarrier(PFN_vkCmdPipelineBarrier2 fn, const VkDependencyInfo& info) const noexcept
         {
             if (!pending)

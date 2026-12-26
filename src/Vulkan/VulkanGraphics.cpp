@@ -577,14 +577,8 @@ namespace rachis::vulkan
             }
             retainBindingSetUses(**uses, scratch.resolvedSets);
 
-            commandBuffer.native().emit(table->vkCmdBindDescriptorSets,
-                                        bindPoint,
-                                        pipeline.layout,
-                                        firstSet,
-                                        static_cast<std::uint32_t>(scratch.nativeSets.size()),
-                                        std::span(scratch.nativeSets),
-                                        static_cast<std::uint32_t>(dynamicOffsets.size()),
-                                        dynamicOffsets);
+            commandBuffer.native().bindSets(
+                *table, bindPoint, pipeline.layout, firstSet, scratch.nativeSets, dynamicOffsets);
             for (std::size_t index = 0; index < bindingSets.size(); ++index)
             {
                 boundBindingSets[firstSet + index] = true;
@@ -1750,12 +1744,11 @@ namespace rachis::vulkan
         }
         for (const auto& subrange : *subranges)
         {
-            commandBuffer.native().emit(table_->vkCmdPushConstants,
-                                        pipeline->layout,
-                                        nativePushConstantStages(capabilities_, subrange.stages),
-                                        subrange.offset,
-                                        subrange.size,
-                                        data.subspan(subrange.offset - offset, subrange.size));
+            commandBuffer.native().pushConstants(*table_,
+                                                 pipeline->layout,
+                                                 nativePushConstantStages(capabilities_, subrange.stages),
+                                                 subrange.offset,
+                                                 data.subspan(subrange.offset - offset, subrange.size));
         }
         return {};
     }
@@ -2513,12 +2506,11 @@ namespace rachis::vulkan
         }
         for (const auto& subrange : *subranges)
         {
-            commandBuffer.native().emit(table_->vkCmdPushConstants,
-                                        pipeline->layout,
-                                        nativePushConstantStages(capabilities_, subrange.stages),
-                                        subrange.offset,
-                                        subrange.size,
-                                        data.subspan(subrange.offset - offset, subrange.size));
+            commandBuffer.native().pushConstants(*table_,
+                                                 pipeline->layout,
+                                                 nativePushConstantStages(capabilities_, subrange.stages),
+                                                 subrange.offset,
+                                                 data.subspan(subrange.offset - offset, subrange.size));
         }
         return {};
     }
@@ -3430,12 +3422,11 @@ namespace rachis::vulkan
         }
         for (const auto& subrange : *subranges)
         {
-            commandBuffer.native().emit(table_->vkCmdPushConstants,
-                                        pipeline->layout,
-                                        nativePushConstantStages(capabilities_, subrange.stages),
-                                        subrange.offset,
-                                        subrange.size,
-                                        data.subspan(subrange.offset - offset, subrange.size));
+            commandBuffer.native().pushConstants(*table_,
+                                                 pipeline->layout,
+                                                 nativePushConstantStages(capabilities_, subrange.stages),
+                                                 subrange.offset,
+                                                 data.subspan(subrange.offset - offset, subrange.size));
         }
         return {};
     }

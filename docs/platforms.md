@@ -61,6 +61,8 @@ RachisRHI loads the Vulkan loader dynamically at run time rather than linking ag
 
 The backend requests Vulkan 1.4 when the loader supports it and Vulkan 1.3 otherwise. Each adapter uses the lower of the requested instance version and its own API version. On Vulkan 1.4, the backend queries and enables `maintenance5` and `dynamicRenderingLocalRead` through core features. On 1.3, each feature requires its corresponding extension (`VK_KHR_maintenance5` or `VK_KHR_dynamic_rendering_local_read`). The shader cooking target remains `vulkan1.3` for compatibility across both paths.
 
+On Vulkan 1.4 devices with `maintenance6`, the backend uses `vkCmdBindDescriptorSets2` and `vkCmdPushConstants2` for graphics, compute, and ray tracing. Vulkan 1.3 devices use the original commands, as do devices without the feature or the corresponding entry point. Both paths use the same pipeline layouts and shader binaries.
+
 ### Required features, formats, and limits
 
 A Vulkan device must support Vulkan 1.3 with:

@@ -1751,14 +1751,8 @@ namespace rachis::vulkan
             const auto& table = dispatchPipeline.table;
             const auto& pipeline = dispatchPipeline.pipeline;
             table.vkCmdBindPipeline(commandBuffer.native(), VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->pipeline);
-            table.vkCmdBindDescriptorSets(commandBuffer.native(),
-                                          VK_PIPELINE_BIND_POINT_COMPUTE,
-                                          pipeline->layout,
-                                          0,
-                                          1,
-                                          &set.descriptorSet,
-                                          0,
-                                          nullptr);
+            commandBuffer.native().bindSets(
+                table, VK_PIPELINE_BIND_POINT_COMPUTE, pipeline->layout, 0, std::span(&set.descriptorSet, 1), {});
             table.vkCmdDispatch(commandBuffer.native(), groupCounts[0], groupCounts[1], groupCounts[2]);
 
             auto& retained = commandBuffer.retained();

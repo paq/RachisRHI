@@ -205,6 +205,7 @@ namespace rachis::vulkan
         bool conditionalRendering = false;
         bool maintenance4 = false;
         bool maintenance5 = false;
+        bool maintenance6 = false;
         bool dynamicRenderingLocalRead = false;
         MeshShaderCapabilities meshShader{};
         bool variableRateShading = false;
@@ -245,7 +246,8 @@ namespace rachis::vulkan
 
     void loadVulkanDeviceTable(VolkDeviceTable& table,
                                VkDevice device,
-                               PFN_vkGetDeviceProcAddr getDeviceProcAddr) noexcept;
+                               PFN_vkGetDeviceProcAddr getDeviceProcAddr,
+                               bool maintenance6 = false) noexcept;
 
     [[nodiscard]] Result<std::vector<VulkanPhysicalDeviceRecord>> discoverVulkanPhysicalDevices(
         VkInstance instance, const VulkanInstanceTable& instanceTable, const VulkanInstanceReport& instanceReport);

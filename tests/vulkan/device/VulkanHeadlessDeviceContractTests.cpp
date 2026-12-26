@@ -222,6 +222,7 @@ namespace
             {
                 auto* core = reinterpret_cast<VkPhysicalDeviceVulkan14Features*>(next);
                 core->maintenance5 = VK_TRUE;
+                core->maintenance6 = VK_TRUE;
                 core->dynamicRenderingLocalRead = VK_TRUE;
             }
         }
@@ -344,6 +345,7 @@ TEST_CASE("Vulkan 1.4 core queries require both instance and device support", "[
             const auto& record = (*records)[i];
             CHECK(record.apiVersion == (enabled ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3));
             CHECK(record.maintenance5 == enabled);
+            CHECK(record.maintenance6 == enabled);
             CHECK(record.dynamicRenderingLocalRead == enabled);
             CHECK(fakeChainQueried(
                       gFakePropertyQueries, i + 1, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES) == enabled);

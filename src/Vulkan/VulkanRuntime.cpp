@@ -1626,6 +1626,7 @@ namespace rachis::vulkan
             {
                 record.dynamicRenderingLocalRead = features.v14.dynamicRenderingLocalRead == VK_TRUE;
                 record.maintenance5 = features.v14.maintenance5 == VK_TRUE;
+                record.maintenance6 = features.v14.maintenance6 == VK_TRUE;
             }
             else if (hasExtension(device.extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
             {
@@ -3004,6 +3005,7 @@ namespace rachis::vulkan
             {
                 chain.v14.dynamicRenderingLocalRead = record.dynamicRenderingLocalRead ? VK_TRUE : VK_FALSE;
                 chain.v14.maintenance5 = record.maintenance5 ? VK_TRUE : VK_FALSE;
+                chain.v14.maintenance6 = record.maintenance6 ? VK_TRUE : VK_FALSE;
                 prependToChain(chain.features2, chain.v14, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
             }
             else if (record.dynamicRenderingLocalRead)
@@ -3826,7 +3828,8 @@ namespace rachis::vulkan
 
     void loadVulkanDeviceTable(VolkDeviceTable& table,
                                VkDevice device,
-                               PFN_vkGetDeviceProcAddr getDeviceProcAddr) noexcept
+                               PFN_vkGetDeviceProcAddr getDeviceProcAddr,
+                               bool maintenance6) noexcept
     {
         loadVulkanBasicDeviceTable(table, device, getDeviceProcAddr);
         if (device == VK_NULL_HANDLE || getDeviceProcAddr == nullptr)
@@ -3838,6 +3841,11 @@ namespace rachis::vulkan
     table.name = dispatch_detail::resolveVulkanProc<PFN_##name>(device, getDeviceProcAddr, #name)
 
 #if defined(VK_VERSION_1_0)
+        if (maintenance6)
+        {
+            RACHIS_LOAD_DEVICE_PROC(vkCmdBindDescriptorSets2);
+            RACHIS_LOAD_DEVICE_PROC(vkCmdPushConstants2);
+        }
         RACHIS_LOAD_DEVICE_PROC(vkAllocateDescriptorSets);
         RACHIS_LOAD_DEVICE_PROC(vkCmdBeginQuery);
         RACHIS_LOAD_DEVICE_PROC(vkCmdBeginRenderPass);
