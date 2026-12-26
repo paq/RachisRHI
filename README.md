@@ -1,6 +1,6 @@
 # RachisRHI
 
-RachisRHI is a C++23 GPU abstraction targeting **Direct3D 12**, **Vulkan 1.3**, and **Metal 4**, paired with a versioned **C11 ABI** for cross-module device sharing and **TLA+** safety specifications verified with TLC.
+RachisRHI is a C++23 GPU abstraction targeting **Direct3D 12**, **Vulkan 1.3 / 1.4**, and **Metal 4**, paired with a versioned **C11 ABI** for cross-module device sharing and **TLA+** safety specifications verified with TLC.
 
 The C++23 API may change between minor releases before `1.0.0`.
 
@@ -14,7 +14,7 @@ The C++23 API may change between minor releases before `1.0.0`.
 | Backend | Tested hosts | Minimum details & notes |
 | --- | --- | --- |
 | **Direct3D 12** | Windows 11 (`x64`) | Native DXIL via `dxc`, or runtime SPIR-V via SPIRV-Cross + `dxcompiler.dll`; optional WARP software adapter |
-| **Vulkan 1.3** | Windows 11 (`x64`), Linux (`x64`) | SPIR-V (cooked via Vulkan SDK `dxc` + `spirv-val`, or runtime SPIR-V); rejects layered Vulkan-on-D3D12 |
+| **Vulkan 1.3 / 1.4** | Windows 11 (`x64`), Linux (`x64`) | SPIR-V (cooked via Vulkan SDK `dxc` + `spirv-val`, or runtime SPIR-V); rejects layered Vulkan-on-D3D12 |
 | **Metal 4** | macOS 26+ (Apple silicon) | Packed metallib (`.pnms`) via `slangc` + `RachisShaderBinaryTool`, or runtime SPIR-V / MSL |
 
 Each row has been tested on GPU hardware. GitHub Actions has no GPU, so CI runs the Direct3D 12 tests on WARP and only the GPU-less tests for Vulkan and Metal. The rows list what was tested, not a minimum; see [Platforms](docs/platforms.md) for backend requirements and what older OS versions would need.
@@ -25,7 +25,7 @@ Each row has been tested on GPU hardware. GitHub Actions has no GPU, so CI runs 
 
 RachisRHI models a Vulkan 1.3–style explicit API (dynamic rendering, binding sets, and timeline synchronization) over all three backends. Cells marked *no native object* are state RachisRHI tracks itself.
 
-| RachisRHI | Direct3D 12 | Vulkan 1.3 | Metal 4 |
+| RachisRHI | Direct3D 12 | Vulkan 1.3 / 1.4 | Metal 4 |
 | --- | --- | --- | --- |
 | [`Device`](include/Rachis/Device.h) | `ID3D12Device` | `VkInstance` + `VkDevice` | `id<MTLDevice>` |
 | [`CommandBuffer`](include/Rachis/Command.h) | `ID3D12GraphicsCommandList` | `VkCommandBuffer` | `id<MTL4CommandBuffer>` |

@@ -216,6 +216,15 @@ namespace
                                                               VkPhysicalDeviceFeatures2* features)
     {
         recordFakeChainQuery(gFakeFeatureQueries, physical, features);
+        for (auto* next = static_cast<VkBaseOutStructure*>(features->pNext); next; next = next->pNext)
+        {
+            if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES)
+            {
+                auto* core = reinterpret_cast<VkPhysicalDeviceVulkan14Features*>(next);
+                core->maintenance5 = VK_TRUE;
+                core->dynamicRenderingLocalRead = VK_TRUE;
+            }
+        }
     }
 
     VKAPI_ATTR VkResult VKAPI_CALL fakeEnumerateDeviceExtensionProperties(VkPhysicalDevice,
@@ -228,7 +237,7 @@ namespace
     }
 
     [[nodiscard]] rachis::Result<std::vector<rachis::vulkan::VulkanPhysicalDeviceRecord>> discoverFakePhysicalDevices(
-        std::vector<FakePhysicalDevice> devices)
+        std::vector<FakePhysicalDevice> devices, rachis::VulkanInstanceReport instance = completeInstance())
     {
         gFakePhysicalDevices = std::move(devices);
         gFakePropertyQueries.clear();
@@ -241,7 +250,7 @@ namespace
         table.vkGetPhysicalDeviceFeatures2 = &fakeGetPhysicalDeviceFeatures2;
         table.vkEnumerateDeviceExtensionProperties = &fakeEnumerateDeviceExtensionProperties;
         auto records = rachis::vulkan::discoverVulkanPhysicalDevices(
-            reinterpret_cast<VkInstance>(std::uintptr_t{0x50}), table, completeInstance());
+            reinterpret_cast<VkInstance>(std::uintptr_t{0x50}), table, instance);
         gFakePhysicalDevices.clear();
         return records;
     }
@@ -271,7 +280,8 @@ namespace
         return gFakeInstanceVersionResult;
     }
 
-    [[nodiscard]] rachis::Status checkFakeLoaderVersion(std::uint32_t version, VkResult result = VK_SUCCESS)
+    [[nodiscard]] rachis::Result<std::uint32_t> checkFakeLoaderVersion(std::uint32_t version,
+                                                                       VkResult result = VK_SUCCESS)
     {
         gFakeInstanceVersion = version;
         gFakeInstanceVersionResult = result;
@@ -313,11 +323,43 @@ namespace
 
 } // namespace
 
+TEST_CASE("Vulkan 1.4 core queries require both instance and device support", "[size:small][rhi][vulkan][device]")
+{
+    for (const bool core14 : {false, true})
+    {
+        CAPTURE(core14);
+        auto instance = completeInstance();
+        instance.apiMinor = core14 ? 4 : 3;
+        const auto records = discoverFakePhysicalDevices(
+            {
+                FakePhysicalDevice{.handle = 1, .apiVersion = VK_API_VERSION_1_4},
+                FakePhysicalDevice{.handle = 2, .apiVersion = VK_API_VERSION_1_3},
+            },
+            instance);
+        REQUIRE(records.has_value());
+        REQUIRE(records->size() == 2);
+        for (std::size_t i = 0; i < records->size(); ++i)
+        {
+            const bool enabled = core14 && i == 0;
+            const auto& record = (*records)[i];
+            CHECK(record.apiVersion == (enabled ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3));
+            CHECK(record.maintenance5 == enabled);
+            CHECK(record.dynamicRenderingLocalRead == enabled);
+            CHECK(fakeChainQueried(
+                      gFakePropertyQueries, i + 1, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES) == enabled);
+            CHECK(fakeChainQueried(gFakeFeatureQueries, i + 1, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES) ==
+                  enabled);
+        }
+    }
+}
+
 TEST_CASE("Vulkan instance creation requires a loader that reports Vulkan 1.3", "[size:small][rhi][vulkan][device]")
 {
     CHECK(checkFakeLoaderVersion(VK_API_VERSION_1_3).has_value());
     CHECK(checkFakeLoaderVersion(VK_MAKE_API_VERSION(0, 1, 3, 296)).has_value());
-    CHECK(checkFakeLoaderVersion(VK_MAKE_API_VERSION(0, 1, 4, 0)).has_value());
+    CHECK(checkFakeLoaderVersion(VK_API_VERSION_1_3) == VK_API_VERSION_1_3);
+    CHECK(checkFakeLoaderVersion(VK_API_VERSION_1_4) == VK_API_VERSION_1_4);
+    CHECK(checkFakeLoaderVersion(VK_MAKE_API_VERSION(0, 1, 5, 1)) == VK_API_VERSION_1_4);
 
     const auto older = checkFakeLoaderVersion(VK_MAKE_API_VERSION(0, 1, 2, 198));
     REQUIRE_FALSE(older.has_value());

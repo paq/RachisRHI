@@ -274,7 +274,8 @@ namespace rachis::vulkan
                                         bool imageViewFormatReinterpretation = true,
                                         bool d3d12SharedHandles = false,
                                         std::optional<bool> sharedTextures = {},
-                                        bool colorInputAttachments = false);
+                                        bool colorInputAttachments = false,
+                                        std::uint32_t apiVersion = VK_API_VERSION_1_3);
         void waitOnAllCommandsBeforeBarriers(bool enabled) noexcept;
         [[nodiscard]] bool waitsOnAllCommandsBeforeBarriers() const noexcept;
         void enableConditionalRendering(bool enabled) noexcept;

@@ -910,20 +910,16 @@ namespace rachis::vulkan
         }
 
         [[nodiscard]] VulkanInstanceReport reportInstanceExtensions(
-            const std::vector<VkExtensionProperties>& extensions) noexcept
+            const std::vector<VkExtensionProperties>& extensions, std::uint32_t apiVersion) noexcept
         {
             VulkanInstanceReport report{};
+            report.apiMajor = static_cast<std::uint16_t>(VK_API_VERSION_MAJOR(apiVersion));
+            report.apiMinor = static_cast<std::uint16_t>(VK_API_VERSION_MINOR(apiVersion));
 #ifdef _WIN32
-            report.apiMajor = vulkanWindowsProfileApiMajor;
-            report.apiMinor = vulkanWindowsProfileApiMinor;
             report.khrWin32Surface = hasExtension(extensions, VK_KHR_WIN32_SURFACE_EXTENSION_NAME);
 #elifdef __APPLE__
-            report.apiMajor = vulkanMacosProfileApiMajor;
-            report.apiMinor = vulkanMacosProfileApiMinor;
             report.khrMetalSurface = hasExtension(extensions, "VK_EXT_metal_surface");
 #else
-            report.apiMajor = vulkanLinuxProfileApiMajor;
-            report.apiMinor = vulkanLinuxProfileApiMinor;
             report.khrWaylandSurface = hasExtension(extensions, "VK_KHR_wayland_surface");
             report.khrXcbSurface = hasExtension(extensions, "VK_KHR_xcb_surface");
 #endif
@@ -1059,7 +1055,7 @@ namespace rachis::vulkan
                 .applicationVersion = VK_MAKE_VERSION(0, 1, 0),
                 .pEngineName = desc.engineName.empty() ? nullptr : desc.engineName.c_str(),
                 .engineVersion = VK_MAKE_VERSION(0, 1, 0),
-                .apiVersion = VK_API_VERSION_1_3,
+                .apiVersion = VK_MAKE_API_VERSION(0, info.report.apiMajor, info.report.apiMinor, 0),
             };
             auto createInfo = VkInstanceCreateInfo{
                 .sType = VK_STRUCTURE_TYPE_INSTANCE_CREATE_INFO,
@@ -1108,7 +1104,7 @@ namespace rachis::vulkan
 
     } // namespace
 
-    Status checkVulkanInstanceVersion(PFN_vkEnumerateInstanceVersion enumerateInstanceVersion)
+    Result<std::uint32_t> checkVulkanInstanceVersion(PFN_vkEnumerateInstanceVersion enumerateInstanceVersion)
     {
         std::uint32_t version = VK_API_VERSION_1_0;
         if (enumerateInstanceVersion != nullptr)
@@ -1121,7 +1117,7 @@ namespace rachis::vulkan
         }
         if (supportsApiVersion(version, VK_API_VERSION_1_3))
         {
-            return {};
+            return supportsApiVersion(version, VK_API_VERSION_1_4) ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3;
         }
         std::ostringstream message;
         message << "The Vulkan loader reports instance version " << VK_API_VERSION_MAJOR(version) << '.'
@@ -1189,7 +1185,8 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(loader.error()));
         }
-        if (auto version = checkVulkanInstanceVersion(loader->vkEnumerateInstanceVersion); !version)
+        auto version = checkVulkanInstanceVersion(loader->vkEnumerateInstanceVersion);
+        if (!version)
         {
             return std::unexpected(std::move(version.error()));
         }
@@ -1205,7 +1202,7 @@ namespace rachis::vulkan
         }
 
         VulkanInstanceInfo info{};
-        info.report = reportInstanceExtensions(*extensions);
+        info.report = reportInstanceExtensions(*extensions, *version);
         info.debugUtils = hasExtension(*extensions, VK_EXT_DEBUG_UTILS_EXTENSION_NAME);
         info.validationRequested = desc.validation != ValidationLevel::disabled;
 
@@ -1351,6 +1348,7 @@ namespace rachis::vulkan
             VkPhysicalDeviceVulkan11Properties v11{};
             VkPhysicalDeviceVulkan12Properties v12{};
             VkPhysicalDeviceVulkan13Properties v13{};
+            VkPhysicalDeviceVulkan14Properties v14{};
         };
 
         void queryPropertyChain(const VulkanInstanceTable& instanceTable,
@@ -1378,6 +1376,10 @@ namespace rachis::vulkan
                 prependToChain(query, chain.v12, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_PROPERTIES);
                 prependToChain(query, chain.v13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_PROPERTIES);
             }
+            if (supportsApiVersion(apiVersion, VK_API_VERSION_1_4))
+            {
+                prependToChain(query, chain.v14, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES);
+            }
             instanceTable.vkGetPhysicalDeviceProperties2(physical, &query);
         }
 
@@ -1387,6 +1389,7 @@ namespace rachis::vulkan
             VkPhysicalDeviceVulkan11Features v11{};
             VkPhysicalDeviceVulkan12Features v12{};
             VkPhysicalDeviceVulkan13Features v13{};
+            VkPhysicalDeviceVulkan14Features v14{};
 #ifdef VK_KHR_fragment_shader_barycentric
             VkPhysicalDeviceFragmentShaderBarycentricFeaturesKHR fragmentBarycentric{};
 #endif
@@ -1397,6 +1400,7 @@ namespace rachis::vulkan
 
         void queryFeatureChain(const VulkanInstanceTable& instanceTable,
                                VkPhysicalDevice physical,
+                               std::uint32_t apiVersion,
                                PhysicalDeviceFeatureChain& chain) noexcept
         {
             VkPhysicalDeviceFeatures2 query{
@@ -1405,6 +1409,10 @@ namespace rachis::vulkan
                 .features = {},
             };
             prependToChain(query, chain.v13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
+            if (supportsApiVersion(apiVersion, VK_API_VERSION_1_4))
+            {
+                prependToChain(query, chain.v14, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
+            }
 #ifdef VK_KHR_fragment_shader_barycentric
             prependToChain(query,
                            chain.fragmentBarycentric,
@@ -1613,7 +1621,13 @@ namespace rachis::vulkan
                 record.fragmentShaderPixelInterlock = interlock.fragmentShaderPixelInterlock == VK_TRUE;
             }
 #endif
-            if (hasExtension(device.extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
+            const bool core14 = supportsApiVersion(record.apiVersion, VK_API_VERSION_1_4);
+            if (core14)
+            {
+                record.dynamicRenderingLocalRead = features.v14.dynamicRenderingLocalRead == VK_TRUE;
+                record.maintenance5 = features.v14.maintenance5 == VK_TRUE;
+            }
+            else if (hasExtension(device.extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
             {
                 const auto local = queryExtensionFeatures<VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR>(
                     device.instanceTable,
@@ -1621,9 +1635,8 @@ namespace rachis::vulkan
                     VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
                 record.dynamicRenderingLocalRead = local.dynamicRenderingLocalRead == VK_TRUE;
             }
-            record.maintenance5 = false;
 #ifdef VK_KHR_maintenance5
-            if (hasExtension(device.extensions, VK_KHR_MAINTENANCE_5_EXTENSION_NAME))
+            if (!core14 && hasExtension(device.extensions, VK_KHR_MAINTENANCE_5_EXTENSION_NAME))
             {
                 const auto maintenance5 = queryExtensionFeatures<VkPhysicalDeviceMaintenance5FeaturesKHR>(
                     device.instanceTable,
@@ -2258,7 +2271,7 @@ namespace rachis::vulkan
         }
 
         [[nodiscard]] Result<VulkanPhysicalDeviceRecord> describePhysicalDevice(
-            const VulkanInstanceTable& instanceTable, VkPhysicalDevice physical)
+            const VulkanInstanceTable& instanceTable, VkPhysicalDevice physical, std::uint32_t instanceVersion)
         {
             VulkanPhysicalDeviceRecord record{};
             record.physical = physical;
@@ -2266,7 +2279,8 @@ namespace rachis::vulkan
             instanceTable.vkGetPhysicalDeviceMemoryProperties(physical, &record.memory);
 
             PhysicalDevicePropertyChain properties{};
-            queryPropertyChain(instanceTable, physical, record.properties.apiVersion, properties);
+            record.apiVersion = std::min(instanceVersion, record.properties.apiVersion);
+            queryPropertyChain(instanceTable, physical, record.apiVersion, properties);
             record.maxBufferSize = properties.v13.maxBufferSize;
             recordDriverIdentity(record, properties.driver);
             const auto families = queueFamilyProperties(instanceTable, physical);
@@ -2281,7 +2295,7 @@ namespace rachis::vulkan
             }
 
             PhysicalDeviceFeatureChain features{};
-            queryFeatureChain(instanceTable, physical, features);
+            queryFeatureChain(instanceTable, physical, record.apiVersion, features);
             auto extensions = deviceExtensions(instanceTable, physical);
             if (!extensions)
             {
@@ -2330,7 +2344,7 @@ namespace rachis::vulkan
     Result<std::vector<VulkanPhysicalDeviceRecord>> discoverVulkanPhysicalDevices(
         VkInstance instance, const VulkanInstanceTable& instanceTable, const VulkanInstanceReport& instanceReport)
     {
-        static_cast<void>(instanceReport);
+        const auto instanceVersion = VK_MAKE_API_VERSION(0, instanceReport.apiMajor, instanceReport.apiMinor, 0);
         if (instance == VK_NULL_HANDLE || instanceTable.vkEnumeratePhysicalDevices == nullptr ||
             instanceTable.vkGetPhysicalDeviceProperties == nullptr ||
             instanceTable.vkGetPhysicalDeviceMemoryProperties == nullptr ||
@@ -2351,7 +2365,7 @@ namespace rachis::vulkan
         records.reserve(devices->size());
         for (auto* const physical : *devices)
         {
-            auto record = describePhysicalDevice(instanceTable, physical);
+            auto record = describePhysicalDevice(instanceTable, physical, instanceVersion);
             if (!record)
             {
                 return std::unexpected(std::move(record.error()));
@@ -2655,10 +2669,11 @@ namespace rachis::vulkan
 #ifdef VK_KHR_fragment_shader_barycentric
             appendIf(names, record.fragmentBarycentric, VK_KHR_FRAGMENT_SHADER_BARYCENTRIC_EXTENSION_NAME);
 #endif
-            appendIf(names, record.dynamicRenderingLocalRead, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
-#ifdef VK_KHR_maintenance5
-            appendIf(names, record.maintenance5, VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
-#endif
+            if (!supportsApiVersion(record.apiVersion, VK_API_VERSION_1_4))
+            {
+                appendIf(names, record.dynamicRenderingLocalRead, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME);
+                appendIf(names, record.maintenance5, VK_KHR_MAINTENANCE_5_EXTENSION_NAME);
+            }
             return names;
         }
 
@@ -2676,6 +2691,7 @@ namespace rachis::vulkan
             VkPhysicalDeviceVulkan11Features v11{};
             VkPhysicalDeviceVulkan12Features v12{};
             VkPhysicalDeviceVulkan13Features v13{};
+            VkPhysicalDeviceVulkan14Features v14{};
             VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR localRead{};
 #ifdef VK_KHR_maintenance5
             VkPhysicalDeviceMaintenance5FeaturesKHR maintenance5{};
@@ -2983,7 +2999,14 @@ namespace rachis::vulkan
             chain.v13.subgroupSizeControl = record.subgroupSizeControl ? VK_TRUE : VK_FALSE;
             chain.v13.computeFullSubgroups = record.subgroupSizeControl ? VK_TRUE : VK_FALSE;
             prependToChain(chain.features2, chain.v13, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES);
-            if (record.dynamicRenderingLocalRead)
+            const bool core14 = supportsApiVersion(record.apiVersion, VK_API_VERSION_1_4);
+            if (core14)
+            {
+                chain.v14.dynamicRenderingLocalRead = record.dynamicRenderingLocalRead ? VK_TRUE : VK_FALSE;
+                chain.v14.maintenance5 = record.maintenance5 ? VK_TRUE : VK_FALSE;
+                prependToChain(chain.features2, chain.v14, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
+            }
+            else if (record.dynamicRenderingLocalRead)
             {
                 chain.localRead.dynamicRenderingLocalRead = VK_TRUE;
                 prependToChain(chain.features2,
@@ -2991,7 +3014,7 @@ namespace rachis::vulkan
                                VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR);
             }
 #ifdef VK_KHR_maintenance5
-            if (record.maintenance5)
+            if (!core14 && record.maintenance5)
             {
                 chain.maintenance5.maintenance5 = VK_TRUE;
                 prependToChain(

@@ -426,7 +426,8 @@ namespace rachis::vulkan
                                                        record_.imageViewFormatReinterpretation,
                                                        record_.d3d12SharedHandles,
                                                        capabilities_.sharedTextureHandles,
-                                                       capabilities_.colorInputAttachments);
+                                                       capabilities_.colorInputAttachments,
+                                                       record_.apiVersion);
 #ifdef RACHIS_TESTING
         if (initialized)
         {

@@ -56,7 +56,7 @@ An installed Rachis package (`find_package(Rachis 0.8 CONFIG REQUIRED)`) exports
 | `Rachis::RHI` | Static library | C++23 core API (`rachis::`) and headers |
 | `Rachis::C` | Shared library | `rachis` C11 ABI library ([C ABI guide](c-abi.md)) |
 | `Rachis::RHID3D12` | Backend library | Direct3D 12 backend (present when built) |
-| `Rachis::RHIVulkan` | Backend library | Vulkan 1.3 backend (present when built) |
+| `Rachis::RHIVulkan` | Backend library | Vulkan 1.3 / 1.4 backend (present when built) |
 | `Rachis::RHIMetal` | Backend library | Metal backend (present when built) |
 | `Rachis::ShaderBinaryTool` | Host executable | Shader cooking tool invoked by `rachis_add_shader` |
 
@@ -429,7 +429,7 @@ Set `RenderingDesc::viewMask` (non-zero bitmask) when `DeviceCapabilities::multi
 
 ## Point lists
 
-Rasterized point lists render at a fixed **1 px** point size across all backends. On Vulkan without `VK_KHR_maintenance5`, any vertex shader rendered with a point-list topology must declare `[[vk::builtin("PointSize")]] float pointSize : PSIZE;` and assign `1.0`—otherwise pipeline creation fails with `ErrorCode::unsupported`.
+Rasterized point lists render at a fixed **1 px** point size across all backends. On Vulkan without the `maintenance5` feature (core 1.4 or `VK_KHR_maintenance5`), any vertex shader rendered with a point-list topology must declare `[[vk::builtin("PointSize")]] float pointSize : PSIZE;` and assign `1.0`—otherwise pipeline creation fails with `ErrorCode::unsupported`.
 
 ---
 

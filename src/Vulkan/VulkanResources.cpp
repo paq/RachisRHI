@@ -820,7 +820,8 @@ namespace rachis::vulkan
                                                bool imageViewFormatReinterpretation,
                                                bool d3d12SharedHandles,
                                                std::optional<bool> sharedTextures,
-                                               bool colorInputAttachments)
+                                               bool colorInputAttachments,
+                                               std::uint32_t apiVersion)
     {
         if (instance == VK_NULL_HANDLE || instanceTable == nullptr || physical == VK_NULL_HANDLE ||
             device == VK_NULL_HANDLE || table == nullptr || transferQueue == VK_NULL_HANDLE ||
@@ -843,7 +844,11 @@ namespace rachis::vulkan
         info.device = device;
         info.instance = instance;
         info.pVulkanFunctions = &functions;
-        info.vulkanApiVersion = VK_API_VERSION_1_3;
+#if VMA_VULKAN_VERSION >= 1004000
+        info.vulkanApiVersion = apiVersion;
+#else
+        info.vulkanApiVersion = std::min(apiVersion, VK_API_VERSION_1_3);
+#endif
         auto allocator = createAllocatorWithFeatureFallback(info, memoryBudget, memoryPriority);
         if (!allocator)
         {

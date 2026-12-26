@@ -23,8 +23,8 @@ This page describes the host platforms RachisRHI targets, optional feature avail
 | Host | Backend | Runtime requirement |
 | --- | --- | --- |
 | Windows 11 x64 | Direct3D 12 | Direct3D 12 adapter at feature level 12.0+ (or WARP software adapter) and DXGI 1.6 |
-| Windows 11 x64 | Vulkan 1.3 | Vulkan 1.3 loader (`vulkan-1.dll`) and a driver meeting the [Vulkan profile](#vulkan-profile) |
-| Linux x64 | Vulkan 1.3 | Vulkan 1.3 loader (`libvulkan.so.1`) and a driver meeting the [Vulkan profile](#vulkan-profile); presentation requires Wayland or XCB (offscreen work does not) |
+| Windows 11 x64 | Vulkan 1.3 / 1.4 | Vulkan 1.3 or newer loader (`vulkan-1.dll`) and a driver meeting the [Vulkan profile](#vulkan-profile) |
+| Linux x64 | Vulkan 1.3 / 1.4 | Vulkan 1.3 or newer loader (`libvulkan.so.1`) and a driver meeting the [Vulkan profile](#vulkan-profile); presentation requires Wayland or XCB (offscreen work does not) |
 | macOS 26.0+ (Apple silicon) | Metal 4 | GPU in `MTLGPUFamilyMetal4` (Intel Macs are rejected) |
 
 On macOS, RachisRHI records commands with the **Metal 4** command API and presents through an application-owned `CAMetalLayer`.
@@ -59,6 +59,8 @@ RachisRHI loads the Vulkan loader dynamically at run time rather than linking ag
 - Drivers layered on Direct3D 12 (such as Mesa Dozen) are rejected.
 - CPU implementations (`VK_PHYSICAL_DEVICE_TYPE_CPU`, such as lavapipe and SwiftShader) are rejected on every host. `enumerateAdapters(Backend::vulkan)` may still list them as `AdapterType::software`, but `createDevice` rejects them—even when requested explicitly via `DeviceDesc::adapterId`.
 
+The backend requests Vulkan 1.4 when the loader supports it and Vulkan 1.3 otherwise. Each adapter uses the lower of the requested instance version and its own API version. On Vulkan 1.4, the backend queries and enables `maintenance5` and `dynamicRenderingLocalRead` through core features. On 1.3, each feature requires its corresponding extension (`VK_KHR_maintenance5` or `VK_KHR_dynamic_rendering_local_read`). The shader cooking target remains `vulkan1.3` for compatibility across both paths.
+
 ### Required features, formats, and limits
 
 A Vulkan device must support Vulkan 1.3 with:
@@ -67,7 +69,7 @@ A Vulkan device must support Vulkan 1.3 with:
 - **Formats:** `RGBA8` and `BGRA8` (with their sRGB variants), `D32`, at least one packed depth-stencil format, `RGBA16F`, and `R32` unsigned.
 - **Minimum limits:** 2D images up to `8192` texels, `4` binding sets, `128` bytes of push constants, `8` color attachments, and `256` compute invocations per workgroup.
 
-When provided by the driver, RachisRHI also enables swapchain maintenance, present wait, device fault extensions, `VK_KHR_maintenance5`, and `shaderDrawParameters` (required by shader modules declaring SPIR-V `DrawParameters`, such as vertex shaders compiled via `rachis_add_shader` that read `SV_VertexID` or `SV_InstanceID`; see [Shaders](using.md#shaders)).
+When provided by the driver, RachisRHI also enables swapchain maintenance, present wait, device fault extensions, and `shaderDrawParameters` (required by shader modules declaring SPIR-V `DrawParameters`, such as vertex shaders compiled via `rachis_add_shader` that read `SV_VertexID` or `SV_InstanceID`; see [Shaders](using.md#shaders)).
 
 ### Native queue mapping
 

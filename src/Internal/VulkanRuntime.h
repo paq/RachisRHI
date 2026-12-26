@@ -114,6 +114,7 @@ namespace rachis::vulkan
     struct VulkanPhysicalDeviceRecord final
     {
         VkPhysicalDevice physical = VK_NULL_HANDLE;
+        std::uint32_t apiVersion = VK_API_VERSION_1_3;
         AdapterInfo adapter{};
         std::array<std::uint8_t, VK_UUID_SIZE> deviceUuid{};
         std::array<std::uint8_t, VK_LUID_SIZE> deviceLuid{};
@@ -238,7 +239,8 @@ namespace rachis::vulkan
         std::uint32_t maxDescriptorSetUpdateAfterBindStorageImages = 0;
     };
 
-    [[nodiscard]] Status checkVulkanInstanceVersion(PFN_vkEnumerateInstanceVersion enumerateInstanceVersion);
+    [[nodiscard]] Result<std::uint32_t> checkVulkanInstanceVersion(
+        PFN_vkEnumerateInstanceVersion enumerateInstanceVersion);
     [[nodiscard]] Result<VulkanInstanceInfo> createVulkanInstance(const DeviceDesc& desc);
 
     void loadVulkanDeviceTable(VolkDeviceTable& table,

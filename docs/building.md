@@ -107,7 +107,7 @@ CTest exposes each test's size and extra hardware/session dependencies as labels
 | Size label | Requirements |
 | --- | --- |
 | `size:small` | No GPU or device required; runs anywhere |
-| `size:medium` | Offscreen device per enabled backend: WARP for most D3D12 cases; a hardware Vulkan 1.3 driver (CPU implementations like lavapipe/SwiftShader are rejected; on Windows, reference desktop GPU optional features are also required); or Apple silicon for the single non-large Metal device test |
+| `size:medium` | Offscreen device per enabled backend: WARP for most D3D12 cases; a hardware Vulkan 1.3 or newer driver (CPU implementations like lavapipe/SwiftShader are rejected; on Windows, reference desktop GPU optional features are also required); or Apple silicon for the single non-large Metal device test |
 | `size:large` | Physical GPU or active window system (Metal has no software device, so almost all Metal device tests are `size:large`) |
 
 Some medium tests carry `requires:` labels (such as `requires:HardwareD3D12`, `requires:HardwareVulkan`, `requires:InteractiveDesktop`, `requires:Wayland`, `requires:X11`) and can be excluded with `-LE "requires:"`. However, not every hardware or desktop dependency is tagged—see [`tests/README.md`](../tests/README.md#requirements) for exact rules on skips vs failures.
@@ -221,7 +221,7 @@ If your parent project defines any of these targets **before** adding RachisRHI,
 
 | Target | Requirement |
 | --- | --- |
-| `Vulkan-Headers` | `VK_HEADER_VERSION` >= `296` (older versions fail configuration) |
+| `Vulkan-Headers` | `VK_HEADER_VERSION` >= `304` (Vulkan 1.4 headers) (older versions fail configuration) |
 | `volk` | Static library with `VOLK_STATIC_DEFINES` including `VK_ENABLE_BETA_EXTENSIONS` (plus `VK_USE_PLATFORM_WIN32_KHR` on Windows) |
 | `VulkanMemoryAllocator` | `3.2.1` or compatible `3.x` release |
 | `D3D12MemoryAllocator` | `3.2.0` or compatible `3.x` release |

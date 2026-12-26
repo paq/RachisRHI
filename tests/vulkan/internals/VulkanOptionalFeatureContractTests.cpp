@@ -1023,6 +1023,10 @@ namespace
         bool drawIndirectCount = false;
         bool maintenance4 = false;
         bool maintenance5 = false;
+        bool localRead = false;
+        bool core14 = false;
+        bool khrMaintenance5 = false;
+        bool khrLocalRead = false;
         bool conditionalRendering = false;
         bool shaderDrawParameters = false;
         bool presentIdFeature = false;
@@ -1129,7 +1133,22 @@ namespace
             else if (cursor->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MAINTENANCE_5_FEATURES_KHR)
             {
                 const auto* m5 = reinterpret_cast<const VkPhysicalDeviceMaintenance5FeaturesKHR*>(cursor);
+                gCapturedDeviceCreate->khrMaintenance5 = true;
                 gCapturedDeviceCreate->maintenance5 = m5->maintenance5 == VK_TRUE;
+            }
+            else if (cursor->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DYNAMIC_RENDERING_LOCAL_READ_FEATURES_KHR)
+            {
+                const auto* local =
+                    reinterpret_cast<const VkPhysicalDeviceDynamicRenderingLocalReadFeaturesKHR*>(cursor);
+                gCapturedDeviceCreate->khrLocalRead = true;
+                gCapturedDeviceCreate->localRead = local->dynamicRenderingLocalRead == VK_TRUE;
+            }
+            else if (cursor->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES)
+            {
+                const auto* core = reinterpret_cast<const VkPhysicalDeviceVulkan14Features*>(cursor);
+                gCapturedDeviceCreate->core14 = true;
+                gCapturedDeviceCreate->maintenance5 = core->maintenance5 == VK_TRUE;
+                gCapturedDeviceCreate->localRead = core->dynamicRenderingLocalRead == VK_TRUE;
             }
             else if (cursor->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_CONDITIONAL_RENDERING_FEATURES_EXT)
             {
@@ -1229,7 +1248,7 @@ TEST_CASE("createVulkanLogicalDevice enables present_id, present_wait, device_fa
     CHECK(publishedCaps.drawIndirectCount);
 }
 
-TEST_CASE("createVulkanLogicalDevice enables VK_KHR_maintenance5 only when the device provides it",
+TEST_CASE("createVulkanLogicalDevice uses exactly one path for Vulkan 1.4 promoted features",
           "[size:small][rhi][vulkan][device-create]")
 {
     rachis::vulkan::VulkanInstanceTable instanceTable{};
@@ -1237,7 +1256,7 @@ TEST_CASE("createVulkanLogicalDevice enables VK_KHR_maintenance5 only when the d
     instanceTable.vkCreateDevice = &mockCaptureCreateDevice;
     instanceTable.vkGetDeviceProcAddr = &mockCreateDeviceGetProcAddr;
 
-    const rachis::VulkanInstanceReport instanceReport{
+    rachis::VulkanInstanceReport instanceReport{
         .apiMajor = 1,
         .apiMinor = 3,
         .khrSurface = true,
@@ -1252,22 +1271,37 @@ TEST_CASE("createVulkanLogicalDevice enables VK_KHR_maintenance5 only when the d
     record.queues = {.graphics = 0, .compute = 0, .transfer = 0};
     gMockSupportMaintenance4 = true;
 
-    for (const bool maintenance5 : {true, false})
+    for (const bool core14 : {false, true})
     {
-        CAPTURE(maintenance5);
-        record.maintenance5 = maintenance5;
-        CapturedDeviceCreation captured;
-        gCapturedDeviceCreate = &captured;
-        rachis::vulkan::VulkanQueueHandles queues{};
-        const auto created =
-            rachis::vulkan::createVulkanLogicalDevice(instanceTable, record, instanceReport, queues, false);
-        gCapturedDeviceCreate = nullptr;
-        REQUIRE(created.has_value());
-        CHECK(queues.maintenance5Enabled == maintenance5);
-        CHECK(captured.maintenance5 == maintenance5);
-        CHECK(std::ranges::contains(captured.enabledExtensions,
-                                    std::string_view{VK_KHR_MAINTENANCE_5_EXTENSION_NAME}) == maintenance5);
-        CHECK(captured.maintenance4);
+        instanceReport.apiMinor = core14 ? 4 : 3;
+        record.report.apiMinor = instanceReport.apiMinor;
+        record.apiVersion = core14 ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3;
+        for (const bool maintenance5 : {true, false})
+        {
+            CAPTURE(core14, maintenance5);
+            record.dynamicRenderingLocalRead = !maintenance5;
+            record.maintenance5 = maintenance5;
+            CapturedDeviceCreation captured;
+            gCapturedDeviceCreate = &captured;
+            rachis::vulkan::VulkanQueueHandles queues{};
+            const auto created =
+                rachis::vulkan::createVulkanLogicalDevice(instanceTable, record, instanceReport, queues, false);
+            gCapturedDeviceCreate = nullptr;
+            REQUIRE(created.has_value());
+            CHECK(queues.maintenance5Enabled == maintenance5);
+            CHECK(captured.maintenance5 == maintenance5);
+            CHECK(std::ranges::contains(captured.enabledExtensions,
+                                        std::string_view{VK_KHR_MAINTENANCE_5_EXTENSION_NAME}) ==
+                  (!core14 && maintenance5));
+            CHECK(captured.core14 == core14);
+            CHECK(captured.localRead == !maintenance5);
+            CHECK(captured.khrMaintenance5 == (!core14 && maintenance5));
+            CHECK(captured.khrLocalRead == (!core14 && !maintenance5));
+            CHECK(std::ranges::contains(captured.enabledExtensions,
+                                        std::string_view{VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME}) ==
+                  (!core14 && !maintenance5));
+            CHECK(captured.maintenance4);
+        }
     }
 }
 
