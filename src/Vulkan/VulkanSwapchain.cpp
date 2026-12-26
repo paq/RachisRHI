@@ -1574,7 +1574,8 @@ namespace rachis::vulkan
                 image.presentInFlight = false;
             }
             record.lastPresentId = 0;
-            if (!record.cancelledAcquire && !record.unfencedQueueWork)
+            // Injected loss can retire an acquired image before a present fence covers its acquire wait.
+            if (!record.acquired && !record.cancelledAcquire && !record.unfencedQueueWork)
             {
                 return {};
             }

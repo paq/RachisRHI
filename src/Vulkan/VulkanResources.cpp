@@ -325,7 +325,9 @@ namespace rachis::vulkan
 #ifdef _WIN32
             return handle.isValid();
 #else
-            return handle.type == SharedHandleType::dmaBuf && handle.isValid();
+            // Reject closed descriptors before querying their memory properties through Vulkan.
+            return handle.type == SharedHandleType::dmaBuf && handle.isValid() &&
+                   ::fcntl(static_cast<int>(handle.value), F_GETFD) != -1;
 #endif
         }
 
