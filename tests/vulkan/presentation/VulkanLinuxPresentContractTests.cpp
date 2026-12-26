@@ -192,17 +192,16 @@ namespace
         return std::move(*capabilities);
     }
 
-    [[nodiscard]] bool isSrgb(rachis::Format format) noexcept
+    [[nodiscard]] std::optional<rachis::SurfaceFormat> firstReadbackFormat(
+        const rachis::SurfaceCapabilities& capabilities, bool srgb)
     {
-        return format == rachis::Format::bgra8UnormSrgb || format == rachis::Format::rgba8UnormSrgb;
-    }
-
-    [[nodiscard]] std::optional<rachis::SurfaceFormat> firstFormat(const rachis::SurfaceCapabilities& capabilities,
-                                                                   bool srgb)
-    {
+        // presentReadbackFrame reads one byte per channel. An SDR surface can also advertise FP16.
+        const auto bgra = srgb ? rachis::Format::bgra8UnormSrgb : rachis::Format::bgra8Unorm;
+        const auto rgba = srgb ? rachis::Format::rgba8UnormSrgb : rachis::Format::rgba8Unorm;
         for (const auto& format : capabilities.formats)
         {
-            if (format.colorSpace == rachis::SurfaceColorSpace::srgbNonlinear && isSrgb(format.format) == srgb)
+            if (format.colorSpace == rachis::SurfaceColorSpace::srgbNonlinear &&
+                (format.format == bgra || format.format == rgba))
             {
                 return format;
             }
@@ -652,7 +651,7 @@ namespace
         REQUIRE_FALSE(depth.has_value());
         CHECK(depth.error().code == rachis::ErrorCode::unsupported);
 
-        const auto linear = firstFormat(capabilities, false);
+        const auto linear = firstReadbackFormat(capabilities, false);
         REQUIRE(linear);
         const auto swapchain = requireSwapchain(device,
                                                 surface,
@@ -691,7 +690,7 @@ namespace
         REQUIRE(device.destroySwapchain(swapchain).has_value());
 
         std::string srgbLine = "srgb=unavailable";
-        if (const auto srgb = firstFormat(capabilities, true))
+        if (const auto srgb = firstReadbackFormat(capabilities, true))
         {
             const auto srgbSwapchain =
                 requireSwapchain(device,
@@ -891,7 +890,7 @@ namespace
         auto replacement = requireHardwareDevice(errors);
         const auto surface = requireSurface(replacement, host, "Linux WSI replacement device");
         const auto capabilities = requireCapabilities(replacement, surface);
-        const auto linear = firstFormat(capabilities, false);
+        const auto linear = firstReadbackFormat(capabilities, false);
         REQUIRE(linear);
         const auto swapchain = requireSwapchain(replacement,
                                                 surface,
