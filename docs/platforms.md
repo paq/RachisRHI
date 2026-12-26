@@ -70,6 +70,8 @@ The C++ API exposes three optional Vulkan 1.4 features. On Vulkan 1.3, use 16/32
 
 Run the Vulkan `[benchmark][transfer]` test to compare synchronous RGBA8 round trips. It alternates the two paths, discards three warm-ups per path and reports the median of 21 samples. Both paths include resource creation and destruction. The staged path allocates fresh buffers and waits for one submission per sample. This measures single-operation latency including test harness overhead. Batched transfers and reusable staging buffers have different costs.
 
+**Readback performance.** On Windows with an RTX 4080 and NVIDIA 621.14, the benchmark above at 1024 × 1024 in Debug with validation disabled took 299.27 ms for the host read alone on the default device-local, host-visible, coherent allocation without `HOST_CACHED`. Temporarily restricting the same image to host-visible, coherent, cached system memory reduced the read to 1.55 ms (21-sample medians, matching bytes). The complete cached round trip took 2.75 ms versus 2.67 ms for staging in that run. An independent optimized Vulkan-only test reproduced the slowdown inside `vkCopyImageToMemory`. These results are specific to this driver and memory configuration. Prefer staged readback for GPU-resident images on this configuration. Changing image placement can affect GPU sampling performance, which this benchmark does not measure.
+
 On Vulkan 1.4 devices with `maintenance6`, the backend uses `vkCmdBindDescriptorSets2` and `vkCmdPushConstants2` for graphics, compute, and ray tracing. Vulkan 1.3 devices use the original commands, as do devices without the feature or the corresponding entry point. Both paths use the same pipeline layouts and shader binaries.
 
 ### Required features, formats, and limits
