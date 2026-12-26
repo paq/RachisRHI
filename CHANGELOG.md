@@ -1,11 +1,19 @@
 # Changelog
 
-## Unreleased
+## 0.9.0
 
-- C ABI 9 exposes optional Vulkan 1.4 host texture uploads and readback, 8-bit indices, line rasterization and shader capabilities. Rebuild clients using earlier ABI 9 snapshots for the expanded device capabilities and graphics pipeline descriptors.
-
-- C ABI version 9 (`RACHIS_ABI_VERSION` 9, `librachis.so.9` / `librachis.9.dylib`): `RACHIS_BINDING_MULTISAMPLED_TEXTURE` and `RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD`.
-- Multisampled texture bindings: `BindingType::multisampledTexture` and `ShaderResourceType::multisampledTexture` bind sampled views of multisampled textures for per-sample loads (`Texture2DMS` / `Texture2DMSArray`, Metal `texture2d_ms` / `texture2d_ms_array`, SPIR-V sampled images with `MS = 1`) on Direct3D 12, Vulkan, and Metal. Shader reflection, generated binding layouts, and pipeline validation now keep them apart from `sampledTexture`, and binding sets reject a view whose sample count does not match its entry. `FormatFeature::multisampleLoad` reports the formats that support sampled multisampled textures, and Metal and Vulkan now reject cube, 3D, and storage views of multisampled textures as Direct3D 12 already did.
+- C ABI version 9 (`RACHIS_ABI_VERSION` 9, `librachis.so.9` / `librachis.9.dylib`):
+  - Multisampled texture bindings and format queries: `RACHIS_BINDING_MULTISAMPLED_TEXTURE` and `RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD`.
+  - Mipmap generation and sampler anisotropy: `rachis_command_generate_mipmaps` (`rachis_texture_mipmap_desc`), `rachis_sampler_desc::max_anisotropy`, and `rachis_device_capabilities::max_sampler_anisotropy`.
+  - Optional Vulkan 1.4 features: synchronous host texture upload and readback (`rachis_texture_create_with_data`, `rachis_texture_read_data`, `RACHIS_HOST_IMAGE_MEMORY_*`), 8-bit indices and strip restart (`RACHIS_INDEX_FORMAT_UINT8`, `RACHIS_STRIP_INDEX_UINT8`), line rasterization and stipple controls (`RACHIS_LINE_RASTERIZATION_*`, `line_rasterization_mode`, `line_stipple_*` on `rachis_graphics_pipeline_desc`), and device capability flags (`index_type_uint8`, `host_image_copy`, `rectangular_lines`, `bresenham_lines`, `smooth_lines`, `stippled_*_lines`, `shader_subgroup_rotate`, `shader_subgroup_rotate_clustered`, `shader_float_controls2`, `shader_expect_assume`).
+- Multisampled texture bindings: `BindingType::multisampledTexture` and `ShaderResourceType::multisampledTexture` bind sampled views of multisampled textures for per-sample loads (`Texture2DMS` / `Texture2DMSArray`, Metal `texture2d_ms` / `texture2d_ms_array`, SPIR-V sampled images with `MS = 1`) on Direct3D 12, Vulkan, and Metal. Shader reflection, generated binding layouts, and pipeline validation keep them apart from `sampledTexture`, and binding sets reject a view whose sample count does not match its entry. `FormatFeature::multisampleLoad` reports the formats that support sampled multisampled textures, and Metal and Vulkan reject cube, 3D, and storage views of multisampled textures as Direct3D 12 already did.
+- Vulkan 1.4 negotiation, optional features, and shader cooking:
+  - Negotiate Vulkan 1.4 core features (`maintenance5`, `dynamicRenderingLocalRead`, and `maintenance6` via `vkCmdBindDescriptorSets2` / `vkCmdPushConstants2` with replay-safe arguments) while falling back automatically to Vulkan 1.3.
+  - Expose optional Vulkan 1.4 features in the C++ API: synchronous host texture upload and readback (`Device::createTextureWithData`, `Device::readTextureData`, `HostImageMemory::deviceLocal` / `hostCached`, packed mip arrays, and staged readback for device-local images), `IndexFormat::uint8` (with `0xFF` strip restart), per-instance vertex divisors (`instanceStepRate > 1`), line rasterization and stipple state (`LineRasterizationMode`, `LineRasterizationState`), and shader capability flags (`shaderSubgroupRotate`, `shaderSubgroupRotateClustered`, `shaderFloatControls2`, `shaderExpectAssume`).
+  - Selectable SPIR-V cooking target via `RACHIS_SHADER_SPIRV_ENVIRONMENT` (`vulkan1.3` default or `vulkan1.4`, reflected in `spirv-val` validation and shader artifact keys).
+- Interop, presentation, backend fixes, and formal verification:
+  - **Vulkan / Direct3D 12 interop & Linux WSI:** reuse imported Direct3D 12 fences across overlapping waits, order Vulkan interop readbacks and bidirectional payload transfers on import-only drivers, reject closed DMA-BUFs, drain outstanding swapchain acquire waits, select byte-addressable RGBA8/BGRA8 formats for Linux WSI pixel checks, and add isolated Weston Wayland presentation testing.
+  - **Tests & Lean proofs:** expand explicit vertex-input and attachmentless pipeline coverage, update compressed array-layer view and Metal strip-restart / minimize-restore tests, and add Lean 4 proofs for minimal timeline wait counts, host completion queries, and observation models.
 
 ## 0.8.0
 

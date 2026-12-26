@@ -183,7 +183,7 @@ Each `rachis_mapped_range` is an `offset` from the start of the buffer (not of t
 
 ### Vulkan 1.4 optional features in ABI 9
 
-Recompile clients built with an earlier development snapshot of ABI 9. Both `rachis_device_capabilities` and `rachis_graphics_pipeline_desc` grew. Zero-initialize the structures and supply the current `struct_size`.
+Zero-initialize `rachis_device_capabilities` and `rachis_graphics_pipeline_desc` and supply the current `struct_size`.
 
 Check `host_image_copy` before using `rachis_texture_create_with_data`. Supply exactly four bytes per texel for single-sampled, non-transient 2D RGBA8 or BGRA8 (UNORM or sRGB) images. Pack the layers of each mip consecutively from mip 0 onward, without padding. Each dimension halves at each mip, rounding down to a minimum of one. The initial layout is `RACHIS_LAYOUT_COMMON`.
 

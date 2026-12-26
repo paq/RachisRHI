@@ -185,17 +185,17 @@ cmake --install out/build/windows-x64-both-product --config Release --prefix out
 ```
 
 - Debug static libraries carry a `d` suffix (e.g., `RachisRHId.lib`, `Rachis/volkd.lib`, `libRachisRHId.a`), allowing side-by-side installation. `find_package(Rachis)` selects the matching configuration (`RelWithDebInfo` and `MinSizeRel` use Release).
-- The C ABI shared library has no configuration suffix (`rachis.dll`, `librachis.8.8.0.dylib`), so installing Release last ensures the redistributable DLL remains in the prefix. `Rachis::C` does not depend on the C runtime configuration and works with either.
+- The C ABI shared library has no configuration suffix (`rachis.dll`, `librachis.9.9.0.dylib`), so installing Release last ensures the redistributable DLL remains in the prefix. `Rachis::C` does not depend on the C runtime configuration and works with either.
 
 ### C ABI library version
 
-The C ABI shared library is versioned from `RACHIS_ABI_VERSION` in `rachis.h` (`<abi>.<package minor>.<package patch>`), not the package major version. For package `0.8.0` and C ABI `8`:
+The C ABI shared library is versioned from `RACHIS_ABI_VERSION` in `rachis.h` (`<abi>.<package minor>.<package patch>`), not the package major version. For package `0.9.0` and C ABI `9`:
 
 | Host | Library artifacts |
 | --- | --- |
-| **Linux** | `librachis.so.8.8.0`, `SONAME` `librachis.so.8`, symlinks `librachis.so.8` and `librachis.so` |
-| **macOS** | `librachis.8.8.0.dylib`, install name `@rpath/librachis.8.dylib`, compatibility `8.0.0`, current `8.8.0`, symlinks `librachis.8.dylib` and `librachis.dylib` |
-| **Windows** | `rachis.dll` with image version `8.8` |
+| **Linux** | `librachis.so.9.9.0`, `SONAME` `librachis.so.9`, symlinks `librachis.so.9` and `librachis.so` |
+| **macOS** | `librachis.9.9.0.dylib`, install name `@rpath/librachis.9.dylib`, compatibility `9.0.0`, current `9.9.0`, symlinks `librachis.9.dylib` and `librachis.dylib` |
+| **Windows** | `rachis.dll` with image version `9.9` |
 
 Different C ABI versions produce distinct `SONAME`s and install names so the dynamic loader never binds an incompatible version.
 
@@ -239,6 +239,6 @@ If your parent project defines any of these targets **before** adding RachisRHI,
 
 On Windows and Linux, configure with `-DRACHIS_ENABLE_DLSS=ON` to download the pinned NVIDIA SDK and link NGX. The default is off. Windows builds use the DLL version of the MSVC runtime. The SDK supports x86-64 and ARM64.
 
-Set `DeviceDesc::enableDlss` and supply the application’s NGX project ID, engine type, engine version and writable UTF-8 data directory in `dlssProjectId`, `dlssEngineType`, `dlssEngineVersion` and `dlssDataPath`. The C descriptor exposes the corresponding snake-case fields in ABI version 9. After device creation, check `DeviceCapabilities::dlss` or `rachis_device_capabilities.dlss` to see whether NGX reports Super Resolution available on the selected device.
+Set `DeviceDesc::enableDlss` and supply the application’s NGX project ID, engine type, engine version and writable UTF-8 data directory in `dlssProjectId`, `dlssEngineType`, `dlssEngineVersion` and `dlssDataPath`. The C descriptor exposes the corresponding snake-case fields in ABI version 8. After device creation, check `DeviceCapabilities::dlss` or `rachis_device_capabilities.dlss` to see whether NGX reports Super Resolution available on the selected device.
 
 When packaging a DLSS application, copy the release runtime from the installed Rachis `bin` directory beside the executable: `nvngx_dlss.dll` on Windows or `libnvidia-ngx-dlss.so.310.9.16` on Linux. SDK integration alone leaves the device's `dlss` capability false until NGX initializes on a supported device.
