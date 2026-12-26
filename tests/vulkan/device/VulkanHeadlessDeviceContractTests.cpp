@@ -199,6 +199,12 @@ namespace
                 std::ranges::copy(fake->luid, id->deviceLUID);
                 id->deviceLUIDValid = fake->luidValid ? VK_TRUE : VK_FALSE;
             }
+            else if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES)
+            {
+                auto* core = reinterpret_cast<VkPhysicalDeviceVulkan14Properties*>(next);
+                core->maxVertexAttribDivisor = 17;
+                core->supportsNonZeroFirstInstance = VK_TRUE;
+            }
             else if (next->sType == VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_DRIVER_PROPERTIES)
             {
                 reinterpret_cast<VkPhysicalDeviceDriverProperties*>(next)->driverID = fake->driver;
@@ -223,6 +229,9 @@ namespace
                 auto* core = reinterpret_cast<VkPhysicalDeviceVulkan14Features*>(next);
                 core->maintenance5 = VK_TRUE;
                 core->maintenance6 = VK_TRUE;
+                core->indexTypeUint8 = VK_TRUE;
+                core->hostImageCopy = VK_TRUE;
+                core->vertexAttributeInstanceRateDivisor = VK_TRUE;
                 core->dynamicRenderingLocalRead = VK_TRUE;
             }
         }
@@ -346,6 +355,9 @@ TEST_CASE("Vulkan 1.4 core queries require both instance and device support", "[
             CHECK(record.apiVersion == (enabled ? VK_API_VERSION_1_4 : VK_API_VERSION_1_3));
             CHECK(record.maintenance5 == enabled);
             CHECK(record.maintenance6 == enabled);
+            CHECK(record.indexTypeUint8 == enabled);
+            CHECK(record.hostImageCopy == enabled);
+            CHECK(record.maxInstanceStepRate == (enabled ? 17U : 1U));
             CHECK(record.dynamicRenderingLocalRead == enabled);
             CHECK(fakeChainQueried(
                       gFakePropertyQueries, i + 1, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_PROPERTIES) == enabled);

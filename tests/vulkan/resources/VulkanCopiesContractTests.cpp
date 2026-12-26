@@ -195,6 +195,72 @@ TEST_CASE("Vulkan buffer-copy batches validate atomically and complete without i
     CHECK(diagnostics.corruptions == 0);
 }
 
+TEST_CASE("Vulkan host image copy initializes a texture before GPU readback",
+          "[size:medium][requires:HardwareVulkan][rhi][vulkan][transfer]")
+{
+    using namespace rachis;
+    auto device = createVulkanDevice();
+    if (test::skipWithoutCreatedDevice(device))
+        return;
+    const TextureDesc desc{.width = 3,
+                           .height = 2,
+                           .format = Format::rgba8Unorm,
+                           .usage = TextureUsage::copySource | TextureUsage::sampled};
+    std::array<std::byte, 24> bytes{};
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<std::byte>(i * 7);
+    auto texture = device->createTextureWithData(desc, bytes);
+    if (!test::requireCapabilities(*device).hostImageCopy)
+    {
+        REQUIRE_FALSE(texture);
+        CHECK(texture.error().code == ErrorCode::unsupported);
+        return;
+    }
+    REQUIRE(texture);
+    auto shortUpload = device->createTextureWithData(desc, std::span(bytes).first(23));
+    REQUIRE_FALSE(shortUpload);
+    CHECK(shortUpload.error().code == ErrorCode::invalidArgument);
+    auto readback = device->createBuffer(
+        {.size = bytes.size(), .usage = BufferUsage::copyDestination, .memoryType = MemoryType::readback});
+    REQUIRE(readback);
+    auto cmd = test::acquireCommandBuffer(*device, QueueType::graphics);
+    REQUIRE(cmd);
+    REQUIRE(device->textureBarrier(*cmd,
+                                   TextureBarrier{.texture = *texture,
+                                                  .stagesBefore = PipelineStage::all,
+                                                  .stagesAfter = PipelineStage::copy,
+                                                  .accessBefore = Access::common,
+                                                  .accessAfter = Access::copySource,
+                                                  .layoutBefore = TextureLayout::common,
+                                                  .layoutAfter = TextureLayout::copySource}));
+    auto sampledDesc = desc;
+    sampledDesc.usage = TextureUsage::sampled;
+    auto sampled = device->createTextureWithData(sampledDesc, bytes);
+    REQUIRE(sampled);
+    REQUIRE(device->textureBarrier(*cmd,
+                                   TextureBarrier{.texture = *sampled,
+                                                  .stagesBefore = PipelineStage::all,
+                                                  .stagesAfter = PipelineStage::all,
+                                                  .accessBefore = Access::common,
+                                                  .accessAfter = Access::shaderResource,
+                                                  .layoutBefore = TextureLayout::common,
+                                                  .layoutAfter = TextureLayout::shaderResource}));
+    const BufferTextureCopyRegion region{.extent = {3, 2, 1}};
+    REQUIRE(device->copyTextureToBuffer(*cmd, *texture, *readback, std::array{region}));
+    auto point = device->submit(std::move(*cmd));
+    if (!point)
+        UNSCOPED_INFO(point.error().message);
+    REQUIRE(point);
+    REQUIRE(device->wait(*point));
+    std::array<std::byte, 24> actual{};
+    REQUIRE(device->readBuffer(*readback, 0, actual));
+    CHECK(actual == bytes);
+    REQUIRE(device->destroyTexture(*sampled));
+    REQUIRE(device->destroyTexture(*texture));
+    REQUIRE(device->destroyBuffer(*readback));
+    CHECK(device->diagnosticCounts().errors == 0);
+}
+
 TEST_CASE("Vulkan layouts stay local until submission and preserve untouched subresources",
           "[size:medium][requires:HardwareVulkan][rhi][vulkan][transfer][layout]")
 {

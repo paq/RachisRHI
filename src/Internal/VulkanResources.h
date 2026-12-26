@@ -305,7 +305,8 @@ namespace rachis::vulkan
         [[nodiscard]] Status writeBuffer(BufferHandle buffer, std::uint64_t offset, std::span<const std::byte> data);
         [[nodiscard]] Status readBuffer(BufferHandle buffer, std::uint64_t offset, std::span<std::byte> destination);
         [[nodiscard]] Result<ResourceMemoryRequirements> queryTextureMemoryRequirements(const TextureDesc& desc) const;
-        [[nodiscard]] Result<TextureHandle> createTexture(const TextureDesc& desc);
+        [[nodiscard]] Result<TextureHandle> createTexture(const TextureDesc& desc,
+                                                          std::span<const std::byte> data = {});
         [[nodiscard]] Result<TextureHandle> createSharedTexture(const TextureDesc& desc);
         [[nodiscard]] Result<SharedHandle> exportSharedTexture(TextureHandle texture);
         [[nodiscard]] Result<TextureHandle> importSharedTexture(SharedHandleView handle, const TextureDesc& desc);
@@ -590,6 +591,7 @@ namespace rachis::vulkan
             VkImageLayout layout = VK_IMAGE_LAYOUT_UNDEFINED;
             std::shared_ptr<std::vector<VkImageLayout>> submittedLayouts;
             std::shared_ptr<std::vector<TextureLayout>> submittedPublicLayouts;
+            bool hostUploaded = false;
             VulkanSharingFamilies sharingFamilies{};
             bool alive = true;
             bool swapchainBorrowed = false;

@@ -475,6 +475,8 @@ namespace rachis
         bool dlss = false;
         bool bufferDeviceAddress = false;
         bool colorInputAttachments = false;
+        bool indexTypeUint8 = false;
+        bool hostImageCopy = false;
     };
 
     namespace detail
@@ -659,6 +661,9 @@ namespace rachis
                                                               const AccelerationStructureDeserializationDesc& desc);
         [[nodiscard]] Result<ResourceMemoryRequirements> queryTextureMemoryRequirements(const TextureDesc& desc) const;
         [[nodiscard]] Result<TextureHandle> createTexture(const TextureDesc& desc);
+        // Synchronous, tightly packed RGBA8/BGRA8 upload. The initial layout is common.
+        [[nodiscard]] Result<TextureHandle> createTextureWithData(const TextureDesc& desc,
+                                                                  std::span<const std::byte> data);
         [[nodiscard]] Result<TextureHandle> createPlacedTexture(const ResourcePlacement& placement,
                                                                 const TextureDesc& desc);
 

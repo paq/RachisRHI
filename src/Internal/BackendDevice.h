@@ -293,6 +293,11 @@ namespace rachis::detail
         [[nodiscard]] virtual Result<ResourceMemoryRequirements> queryTextureMemoryRequirements(
             const TextureDesc& desc) const = 0;
         [[nodiscard]] virtual Result<TextureHandle> createTexture(const TextureDesc& desc) = 0;
+        [[nodiscard]] virtual Result<TextureHandle> createTextureWithData(const TextureDesc&,
+                                                                          std::span<const std::byte>)
+        {
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "Host image copy is unavailable."});
+        }
         [[nodiscard]] virtual Result<TextureHandle> createPlacedTexture(const ResourcePlacement&, const TextureDesc&)
         {
             return std::unexpected(unsupportedOperation("createPlacedTexture"));

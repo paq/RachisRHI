@@ -1627,6 +1627,8 @@ namespace rachis::vulkan
                 record.dynamicRenderingLocalRead = features.v14.dynamicRenderingLocalRead == VK_TRUE;
                 record.maintenance5 = features.v14.maintenance5 == VK_TRUE;
                 record.maintenance6 = features.v14.maintenance6 == VK_TRUE;
+                record.indexTypeUint8 = features.v14.indexTypeUint8 == VK_TRUE;
+                record.hostImageCopy = features.v14.hostImageCopy == VK_TRUE;
             }
             else if (hasExtension(device.extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
             {
@@ -2313,6 +2315,9 @@ namespace rachis::vulkan
             record.independentResolveNone = properties.v12.independentResolveNone == VK_TRUE;
             record.independentResolve = properties.v12.independentResolve == VK_TRUE;
             recordUpdateAfterBindLimits(record, properties.v12);
+            // The RHI permits nonzero firstInstance on both direct and indirect draws.
+            if (features.v14.vertexAttributeInstanceRateDivisor && properties.v14.supportsNonZeroFirstInstance)
+                record.maxInstanceStepRate = std::max(1U, properties.v14.maxVertexAttribDivisor);
             recordCoreFeatures(record, features);
             record.maxMultiviewViewCount = record.multiview ? properties.v11.maxMultiviewViewCount : 0;
             recordOptionalExtensionSupport(record, device, features);
@@ -3006,6 +3011,9 @@ namespace rachis::vulkan
                 chain.v14.dynamicRenderingLocalRead = record.dynamicRenderingLocalRead ? VK_TRUE : VK_FALSE;
                 chain.v14.maintenance5 = record.maintenance5 ? VK_TRUE : VK_FALSE;
                 chain.v14.maintenance6 = record.maintenance6 ? VK_TRUE : VK_FALSE;
+                chain.v14.indexTypeUint8 = record.indexTypeUint8;
+                chain.v14.hostImageCopy = record.hostImageCopy;
+                chain.v14.vertexAttributeInstanceRateDivisor = record.maxInstanceStepRate > 1;
                 prependToChain(chain.features2, chain.v14, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
             }
             else if (record.dynamicRenderingLocalRead)
@@ -3491,7 +3499,7 @@ namespace rachis::vulkan
             const auto& limits = record.properties.limits;
             capabilities.vertexInput.maxBufferStride = limits.maxVertexInputBindingStride;
             capabilities.vertexInput.maxAttributeOffset = limits.maxVertexInputAttributeOffset;
-            capabilities.vertexInput.maxInstanceStepRate = 1;
+            capabilities.vertexInput.maxInstanceStepRate = record.maxInstanceStepRate;
             for (std::uint32_t index = 0; index < vertexFormatCount; ++index)
             {
                 const auto format = static_cast<VertexFormat>(index);
@@ -3538,6 +3546,8 @@ namespace rachis::vulkan
         capabilities.bufferDeviceAddress = record.bufferDeviceAddress;
         capabilities.dispatchIndirectCount = record.bufferDeviceAddress && record.shaderInt64;
         capabilities.indirectDraws = true;
+        capabilities.indexTypeUint8 = record.indexTypeUint8;
+        capabilities.hostImageCopy = record.hostImageCopy;
         capabilities.multiDrawIndirect = record.multiDrawIndirect;
         capabilities.drawIndirectCount = record.drawIndirectCount;
         capabilities.shaderDrawIndex = record.shaderDrawParameters;
@@ -3829,7 +3839,8 @@ namespace rachis::vulkan
     void loadVulkanDeviceTable(VolkDeviceTable& table,
                                VkDevice device,
                                PFN_vkGetDeviceProcAddr getDeviceProcAddr,
-                               bool maintenance6) noexcept
+                               bool maintenance6,
+                               bool hostImageCopy) noexcept
     {
         loadVulkanBasicDeviceTable(table, device, getDeviceProcAddr);
         if (device == VK_NULL_HANDLE || getDeviceProcAddr == nullptr)
@@ -3841,6 +3852,11 @@ namespace rachis::vulkan
     table.name = dispatch_detail::resolveVulkanProc<PFN_##name>(device, getDeviceProcAddr, #name)
 
 #if defined(VK_VERSION_1_0)
+        if (hostImageCopy)
+        {
+            RACHIS_LOAD_DEVICE_PROC(vkTransitionImageLayout);
+            RACHIS_LOAD_DEVICE_PROC(vkCopyMemoryToImage);
+        }
         if (maintenance6)
         {
             RACHIS_LOAD_DEVICE_PROC(vkCmdBindDescriptorSets2);

@@ -4242,7 +4242,8 @@ namespace rachis::vulkan
 
     } // namespace
 
-    Result<TextureHandle> VulkanResourceAllocator::createTexture(const TextureDesc& desc)
+    Result<TextureHandle> VulkanResourceAllocator::createTexture(const TextureDesc& desc,
+                                                                 std::span<const std::byte> data)
     {
         auto valid = validateTextureDesc(desc);
         if (!valid)
@@ -4269,6 +4270,15 @@ namespace rachis::vulkan
         if (!record.viewFormats.empty())
         {
             createInfo->pNext = &list;
+        }
+        if (!data.empty())
+        {
+            if (!table_->vkTransitionImageLayout || !table_->vkCopyMemoryToImage)
+                return std::unexpected(Error{ErrorCode::unsupported, 0, "Vulkan host image copy is unavailable."});
+            createInfo->usage |= VK_IMAGE_USAGE_HOST_TRANSFER_BIT;
+            if (auto limits = validateImageFormatLimits(*instanceTable_, physical_, *createInfo, nativeViewFormats);
+                !limits)
+                return std::unexpected(std::move(limits.error()));
         }
         auto allocationCreate = imageAllocationCreateInfo(
             *createInfo, MemoryType::deviceLocal, desc.residencyPriority, texturePoolClass(desc.usage));
@@ -4297,7 +4307,43 @@ namespace rachis::vulkan
                                 reinterpret_cast<std::uint64_t>(record.image),
                                 record.label.c_str());
         }
+        if (!data.empty())
+        {
+            const VkHostImageLayoutTransitionInfo transition{VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO,
+                                                             nullptr,
+                                                             record.image,
+                                                             VK_IMAGE_LAYOUT_UNDEFINED,
+                                                             VK_IMAGE_LAYOUT_GENERAL,
+                                                             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            const auto transitioned = table_->vkTransitionImageLayout(device_, 1, &transition);
+            if (transitioned != VK_SUCCESS)
+                return std::unexpected(
+                    makeVulkanError(vulkanResultErrorCode(transitioned), transitioned, "vkTransitionImageLayout"));
+            const VkMemoryToImageCopy region{VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY,
+                                             nullptr,
+                                             data.data(),
+                                             0,
+                                             0,
+                                             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
+                                             {},
+                                             createInfo->extent};
+            const VkCopyMemoryToImageInfo copy{VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO,
+                                               nullptr,
+                                               0,
+                                               record.image,
+                                               VK_IMAGE_LAYOUT_GENERAL,
+                                               1,
+                                               &region};
+            const auto copied = table_->vkCopyMemoryToImage(device_, &copy);
+            if (copied != VK_SUCCESS)
+                return std::unexpected(makeVulkanError(vulkanResultErrorCode(copied), copied, "vkCopyMemoryToImage"));
+            record.layout = VK_IMAGE_LAYOUT_GENERAL;
+            record.hostUploaded = true;
+        }
         record.submittedLayouts = makeSubmittedLayouts(record.desc, record.layout);
+        if (record.hostUploaded)
+            record.submittedPublicLayouts =
+                std::make_shared<std::vector<TextureLayout>>(record.submittedLayouts->size(), TextureLayout::common);
         const std::scoped_lock lock(mutex_);
         trackKeepAliveLocked(record.keepAlive);
         return publishTextureLocked(std::move(record));
@@ -5346,8 +5392,8 @@ namespace rachis::vulkan
 
         TextureViewRecord record{};
         record.texture = desc.texture;
-        record.shaderLayout =
-            shaderImageDescriptorLayout(texture->desc.usage, texture->shared || texture->swapchainBorrowed);
+        record.shaderLayout = shaderImageDescriptorLayout(
+            texture->desc.usage, texture->shared || texture->swapchainBorrowed || texture->hostUploaded);
         record.desc = desc;
         record.resolved = *resolved;
         record.label = std::string(desc.label);

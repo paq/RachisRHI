@@ -334,6 +334,7 @@ TEST_CASE("Vulkan offscreen rendering executes direct and indexed draws with Y-u
         std::array{-0.75F, -0.75F},
     };
     const std::array<std::uint16_t, 3> indices{0, 1, 2};
+    const std::array<std::uint8_t, 4> byteIndices{0, 0, 1, 2};
     auto vertexBuffer = device.createBuffer(rachis::BufferDesc{
         .size = sizeof(vertices),
         .usage = rachis::BufferUsage::vertex,
@@ -341,7 +342,7 @@ TEST_CASE("Vulkan offscreen rendering executes direct and indexed draws with Y-u
         .label = "Vulkan graphics contract vertices",
     });
     auto indexBuffer = device.createBuffer(rachis::BufferDesc{
-        .size = sizeof(indices),
+        .size = sizeof(indices) + sizeof(byteIndices),
         .usage = rachis::BufferUsage::index,
         .memoryType = rachis::MemoryType::upload,
         .label = "Vulkan graphics contract indices",
@@ -354,6 +355,7 @@ TEST_CASE("Vulkan offscreen rendering executes direct and indexed draws with Y-u
     REQUIRE(mappedIndices.has_value());
     std::memcpy(mappedVertices->data, vertices.data(), sizeof(vertices));
     std::memcpy(mappedIndices->data, indices.data(), sizeof(indices));
+    std::memcpy(mappedIndices->data + sizeof(indices), byteIndices.data(), sizeof(byteIndices));
     REQUIRE(device.unmapBuffer(*vertexBuffer).has_value());
     REQUIRE(device.unmapBuffer(*indexBuffer).has_value());
 
@@ -485,6 +487,18 @@ TEST_CASE("Vulkan offscreen rendering executes direct and indexed draws with Y-u
                             })
                 .has_value());
     REQUIRE(device.drawIndexed(*command, 3).has_value());
+    const auto byteBinding =
+        device.bindIndexBuffer(*command, *indexBuffer, rachis::IndexFormat::uint8, sizeof(indices) + 1);
+    if (rachis::test::requireCapabilities(device).indexTypeUint8)
+    {
+        REQUIRE(byteBinding);
+        REQUIRE(device.drawIndexed(*command, 3));
+    }
+    else
+    {
+        REQUIRE_FALSE(byteBinding);
+        CHECK(byteBinding.error().code == rachis::ErrorCode::unsupported);
+    }
     REQUIRE(device.endRendering(*command).has_value());
     CHECK_FALSE(device.endRendering(*command).has_value());
     REQUIRE(device
@@ -1195,6 +1209,20 @@ TEST_CASE("Vulkan vertex input rejects strides and offsets that break format ali
     const std::array packedAttributes{rachis::VertexAttribute{.format = rachis::VertexFormat::unorm8x2, .offset = 2}};
     const std::array packedLayouts{rachis::VertexBufferLayout{.stride = 4, .attributes = packedAttributes}};
     auto floatPipeline = device.createGraphicsPipeline(makeDesc(floatLayouts));
+    auto instanced = floatLayouts;
+    instanced[0].stepMode = rachis::VertexStepMode::instance;
+    instanced[0].instanceStepRate = 2;
+    auto divided = device.createGraphicsPipeline(makeDesc(instanced));
+    if (rachis::test::requireCapabilities(device).vertexInput.maxInstanceStepRate >= 2)
+    {
+        REQUIRE(divided);
+        REQUIRE(device.destroyPipeline(*divided));
+    }
+    else
+    {
+        REQUIRE_FALSE(divided);
+        CHECK(divided.error().code == rachis::ErrorCode::unsupported);
+    }
     auto packedPipeline = device.createGraphicsPipeline(makeDesc(packedLayouts));
     REQUIRE(floatPipeline.has_value());
     REQUIRE(packedPipeline.has_value());

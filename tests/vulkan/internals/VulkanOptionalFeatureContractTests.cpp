@@ -1026,6 +1026,9 @@ namespace
         bool localRead = false;
         bool core14 = false;
         bool maintenance6 = false;
+        bool indexTypeUint8 = false;
+        bool hostImageCopy = false;
+        bool divisor = false;
         bool khrMaintenance5 = false;
         bool khrLocalRead = false;
         bool conditionalRendering = false;
@@ -1149,6 +1152,9 @@ namespace
                 const auto* core = reinterpret_cast<const VkPhysicalDeviceVulkan14Features*>(cursor);
                 gCapturedDeviceCreate->core14 = true;
                 gCapturedDeviceCreate->maintenance6 = core->maintenance6 == VK_TRUE;
+                gCapturedDeviceCreate->indexTypeUint8 = core->indexTypeUint8 == VK_TRUE;
+                gCapturedDeviceCreate->hostImageCopy = core->hostImageCopy == VK_TRUE;
+                gCapturedDeviceCreate->divisor = core->vertexAttributeInstanceRateDivisor == VK_TRUE;
                 gCapturedDeviceCreate->maintenance5 = core->maintenance5 == VK_TRUE;
                 gCapturedDeviceCreate->localRead = core->dynamicRenderingLocalRead == VK_TRUE;
             }
@@ -1332,6 +1338,9 @@ TEST_CASE("createVulkanLogicalDevice uses exactly one path for Vulkan 1.4 promot
             CAPTURE(core14, maintenance5);
             record.dynamicRenderingLocalRead = !maintenance5;
             record.maintenance6 = core14 && !maintenance5;
+            record.indexTypeUint8 = core14 && maintenance5;
+            record.hostImageCopy = core14 && !maintenance5;
+            record.maxInstanceStepRate = core14 && maintenance5 ? 17U : 1U;
             record.maintenance5 = maintenance5;
             CapturedDeviceCreation captured;
             gCapturedDeviceCreate = &captured;
@@ -1347,6 +1356,9 @@ TEST_CASE("createVulkanLogicalDevice uses exactly one path for Vulkan 1.4 promot
                   (!core14 && maintenance5));
             CHECK(captured.core14 == core14);
             CHECK(captured.maintenance6 == record.maintenance6);
+            CHECK(captured.indexTypeUint8 == record.indexTypeUint8);
+            CHECK(captured.hostImageCopy == record.hostImageCopy);
+            CHECK(captured.divisor == (record.maxInstanceStepRate > 1));
             CHECK(captured.localRead == !maintenance5);
             CHECK(captured.khrMaintenance5 == (!core14 && maintenance5));
             CHECK(captured.khrLocalRead == (!core14 && !maintenance5));

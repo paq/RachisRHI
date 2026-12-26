@@ -1374,6 +1374,13 @@ namespace rachis::vulkan
         return observe(resources_.createTexture(desc));
     }
 
+    Result<TextureHandle> VulkanDevice::createTextureWithData(const TextureDesc& desc, std::span<const std::byte> data)
+    {
+        if (auto blocked = requireActive(); !blocked)
+            return std::unexpected(std::move(blocked.error()));
+        return observe(resources_.createTexture(desc, data));
+    }
+
     Result<TextureHandle> VulkanDevice::createSharedTexture(const TextureDesc& desc)
     {
         if (auto blocked = requireActive(); !blocked)

@@ -184,6 +184,7 @@ namespace rachis
     {
         uint16,
         uint32,
+        uint8,
     };
 
     enum class Format : std::uint8_t

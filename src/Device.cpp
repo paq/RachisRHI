@@ -1761,6 +1761,26 @@ namespace rachis
         });
     }
 
+    Result<TextureHandle> Device::createTextureWithData(const TextureDesc& desc, std::span<const std::byte> data)
+    {
+        return guardBadAlloc([&]() -> Result<TextureHandle> {
+            if (!backend_)
+                return std::unexpected(Error{ErrorCode::invalidState, 0, "Host upload requires a valid device."});
+            if (!backend_->capabilities().hostImageCopy)
+                return std::unexpected(Error{ErrorCode::unsupported, 0, "Host image copy is unavailable."});
+            if (desc.dimension != TextureDimension::texture2D || desc.mipLevels != 1 || desc.depthOrArrayLayers != 1 ||
+                desc.sampleCount != 1 || hasAny(desc.usage, TextureUsage::transientAttachment) ||
+                (desc.format != Format::rgba8Unorm && desc.format != Format::rgba8UnormSrgb &&
+                 desc.format != Format::bgra8Unorm && desc.format != Format::bgra8UnormSrgb))
+                return std::unexpected(
+                    Error{ErrorCode::unsupported, 0, "Host upload requires a single 2D RGBA8 or BGRA8 image."});
+            if (data.empty() || data.size() % 4 != 0 || data.size() / 4 != std::uint64_t(desc.width) * desc.height)
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument, 0, "Host upload requires exactly four bytes per texel."});
+            return backend_->createTextureWithData(desc, data);
+        });
+    }
+
     Result<TextureHandle> Device::createPlacedTexture(const ResourcePlacement& placement, const TextureDesc& desc)
     {
         return guardBadAlloc([&]() -> Result<TextureHandle> {
@@ -3703,6 +3723,8 @@ namespace rachis
             {
                 return valid;
             }
+            if (format == IndexFormat::uint8 && !backend_->capabilities().indexTypeUint8)
+                return std::unexpected(Error{ErrorCode::unsupported, 0, "8-bit index buffers are unavailable."});
             return backend_->bindIndexBuffer(*commandBuffer.backend_, buffer, format, offset);
         });
     }

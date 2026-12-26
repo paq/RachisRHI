@@ -2103,7 +2103,7 @@ namespace rachis::vulkan
         if (!commandBuffer.graphicsState().renderingOwner)
             return std::unexpected(
                 Error{ErrorCode::invalidState, 0, "Input buffers require a graphics rendering scope."});
-        if (format != IndexFormat::uint16 && format != IndexFormat::uint32)
+        if (format != IndexFormat::uint8 && format != IndexFormat::uint16 && format != IndexFormat::uint32)
         {
             return std::unexpected(Error{
                 ErrorCode::invalidArgument,
@@ -2116,7 +2116,9 @@ namespace rachis::vulkan
         {
             return std::unexpected(std::move(native.error()));
         }
-        const auto stride = format == IndexFormat::uint16 ? sizeof(std::uint16_t) : sizeof(std::uint32_t);
+        const auto stride = format == IndexFormat::uint8    ? 1U
+                            : format == IndexFormat::uint16 ? sizeof(std::uint16_t)
+                                                            : sizeof(std::uint32_t);
         if (!hasAny(native->desc.usage, BufferUsage::index) || offset >= native->desc.size ||
             ((native->desc.size - offset) < stride) || (offset % stride) != 0)
         {
@@ -2145,7 +2147,9 @@ namespace rachis::vulkan
         commandBuffer.native().emit(table_->vkCmdBindIndexBuffer,
                                     native->buffer,
                                     offset,
-                                    format == IndexFormat::uint16 ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32);
+                                    format == IndexFormat::uint8    ? VK_INDEX_TYPE_UINT8
+                                    : format == IndexFormat::uint16 ? VK_INDEX_TYPE_UINT16
+                                                                    : VK_INDEX_TYPE_UINT32);
         if (retained != nullptr)
         {
             retained->push_back(native->keepAlive);

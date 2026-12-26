@@ -61,6 +61,12 @@ RachisRHI loads the Vulkan loader dynamically at run time rather than linking ag
 
 The backend requests Vulkan 1.4 when the loader supports it and Vulkan 1.3 otherwise. Each adapter uses the lower of the requested instance version and its own API version. On Vulkan 1.4, the backend queries and enables `maintenance5` and `dynamicRenderingLocalRead` through core features. On 1.3, each feature requires its corresponding extension (`VK_KHR_maintenance5` or `VK_KHR_dynamic_rendering_local_read`). The shader cooking target remains `vulkan1.3` for compatibility across both paths.
 
+The C++ API exposes three optional Vulkan 1.4 features. On Vulkan 1.3, use 16/32-bit indices, an instance step rate of one, and staging-buffer uploads.
+
+- Check `DeviceCapabilities::indexTypeUint8` before binding `IndexFormat::uint8` or using it for strip restart (restart value `0xff`).
+- For per-instance vertex buffers, `instanceStepRate` can range from 1 through `vertexInput.maxInstanceStepRate`. Rates above one require support for nonzero first instance. A rate of two shares one element across two instances.
+- Check `DeviceCapabilities::hostImageCopy` before calling `Device::createTextureWithData`. Supply tightly packed RGBA8 or BGRA8 bytes (UNORM or sRGB) for a single non-transient, single-sampled 2D image with one layer and one mip. The upload completes before return. Transition from `TextureLayout::common` for the first GPU use. Individual format and usage combinations still need host transfer support.
+
 On Vulkan 1.4 devices with `maintenance6`, the backend uses `vkCmdBindDescriptorSets2` and `vkCmdPushConstants2` for graphics, compute, and ray tracing. Vulkan 1.3 devices use the original commands, as do devices without the feature or the corresponding entry point. Both paths use the same pipeline layouts and shader binaries.
 
 ### Required features, formats, and limits

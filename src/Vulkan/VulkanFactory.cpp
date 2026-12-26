@@ -221,7 +221,8 @@ namespace rachis::vulkan
         }
 
         VolkDeviceTable table{};
-        loadVulkanDeviceTable(table, *device, instance->table.vkGetDeviceProcAddr, selected->maintenance6);
+        loadVulkanDeviceTable(
+            table, *device, instance->table.vkGetDeviceProcAddr, selected->maintenance6, selected->hostImageCopy);
         const auto token = detail::deviceTokenSource().acquire();
         if (!token.has_value())
         {

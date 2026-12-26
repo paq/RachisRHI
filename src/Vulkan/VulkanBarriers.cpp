@@ -2149,7 +2149,8 @@ namespace rachis::vulkan
             resolved.native.push_back(nativeTextureBarrier(
                 barrier,
                 record->image,
-                shaderImageDescriptorLayout(record->desc.usage, record->shared || record->swapchainBorrowed),
+                shaderImageDescriptorLayout(record->desc.usage,
+                                            record->shared || record->swapchainBorrowed || record->hostUploaded),
                 hasAny(record->desc.usage, TextureUsage::inputAttachment),
                 *range,
                 support.stages,
@@ -2631,7 +2632,8 @@ namespace rachis::vulkan
         auto activate = textureAliasActivationBarrier(
             activation,
             after->image,
-            shaderImageDescriptorLayout(after->desc.usage, after->shared || after->swapchainBorrowed),
+            shaderImageDescriptorLayout(after->desc.usage,
+                                        after->shared || after->swapchainBorrowed || after->hostUploaded),
             hasAny(after->desc.usage, TextureUsage::inputAttachment),
             *afterRange,
             support.stages);

@@ -2256,8 +2256,9 @@ namespace rachis::vulkan
             {
                 return {};
             }
-            const bool validIndexFormat =
-                *stripIndexFormat == IndexFormat::uint16 || *stripIndexFormat == IndexFormat::uint32;
+            const bool validIndexFormat = *stripIndexFormat == IndexFormat::uint8 ||
+                                          *stripIndexFormat == IndexFormat::uint16 ||
+                                          *stripIndexFormat == IndexFormat::uint32;
             if (!isStripTopology(topology) || !validIndexFormat)
             {
                 return std::unexpected(Error{
@@ -2266,7 +2267,8 @@ namespace rachis::vulkan
                     "Primitive restart requires a strip topology and a valid index format.",
                 });
             }
-            if (!capabilities.primitiveRestart)
+            if (!capabilities.primitiveRestart ||
+                (*stripIndexFormat == IndexFormat::uint8 && !capabilities.indexTypeUint8))
             {
                 return std::unexpected(Error{
                     ErrorCode::unsupported,
@@ -2534,6 +2536,7 @@ namespace rachis::vulkan
     struct VulkanPipelineManager::VertexInputLayout final
     {
         std::vector<VkVertexInputBindingDescription> bindings;
+        std::vector<VkVertexInputBindingDivisorDescription> divisors;
         std::vector<VkVertexInputAttributeDescription> attributes;
         std::vector<std::uint32_t> declaredLocations;
         std::vector<std::uint32_t> strides;
@@ -2631,6 +2634,8 @@ namespace rachis::vulkan
                 .inputRate = buffer.stepMode == VertexStepMode::instance ? VK_VERTEX_INPUT_RATE_INSTANCE
                                                                          : VK_VERTEX_INPUT_RATE_VERTEX,
             });
+            if (buffer.instanceStepRate > 1)
+                layout.divisors.push_back({static_cast<std::uint32_t>(slot), buffer.instanceStepRate});
             layout.strides.push_back(buffer.stride);
             for (const auto& attribute : buffer.attributes)
             {
@@ -3101,7 +3106,15 @@ namespace rachis::vulkan
         const auto shaderStages = shaders.inPipelineOrder();
         const auto specializations = makeSpecializations(shaderStages);
         const auto stages = makeShaderStageCreateInfos(shaderStages, specializations);
-        const auto vertexInput = makeVertexInputState(vertexLayout.bindings, vertexLayout.attributes);
+        auto vertexInput = makeVertexInputState(vertexLayout.bindings, vertexLayout.attributes);
+        const VkPipelineVertexInputDivisorStateCreateInfo divisors{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_DIVISOR_STATE_CREATE_INFO,
+            .pNext = nullptr,
+            .vertexBindingDivisorCount = static_cast<std::uint32_t>(vertexLayout.divisors.size()),
+            .pVertexBindingDivisors = vertexLayout.divisors.data(),
+        };
+        if (!vertexLayout.divisors.empty())
+            vertexInput.pNext = &divisors;
         const auto inputAssembly = makeInputAssemblyState(desc.topology, desc.stripIndexFormat.has_value());
         const auto tessellation = makeTessellationState(desc.patchControlPoints);
         const bool usesTessellation = desc.hasHullShader && desc.hasDomainShader;
