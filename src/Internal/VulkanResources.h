@@ -353,6 +353,7 @@ namespace rachis::vulkan
             VkImageView view = VK_NULL_HANDLE;
             VkImageLayout shaderLayout = VK_IMAGE_LAYOUT_GENERAL;
             TextureViewUsage usage = TextureViewUsage::sampled;
+            std::uint32_t sampleCount = 1;
             std::shared_ptr<void> keepAlive;
             std::shared_ptr<VulkanSwapchainImageLease> swapchainLease;
         };

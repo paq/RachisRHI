@@ -3698,6 +3698,37 @@ namespace rachis::vulkan
             }
         }
 
+        // Reports multisampleLoad when a sampled attachment image of the format supports every multisampled count
+        // the format supports, so any multisampled texture of it may also be sampled.
+        void probeMultisampleLoad(FormatProperties& properties,
+                                  const VulkanInstanceTable& instanceTable,
+                                  VkPhysicalDevice physical,
+                                  VkFormat vk,
+                                  bool depth) noexcept
+        {
+            using Bits = std::underlying_type_t<SampleCountMask>;
+            const auto multisampled =
+                static_cast<Bits>(static_cast<Bits>(properties.sampleCounts) & ~static_cast<Bits>(SampleCountMask::x1));
+            const auto attachment = depth ? FormatFeature::depthStencilAttachment : FormatFeature::colorAttachment;
+            if (multisampled == 0 || !hasAll(properties.features, FormatFeature::sampled | attachment))
+            {
+                return;
+            }
+            VkImageFormatProperties image{};
+            const VkImageUsageFlags usage =
+                VK_IMAGE_USAGE_SAMPLED_BIT |
+                (depth ? VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT : VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+            if (instanceTable.vkGetPhysicalDeviceImageFormatProperties(
+                    physical, vk, VK_IMAGE_TYPE_2D, VK_IMAGE_TILING_OPTIMAL, usage, 0, &image) != VK_SUCCESS)
+            {
+                return;
+            }
+            if ((static_cast<Bits>(sampleMask(image.sampleCounts)) & multisampled) == multisampled)
+            {
+                properties.features |= FormatFeature::multisampleLoad;
+            }
+        }
+
         [[nodiscard]] bool hasReinterpretableViewFormat(Format format) noexcept
         {
             for (std::size_t raw = 1; raw < detail::formatCount; ++raw)
@@ -3759,6 +3790,7 @@ namespace rachis::vulkan
             properties.features |= FormatFeature::multisampleResolve;
             properties.colorResolveModes = ResolveModeMask::average;
         }
+        probeMultisampleLoad(properties, instanceTable, physical, vk, isDepthFormat(format));
         return properties;
     }
 

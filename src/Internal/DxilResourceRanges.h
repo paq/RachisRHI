@@ -27,6 +27,9 @@ namespace rachis::dxil_resources
     inline constexpr std::uint32_t dxilFirstUnorderedAccessType = 6;
     inline constexpr std::uint32_t dxilLastUnorderedAccessType = 9;
     inline constexpr std::uint32_t dxilUnboundedUpperBound = 0xFFFFFFFFU;
+    // DXIL resource kinds of Texture2DMS and Texture2DMSArray.
+    inline constexpr std::uint32_t dxilTexture2DMSKind = 3;
+    inline constexpr std::uint32_t dxilTexture2DMSArrayKind = 8;
 
     [[nodiscard]] inline std::expected<std::vector<DxilResourceRange>, std::string> dxilResourceRanges(
         std::span<const std::byte> container)

@@ -45,7 +45,8 @@ namespace rachis::vulkan
                    type == ShaderResourceType::accelerationStructure || type == ShaderResourceType::minMipFeedback ||
                    type == ShaderResourceType::mipRegionUsedFeedback ||
                    type == ShaderResourceType::uniformTexelBuffer || type == ShaderResourceType::storageTexelBuffer ||
-                   type == ShaderResourceType::combinedTextureSampler || type == ShaderResourceType::inputAttachment;
+                   type == ShaderResourceType::combinedTextureSampler || type == ShaderResourceType::inputAttachment ||
+                   type == ShaderResourceType::multisampledTexture;
         }
 
         [[nodiscard]] constexpr bool pushConstantRequirementsOverlap(
@@ -692,6 +693,7 @@ namespace rachis::vulkan
             std::uint32_t element = 0;
             std::uint32_t sampled = 0;
             std::uint32_t imageDimension = 0;
+            bool multisampled = false;
             std::uint32_t arrayLength = 1;
             std::uint32_t arrayLengthId = 0;
             std::uint32_t scalarBytes = 0;
@@ -1938,6 +1940,7 @@ namespace rachis::vulkan
                     if (wordCount >= 8)
                     {
                         type.imageDimension = words[3];
+                        type.multisampled = words[6] == 1;
                         type.sampled = words[7];
                     }
                 }
@@ -3242,7 +3245,9 @@ namespace rachis::vulkan
                 if (shape.element->imageDimension == 5)
                     return shape.element->sampled == 2 ? ShaderResourceType::storageTexelBuffer
                                                        : ShaderResourceType::uniformTexelBuffer;
-                return shape.element->sampled == 2 ? ShaderResourceType::storageTexture
+                if (shape.element->sampled == 2)
+                    return ShaderResourceType::storageTexture;
+                return shape.element->multisampled ? ShaderResourceType::multisampledTexture
                                                    : ShaderResourceType::sampledTexture;
             case TypeInfo::Kind::acceleration:
                 return ShaderResourceType::accelerationStructure;

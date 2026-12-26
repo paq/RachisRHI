@@ -135,6 +135,7 @@ namespace rachis
         storageTexelBuffer = static_cast<std::uint8_t>(BindingType::storageTexelBuffer),
         combinedTextureSampler,
         inputAttachment,
+        multisampledTexture,
     };
 
     struct ShaderBindingRequirement final

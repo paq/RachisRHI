@@ -330,6 +330,7 @@ namespace
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_VIEW_FORMAT_REINTERPRETATION) ==
                   bitsOf(rachis::FormatFeature::viewFormatReinterpretation));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_LOGIC_OPERATION) == bitsOf(rachis::FormatFeature::logicOperation));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD) == bitsOf(rachis::FormatFeature::multisampleLoad));
     static_assert(bitsOf(RACHIS_SAMPLE_COUNT_1_BIT) == bitsOf(rachis::SampleCountMask::x1));
     static_assert(bitsOf(RACHIS_SAMPLE_COUNT_2_BIT) == bitsOf(rachis::SampleCountMask::x2));
     static_assert(bitsOf(RACHIS_SAMPLE_COUNT_4_BIT) == bitsOf(rachis::SampleCountMask::x4));
@@ -392,6 +393,9 @@ namespace
     static_assert(bitsOf(RACHIS_BINDING_STORAGE_TEXEL_BUFFER) ==
                   bitsOf(rachis::ShaderResourceType::storageTexelBuffer));
     static_assert(bitsOf(RACHIS_BINDING_SAMPLER) == bitsOf(rachis::BindingType::sampler));
+    static_assert(bitsOf(RACHIS_BINDING_MULTISAMPLED_TEXTURE) == bitsOf(rachis::BindingType::multisampledTexture));
+    static_assert(bitsOf(RACHIS_BINDING_MULTISAMPLED_TEXTURE) ==
+                  bitsOf(rachis::ShaderResourceType::multisampledTexture));
     static_assert(bitsOf(RACHIS_BINDING_FLAG_PARTIALLY_BOUND) == bitsOf(rachis::BindingFlag::partiallyBound));
     static_assert(bitsOf(RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT) ==
                   bitsOf(rachis::BindingFlag::variableDescriptorCount));
@@ -599,7 +603,7 @@ namespace
     {
         return type <= RACHIS_BINDING_SAMPLER || type == RACHIS_BINDING_UNIFORM_TEXEL_BUFFER ||
                type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER || type == RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER ||
-               type == RACHIS_BINDING_INPUT_ATTACHMENT;
+               type == RACHIS_BINDING_INPUT_ATTACHMENT || type == RACHIS_BINDING_MULTISAMPLED_TEXTURE;
     }
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
