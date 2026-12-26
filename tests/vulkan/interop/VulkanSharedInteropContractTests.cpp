@@ -2255,11 +2255,11 @@ TEST_CASE("Vulkan and D3D12 share a buffer payload and GPU timeline on the same 
         return;
     auto fence = createSharedFence(vulkan);
     bool vulkanProduces = false;
-    SECTION("Vulkan exports the buffer")
+    SECTION("Vulkan produces the payload")
     {
         vulkanProduces = true;
     }
-    SECTION("D3D12 exports the buffer")
+    SECTION("D3D12 produces the payload")
     {
     }
     auto& producer = vulkanProduces ? vulkan : fence.device;
@@ -2268,12 +2268,28 @@ TEST_CASE("Vulkan and D3D12 share a buffer payload and GPU timeline on the same 
         .size = bufferSize,
         .usage = rachis::BufferUsage::copySource | rachis::BufferUsage::copyDestination,
     };
-    const auto shared = producer.createSharedBuffer(desc);
+    auto shared = producer.createSharedBuffer(desc);
     REQUIRE(shared);
     auto handle = producer.exportSharedBuffer(*shared);
     REQUIRE(handle);
-    if (handle->view().type != rachis::SharedHandleType::windowsD3D12)
-        SKIP("The adapter exports opaque Vulkan memory.");
+    if (vulkanProduces && handle->view().type == rachis::SharedHandleType::windowsNt)
+    {
+        // Some drivers can only import D3D12 resources. Keep Vulkan as the writer
+        // and exercise the native handle round trip through an imported allocation.
+        handle->reset();
+        REQUIRE(producer.destroyBuffer(*shared));
+        auto allocation = consumer.createSharedBuffer(desc);
+        REQUIRE(allocation);
+        auto native = consumer.exportSharedBuffer(*allocation);
+        REQUIRE(native);
+        shared = producer.importSharedBuffer(native->view(), desc);
+        REQUIRE(shared);
+        native->reset();
+        handle = producer.exportSharedBuffer(*shared);
+        REQUIRE(handle);
+        REQUIRE(consumer.destroyBuffer(*allocation));
+    }
+    REQUIRE(handle->view().type == rachis::SharedHandleType::windowsD3D12);
     auto imported = consumer.importSharedBuffer(handle->view(), desc);
     REQUIRE(imported);
     auto upload = producer.createBuffer(
@@ -2287,8 +2303,7 @@ TEST_CASE("Vulkan and D3D12 share a buffer payload and GPU timeline on the same 
     const auto point = copyBuffer(producer, *upload, *shared);
     auto exported = producer.exportTimelinePoint(point);
     REQUIRE(exported);
-    if (exported->handle.view().type != rachis::SharedHandleType::windowsD3D12)
-        SKIP("The adapter exports opaque Vulkan semaphores.");
+    // D3D12 can also open compatible NT timeline handles, as in the queue wait tests below.
     REQUIRE(consumer.enqueueSharedTimelineWait(rachis::QueueType::copy, exported->view()));
     REQUIRE(consumer.wait(copyBuffer(consumer, *imported, *readback)));
     requireReadback(consumer, *readback, 117);
