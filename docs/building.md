@@ -121,6 +121,9 @@ ctest --preset windows-x64-d3d12-small-medium -LE "requires:" --output-on-failur
 # Linux machine without a GPU (excludes Wayland/X11/hardware cases; remaining Vulkan cases skip):
 ctest --preset linux-x64-vulkan-small-medium -LE "requires:" --output-on-failure
 
+# Linux GPU over SSH or with a locked desktop (inside nix develop):
+tools/with-headless-wayland.sh out/build/linux-x64-vulkan/Debug/RachisRHITests "Vulkan Wayland presentation soak*"
+
 # macOS virtual machine whose GPU fails the Metal 4 profile (such as a GitHub-hosted runner):
 ctest --preset macos-arm64-metal-small-medium -LE hardware --output-on-failure
 

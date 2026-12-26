@@ -31,6 +31,7 @@
         pkgs.wayland
         pkgs.wayland-scanner
         pkgs.wayland-protocols
+        pkgs.weston
         pkgs.libxau
         pkgs.libxdmcp
         pkgs.libxcb
