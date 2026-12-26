@@ -21,7 +21,7 @@ extern "C"
 {
 #endif
 
-#define RACHIS_ABI_VERSION 8U
+#define RACHIS_ABI_VERSION 9U
 #define RACHIS_ERROR_MESSAGE_CAPACITY 256u
 #define RACHIS_MAX_SURFACE_FORMATS 16U
 #define RACHIS_MAX_VERTEX_BUFFERS 8U
@@ -659,7 +659,7 @@ extern "C"
         uint32_t max_vertex_buffer_stride;
         uint32_t max_vertex_attribute_offset;
         uint32_t max_vertex_instance_step_rate;
-        uint32_t reserved0;
+        uint32_t max_sampler_anisotropy;
         uint64_t max_storage_buffer_binding_size;
         uint64_t max_uniform_buffer_binding_size;
         uint64_t min_storage_buffer_offset_alignment;
@@ -1091,6 +1091,19 @@ extern "C"
         uint32_t reserved0;
     } rachis_texture_resolve_desc;
 
+    typedef struct rachis_texture_mipmap_desc
+    {
+        uint32_t struct_size;
+        uint32_t abi_version;
+        rachis_handle texture;
+        uint32_t first_mip_level;
+        uint32_t mip_level_count;
+        uint32_t first_array_layer;
+        uint32_t array_layer_count;
+        uint32_t base_layout;
+        uint32_t final_layout;
+    } rachis_texture_mipmap_desc;
+
     enum
     {
         RACHIS_UPSCALER_QUALITY_NATIVE = 0,
@@ -1156,7 +1169,7 @@ extern "C"
         uint32_t address_w;
         const char* label;
         uint32_t border_color;
-        uint32_t reserved0;
+        uint32_t max_anisotropy;
     } rachis_sampler_desc;
 
     typedef struct rachis_binding_set_desc
@@ -1577,6 +1590,10 @@ extern "C"
                                                             rachis_handle command,
                                                             const rachis_texture_resolve_desc* desc,
                                                             rachis_error* error);
+    RACHIS_API rachis_status rachis_command_generate_mipmaps(rachis_device* device,
+                                                             rachis_handle command,
+                                                             const rachis_texture_mipmap_desc* desc,
+                                                             rachis_error* error);
     RACHIS_API rachis_status rachis_device_adapter_info(rachis_device* device,
                                                         rachis_adapter_info* output,
                                                         rachis_error* error);

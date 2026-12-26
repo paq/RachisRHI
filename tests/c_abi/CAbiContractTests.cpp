@@ -3068,7 +3068,6 @@ TEST_CASE("C ABI reports mapping, vertex input, buffer binding, and swapchain vi
     CHECK(rachis_device_query_capabilities(device.get(), nullptr, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     CHECK(rachis_device_query_capabilities(device.get(), &capabilities, &error) == RACHIS_STATUS_ABI_MISMATCH);
     capabilities.struct_size = sizeof(capabilities);
-    capabilities.reserved0 = 7;
     capabilities.reserved1 = 7;
     requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
 
@@ -3101,7 +3100,12 @@ TEST_CASE("C ABI reports mapping, vertex input, buffer binding, and swapchain vi
     CHECK(capabilities.max_vertex_attributes <= RACHIS_MAX_VERTEX_ATTRIBUTES);
     CHECK(capabilities.max_vertex_buffer_stride >= 1);
     CHECK(capabilities.max_vertex_instance_step_rate >= 1);
-    CHECK(capabilities.reserved0 == 0);
+    CHECK(capabilities.max_sampler_anisotropy >= 1);
+    CHECK(capabilities.max_sampler_anisotropy <= 16);
+    if (RACHIS_SMOKE_BACKEND != RACHIS_BACKEND_VULKAN)
+    {
+        CHECK(capabilities.max_sampler_anisotropy == 16);
+    }
 
     CHECK(capabilities.swapchain_view_formats <= 1);
     CHECK(capabilities.reserved1 == 0);
@@ -4787,6 +4791,244 @@ TEST_CASE("C ABI clears a render target and reads it back through explicit barri
     CHECK(rachis_texture_view_destroy(device.get(), view, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
     requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
     requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+
+TEST_CASE("C ABI generates a mip chain on the GPU and reads every level back",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
+{
+    constexpr std::uint32_t baseSize = 8;
+    constexpr std::uint32_t mipLevels = 4;
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+
+    rachis_texture_desc textureDesc{};
+    textureDesc.struct_size = sizeof(textureDesc);
+    textureDesc.abi_version = RACHIS_ABI_VERSION;
+    textureDesc.dimension = RACHIS_TEXTURE_2D;
+    textureDesc.format = RACHIS_FORMAT_RGBA8_UNORM;
+    textureDesc.usage =
+        RACHIS_TEXTURE_SAMPLED | RACHIS_TEXTURE_STORAGE | RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION;
+    textureDesc.width = baseSize;
+    textureDesc.height = baseSize;
+    textureDesc.depth_or_array_layers = 1;
+    textureDesc.mip_levels = mipLevels;
+    textureDesc.sample_count = 1;
+    textureDesc.label = "C ABI mip chain";
+    rachis_handle texture = 0;
+    requireOk(rachis_texture_create(device.get(), &textureDesc, &texture, &error), error);
+    const auto unsampled = createTexture(device.get(),
+                                         RACHIS_FORMAT_RGBA8_UNORM,
+                                         baseSize,
+                                         baseSize,
+                                         RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_COPY_DESTINATION,
+                                         error);
+
+    const auto mipRegion = [](std::uint32_t mip) {
+        auto region = wholeTextureRegion(std::max(baseSize >> mip, 1U), std::max(baseSize >> mip, 1U));
+        region.mip_level = mip;
+        return region;
+    };
+    const auto queryLayout = [&](std::uint32_t mip) {
+        const auto region = mipRegion(mip);
+        rachis_texture_transfer_layout layout{};
+        layout.struct_size = sizeof(layout);
+        requireOk(rachis_texture_query_transfer_layout(device.get(), texture, &region, &layout, &error), error);
+        return layout;
+    };
+
+    const auto baseLayout = queryLayout(0);
+    std::vector<std::uint8_t> basePixels(static_cast<std::size_t>(baseLayout.required_buffer_size));
+    for (std::uint32_t y = 0; y < baseSize; ++y)
+    {
+        for (std::uint32_t x = 0; x < baseSize; ++x)
+        {
+            auto* pixel = basePixels.data() + static_cast<std::size_t>(y) * baseLayout.bytes_per_row +
+                          static_cast<std::size_t>(x) * 4;
+            pixel[0] = (x % 2 == 0) ? 255 : 0;
+            pixel[1] = (y % 2 == 0) ? 255 : 0;
+            pixel[2] = 200;
+            pixel[3] = 255;
+        }
+    }
+    const auto upload = createBuffer(
+        device.get(), baseLayout.required_buffer_size, RACHIS_BUFFER_COPY_SOURCE, RACHIS_MEMORY_UPLOAD, error);
+    requireOk(rachis_buffer_write(device.get(), upload, 0, basePixels.data(), basePixels.size(), &error), error);
+
+    std::array<rachis_texture_transfer_layout, mipLevels> layouts{};
+    std::array<rachis_handle, mipLevels> readbacks{};
+    for (std::uint32_t mip = 0; mip < mipLevels; ++mip)
+    {
+        layouts[mip] = queryLayout(mip);
+        readbacks[mip] = createBuffer(device.get(),
+                                      layouts[mip].required_buffer_size,
+                                      RACHIS_BUFFER_COPY_DESTINATION,
+                                      RACHIS_MEMORY_READBACK,
+                                      error);
+    }
+
+    rachis_handle pool = 0;
+    const auto command = acquireCommand(device.get(), RACHIS_QUEUE_GRAPHICS, pool, error);
+    auto toCopyDestination = textureBarrier(texture,
+                                            RACHIS_STAGE_ALL,
+                                            RACHIS_ACCESS_NONE,
+                                            RACHIS_LAYOUT_UNDEFINED,
+                                            RACHIS_STAGE_COPY,
+                                            RACHIS_ACCESS_COPY_DESTINATION,
+                                            RACHIS_LAYOUT_COPY_DESTINATION);
+    toCopyDestination.mip_level_count = 1;
+    requireOk(recordBarriers(device.get(), command, nullptr, 0, &toCopyDestination, 1, error), error);
+    auto uploadRegion = mipRegion(0);
+    uploadRegion.bytes_per_row = baseLayout.bytes_per_row;
+    requireOk(copyBufferTexture(device.get(), command, upload, texture, uploadRegion, true, error), error);
+
+    rachis_texture_mipmap_desc mipmaps{};
+    mipmaps.struct_size = sizeof(mipmaps);
+    mipmaps.abi_version = RACHIS_ABI_VERSION;
+    mipmaps.texture = texture;
+    mipmaps.first_mip_level = 0;
+    mipmaps.mip_level_count = RACHIS_REMAINING_SUBRESOURCES;
+    mipmaps.first_array_layer = 0;
+    mipmaps.array_layer_count = RACHIS_REMAINING_SUBRESOURCES;
+    mipmaps.base_layout = RACHIS_LAYOUT_COPY_DESTINATION;
+    mipmaps.final_layout = RACHIS_LAYOUT_COPY_SOURCE;
+
+    CHECK(rachis_command_generate_mipmaps(nullptr, command, &mipmaps, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, nullptr, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    auto invalid = mipmaps;
+    invalid.struct_size = sizeof(invalid) - 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_ABI_MISMATCH);
+    invalid = mipmaps;
+    invalid.abi_version = RACHIS_ABI_VERSION - 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_ABI_MISMATCH);
+    invalid = mipmaps;
+    invalid.final_layout = RACHIS_LAYOUT_RESOLVE_DESTINATION + 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.base_layout = RACHIS_LAYOUT_RESOLVE_DESTINATION + 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.texture = readbacks[0];
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.texture = unsampled;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.mip_level_count = 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.first_mip_level = mipLevels - 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.mip_level_count = mipLevels + 1;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = mipmaps;
+    invalid.base_layout = RACHIS_LAYOUT_UNDEFINED;
+    CHECK(rachis_command_generate_mipmaps(device.get(), command, &invalid, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+
+    requireOk(rachis_command_generate_mipmaps(device.get(), command, &mipmaps, &error), error);
+    for (std::uint32_t mip = 0; mip < mipLevels; ++mip)
+    {
+        auto region = mipRegion(mip);
+        region.bytes_per_row = layouts[mip].bytes_per_row;
+        requireOk(copyBufferTexture(device.get(), command, readbacks[mip], texture, region, false, error), error);
+    }
+    submitAndWait(device.get(), command, error);
+
+    const auto nearHalf = [](std::uint8_t value) { return value >= 125 && value <= 130; };
+    for (std::uint32_t mip = 0; mip < mipLevels; ++mip)
+    {
+        std::vector<std::uint8_t> pixels(static_cast<std::size_t>(layouts[mip].required_buffer_size));
+        requireOk(rachis_buffer_read(device.get(), readbacks[mip], 0, pixels.data(), pixels.size(), &error), error);
+        const auto size = std::max(baseSize >> mip, 1U);
+        for (std::uint32_t y = 0; y < size; ++y)
+        {
+            for (std::uint32_t x = 0; x < size; ++x)
+            {
+                const auto* pixel = pixels.data() + static_cast<std::size_t>(y) * layouts[mip].bytes_per_row +
+                                    static_cast<std::size_t>(x) * 4;
+                INFO("mip " << mip << " pixel " << x << "," << y << " = " << int{pixel[0]} << "," << int{pixel[1]}
+                            << "," << int{pixel[2]} << "," << int{pixel[3]});
+                if (mip == 0)
+                {
+                    CHECK(pixel[0] == ((x % 2 == 0) ? 255 : 0));
+                    CHECK(pixel[1] == ((y % 2 == 0) ? 255 : 0));
+                }
+                else
+                {
+                    CHECK(nearHalf(pixel[0]));
+                    CHECK(nearHalf(pixel[1]));
+                }
+                CHECK(nearByte(pixel[2], 200));
+                CHECK(pixel[3] == 255);
+            }
+        }
+    }
+
+    requireOk(rachis_command_pool_destroy(device.get(), pool, &error), error);
+    for (const auto readback : readbacks)
+    {
+        requireOk(rachis_buffer_destroy(device.get(), readback, &error), error);
+    }
+    requireOk(rachis_buffer_destroy(device.get(), upload, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), unsampled, &error), error);
+    requireOk(rachis_texture_destroy(device.get(), texture, &error), error);
+    requireNoValidationErrors(device.get(), error);
+}
+
+TEST_CASE("C ABI sampler max_anisotropy treats zero as off and clamps to the device limit",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
+{
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_device_capabilities capabilities{};
+    capabilities.struct_size = sizeof(capabilities);
+    requireOk(rachis_device_query_capabilities(device.get(), &capabilities, &error), error);
+    const auto limit = capabilities.max_sampler_anisotropy;
+    REQUIRE(limit >= 1);
+    REQUIRE(limit <= 16);
+
+    rachis_sampler_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.min_filter = RACHIS_FILTER_LINEAR;
+    desc.mag_filter = RACHIS_FILTER_LINEAR;
+    desc.mip_filter = RACHIS_MIP_FILTER_LINEAR;
+    desc.address_u = RACHIS_ADDRESS_REPEAT;
+    desc.address_v = RACHIS_ADDRESS_REPEAT;
+    desc.address_w = RACHIS_ADDRESS_REPEAT;
+    desc.label = "C ABI anisotropic sampler";
+
+    const std::array<std::uint32_t, 7> requests{
+        0, 1, 2, limit, limit + 1, 64, std::numeric_limits<std::uint32_t>::max()};
+    for (const auto request : requests)
+    {
+        INFO("max_anisotropy " << request);
+        desc.max_anisotropy = request;
+        rachis_handle sampler = 0;
+        requireOk(rachis_sampler_create(device.get(), &desc, &sampler, &error), error);
+        CHECK(sampler != 0);
+        requireOk(rachis_sampler_destroy(device.get(), sampler, &error), error);
+    }
+
+    desc.max_anisotropy = limit;
+    rachis_handle sampler = 7;
+    CHECK(rachis_sampler_create(device.get(), nullptr, &sampler, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(sampler == 0);
+    CHECK(rachis_sampler_create(device.get(), &desc, nullptr, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    auto invalid = desc;
+    invalid.struct_size = sizeof(invalid) - 1;
+    CHECK(rachis_sampler_create(device.get(), &invalid, &sampler, &error) == RACHIS_STATUS_ABI_MISMATCH);
+    invalid = desc;
+    invalid.abi_version = RACHIS_ABI_VERSION - 1;
+    CHECK(rachis_sampler_create(device.get(), &invalid, &sampler, &error) == RACHIS_STATUS_ABI_MISMATCH);
+    invalid = desc;
+    invalid.mip_filter = RACHIS_MIP_FILTER_LINEAR + 1;
+    CHECK(rachis_sampler_create(device.get(), &invalid, &sampler, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    invalid = desc;
+    invalid.min_filter = RACHIS_FILTER_LINEAR + 1;
+    CHECK(rachis_sampler_create(device.get(), &invalid, &sampler, &error) == RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(sampler == 0);
     requireNoValidationErrors(device.get(), error);
 }
 

@@ -92,6 +92,8 @@ Supported C ABI surface:
 - Buffer mapping, with flush and invalidate for mapped ranges
 - ABI 8 adds `resolve_view` and `resolve_mode` to render attachments and `resolve_aspect` to depth/stencil attachments. Leave the resolve view zero to disable the operation.
 - Transfer clears via `rachis_command_clear_texture` take a texture handle and aspect, mip and layer range in `rachis_texture_clear_desc`. Use the copy-destination layout. Initialize the descriptor size and ABI version, and specify a positive count or `RACHIS_REMAINING_SUBRESOURCES` for each range.
+- Mipmap generation via `rachis_command_generate_mipmaps` (`rachis_texture_mipmap_desc`)
+- Anisotropic filtering via `rachis_sampler_desc::max_anisotropy` (`0` and `1` disable it; larger values clamp to `rachis_device_capabilities::max_sampler_anisotropy`)
 - Buffer copies, bidirectional buffer-texture copies, buffer fills (`rachis_command_fill_buffer`), and storage-texture clears (`rachis_command_clear_storage_texture`)
 - Global, buffer, and texture barriers
 - Render passes with `load`, `clear`, or `discard` load ops and `store`
@@ -130,6 +132,7 @@ Supported C ABI surface:
 | `max_vertex_buffers`, `max_vertex_attributes` | Vertex buffer slots and vertex attributes one pipeline may use (at most `RACHIS_MAX_VERTEX_BUFFERS` and `RACHIS_MAX_VERTEX_ATTRIBUTES`) |
 | `max_vertex_buffer_stride`, `max_vertex_attribute_offset` | Largest `stride` and attribute `offset` in a vertex buffer layout |
 | `max_vertex_instance_step_rate` | Largest `instance_step_rate` (`1` on Vulkan) |
+| `max_sampler_anisotropy` | Largest effective `rachis_sampler_desc::max_anisotropy` (`16` on Metal and Direct3D 12, the device limit up to `16` on Vulkan) |
 | `max_storage_buffer_binding_size` | Largest `size`, in bytes, of a storage buffer binding |
 | `max_uniform_buffer_binding_size` | Largest `size`, in bytes, of a uniform buffer binding |
 | `min_storage_buffer_offset_alignment` | Minimum storage buffer binding `offset` alignment, in bytes |
