@@ -3856,6 +3856,7 @@ namespace rachis::vulkan
         {
             RACHIS_LOAD_DEVICE_PROC(vkTransitionImageLayout);
             RACHIS_LOAD_DEVICE_PROC(vkCopyMemoryToImage);
+            RACHIS_LOAD_DEVICE_PROC(vkCopyImageToMemory);
         }
         if (maintenance6)
         {

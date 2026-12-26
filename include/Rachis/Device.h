@@ -606,6 +606,8 @@ namespace rachis
         [[nodiscard]] Status invalidateMappedMemoryRanges(BufferHandle buffer,
                                                           std::span<const MappedMemoryRange> ranges);
         [[nodiscard]] Status writeBuffer(BufferHandle buffer, std::uint64_t offset, std::span<const std::byte> data);
+        // Wait for GPU completion first. All subresources must be common. Packed by mip, then layer.
+        [[nodiscard]] Status readTextureData(TextureHandle texture, std::span<std::byte> destination);
         [[nodiscard]] Status readBuffer(BufferHandle buffer, std::uint64_t offset, std::span<std::byte> destination);
         [[nodiscard]] Status copyBuffer(CommandBuffer& commandBuffer, const BufferCopy& copy);
         [[nodiscard]] Status copyBuffer(CommandBuffer& commandBuffer,

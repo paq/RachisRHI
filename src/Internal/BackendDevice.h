@@ -172,6 +172,10 @@ namespace rachis::detail
         [[nodiscard]] virtual Status writeBuffer(BufferHandle buffer,
                                                  std::uint64_t offset,
                                                  std::span<const std::byte> data) = 0;
+        [[nodiscard]] virtual Status readTextureData(TextureHandle, std::span<std::byte>)
+        {
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "Host image copy is unavailable."});
+        }
         [[nodiscard]] virtual Status readBuffer(BufferHandle buffer,
                                                 std::uint64_t offset,
                                                 std::span<std::byte> destination) = 0;

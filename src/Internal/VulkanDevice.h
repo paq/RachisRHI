@@ -146,6 +146,7 @@ namespace rachis::vulkan
         [[nodiscard]] Status writeBuffer(BufferHandle buffer,
                                          std::uint64_t offset,
                                          std::span<const std::byte> data) override;
+        [[nodiscard]] Status readTextureData(TextureHandle texture, std::span<std::byte> destination) override;
         [[nodiscard]] Status readBuffer(BufferHandle buffer,
                                         std::uint64_t offset,
                                         std::span<std::byte> destination) override;

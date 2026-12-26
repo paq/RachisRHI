@@ -4242,6 +4242,68 @@ namespace rachis::vulkan
 
     } // namespace
 
+    namespace
+    {
+        template<class Region, class Byte>
+        bool hostRegions(const TextureDesc& desc,
+                         std::span<Byte> bytes,
+                         VkStructureType type,
+                         std::vector<Region>& regions)
+        {
+            auto width = desc.width;
+            auto height = desc.height;
+            for (std::uint32_t mip = 0; mip < desc.mipLevels; ++mip)
+            {
+                const auto pixels = std::uint64_t(width) * height;
+                if (pixels > bytes.size() / 4 / desc.depthOrArrayLayers)
+                    return false;
+                regions.push_back(Region{type,
+                                         nullptr,
+                                         bytes.data(),
+                                         0,
+                                         0,
+                                         {VK_IMAGE_ASPECT_COLOR_BIT, mip, 0, desc.depthOrArrayLayers},
+                                         {},
+                                         {width, height, 1}});
+                bytes = bytes.subspan(static_cast<std::size_t>(pixels) * 4 * desc.depthOrArrayLayers);
+                width = std::max(1U, width / 2);
+                height = std::max(1U, height / 2);
+            }
+            return bytes.empty();
+        }
+    } // namespace
+
+    Status VulkanResourceAllocator::readTextureData(TextureHandle texture, std::span<std::byte> destination)
+    {
+        const std::scoped_lock lock(mutex_);
+        if (!table_->vkCopyImageToMemory)
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "Host image readback is unavailable."});
+        const auto* record = textures_.find(texture);
+        if (!record || !record->hostUploaded)
+            return std::unexpected(Error{ErrorCode::invalidArgument, 0, "Expected a live host-uploaded texture."});
+        const auto cells = std::size_t(record->desc.depthOrArrayLayers) * record->desc.mipLevels;
+        for (std::size_t i = 0; i < cells; ++i)
+            if ((*record->submittedPublicLayouts)[i] != TextureLayout::common ||
+                (*record->submittedLayouts)[i] != VK_IMAGE_LAYOUT_GENERAL)
+                return std::unexpected(
+                    Error{ErrorCode::invalidState, 0, "Host readback requires all subresources in common."});
+        std::vector<VkImageToMemoryCopy> regions;
+        if (!hostRegions(record->desc, destination, VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY, regions))
+            return std::unexpected(
+                Error{ErrorCode::invalidArgument, 0, "Expected tightly packed data for every mip and layer."});
+        const VkCopyImageToMemoryInfo copy{VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
+                                           nullptr,
+                                           0,
+                                           record->image,
+                                           VK_IMAGE_LAYOUT_GENERAL,
+                                           record->desc.mipLevels,
+                                           regions.data()};
+        const auto result = table_->vkCopyImageToMemory(device_, &copy);
+        if (result != VK_SUCCESS)
+            return std::unexpected(makeVulkanError(vulkanResultErrorCode(result), result, "vkCopyImageToMemory"));
+        return {};
+    }
+
     Result<TextureHandle> VulkanResourceAllocator::createTexture(const TextureDesc& desc,
                                                                  std::span<const std::byte> data)
     {
@@ -4271,9 +4333,13 @@ namespace rachis::vulkan
         {
             createInfo->pNext = &list;
         }
+        std::vector<VkMemoryToImageCopy> regions;
         if (!data.empty())
         {
-            if (!table_->vkTransitionImageLayout || !table_->vkCopyMemoryToImage)
+            if (!hostRegions(desc, data, VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY, regions))
+                return std::unexpected(
+                    Error{ErrorCode::invalidArgument, 0, "Expected tightly packed data for every mip and layer."});
+            if (!table_->vkTransitionImageLayout || !table_->vkCopyMemoryToImage || !table_->vkCopyImageToMemory)
                 return std::unexpected(Error{ErrorCode::unsupported, 0, "Vulkan host image copy is unavailable."});
             createInfo->usage |= VK_IMAGE_USAGE_HOST_TRANSFER_BIT;
             if (auto limits = validateImageFormatLimits(*instanceTable_, physical_, *createInfo, nativeViewFormats);
@@ -4309,31 +4375,24 @@ namespace rachis::vulkan
         }
         if (!data.empty())
         {
-            const VkHostImageLayoutTransitionInfo transition{VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO,
-                                                             nullptr,
-                                                             record.image,
-                                                             VK_IMAGE_LAYOUT_UNDEFINED,
-                                                             VK_IMAGE_LAYOUT_GENERAL,
-                                                             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1}};
+            const VkHostImageLayoutTransitionInfo transition{
+                VK_STRUCTURE_TYPE_HOST_IMAGE_LAYOUT_TRANSITION_INFO,
+                nullptr,
+                record.image,
+                VK_IMAGE_LAYOUT_UNDEFINED,
+                VK_IMAGE_LAYOUT_GENERAL,
+                {VK_IMAGE_ASPECT_COLOR_BIT, 0, desc.mipLevels, 0, desc.depthOrArrayLayers}};
             const auto transitioned = table_->vkTransitionImageLayout(device_, 1, &transition);
             if (transitioned != VK_SUCCESS)
                 return std::unexpected(
                     makeVulkanError(vulkanResultErrorCode(transitioned), transitioned, "vkTransitionImageLayout"));
-            const VkMemoryToImageCopy region{VK_STRUCTURE_TYPE_MEMORY_TO_IMAGE_COPY,
-                                             nullptr,
-                                             data.data(),
-                                             0,
-                                             0,
-                                             {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1},
-                                             {},
-                                             createInfo->extent};
             const VkCopyMemoryToImageInfo copy{VK_STRUCTURE_TYPE_COPY_MEMORY_TO_IMAGE_INFO,
                                                nullptr,
                                                0,
                                                record.image,
                                                VK_IMAGE_LAYOUT_GENERAL,
-                                               1,
-                                               &region};
+                                               desc.mipLevels,
+                                               regions.data()};
             const auto copied = table_->vkCopyMemoryToImage(device_, &copy);
             if (copied != VK_SUCCESS)
                 return std::unexpected(makeVulkanError(vulkanResultErrorCode(copied), copied, "vkCopyMemoryToImage"));

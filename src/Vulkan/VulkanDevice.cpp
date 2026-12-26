@@ -1351,6 +1351,13 @@ namespace rachis::vulkan
         return observe(resources_.writeBuffer(buffer, offset, data));
     }
 
+    Status VulkanDevice::readTextureData(TextureHandle texture, std::span<std::byte> destination)
+    {
+        if (auto blocked = requireActive(); !blocked)
+            return std::unexpected(std::move(blocked.error()));
+        return observe(resources_.readTextureData(texture, destination));
+    }
+
     Status VulkanDevice::readBuffer(BufferHandle buffer, std::uint64_t offset, std::span<std::byte> destination)
     {
         if (auto blocked = requireActive(); !blocked)

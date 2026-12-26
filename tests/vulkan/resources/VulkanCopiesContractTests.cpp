@@ -13,7 +13,9 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstring>
 #include <initializer_list>
 #include <span>
@@ -255,10 +257,121 @@ TEST_CASE("Vulkan host image copy initializes a texture before GPU readback",
     std::array<std::byte, 24> actual{};
     REQUIRE(device->readBuffer(*readback, 0, actual));
     CHECK(actual == bytes);
+    auto wrongLayout = device->readTextureData(*texture, actual);
+    REQUIRE_FALSE(wrongLayout);
+    CHECK(wrongLayout.error().code == ErrorCode::invalidState);
+    TextureDesc arrayDesc = desc;
+    arrayDesc.width = 5;
+    arrayDesc.height = 3;
+    arrayDesc.depthOrArrayLayers = 3;
+    arrayDesc.mipLevels = 3;
+    std::array<std::byte, (15 + 2 + 1) * 3 * 4> packed{};
+    for (std::size_t i = 0; i < packed.size(); ++i)
+        packed[i] = sourceValue(i);
+    REQUIRE_FALSE(device->createTextureWithData(arrayDesc, std::span(packed).subspan(4)));
+    auto arrayTexture = device->createTextureWithData(arrayDesc, packed);
+    REQUIRE(arrayTexture);
+    decltype(packed) result{};
+    REQUIRE_FALSE(device->readTextureData(*arrayTexture, std::span(result).subspan(4)));
+    REQUIRE(device->readTextureData(*arrayTexture, result));
+    CHECK(result == packed);
+    REQUIRE(device->destroyTexture(*arrayTexture));
+    REQUIRE_FALSE(device->readTextureData(*arrayTexture, result));
     REQUIRE(device->destroyTexture(*sampled));
     REQUIRE(device->destroyTexture(*texture));
     REQUIRE(device->destroyBuffer(*readback));
     CHECK(device->diagnosticCounts().errors == 0);
+}
+
+TEST_CASE("Vulkan host and staged texture round trip timings",
+          "[size:large][requires:HardwareVulkan][rhi][vulkan][transfer][benchmark]")
+{
+    using namespace rachis;
+    auto options = vulkanDesc();
+    options.validation = ValidationLevel::disabled;
+    auto device = createDevice(options);
+    if (test::skipWithoutCreatedDevice(device))
+        return;
+    if (!test::requireCapabilities(*device).hostImageCopy)
+        SKIP("Host image copy unavailable");
+    for (const auto side : {64U, 1024U, 2048U})
+    {
+        const TextureDesc desc{.width = side,
+                               .height = side,
+                               .format = Format::rgba8Unorm,
+                               .usage = TextureUsage::copySource | TextureUsage::copyDestination};
+        std::vector<std::byte> bytes(side * side * 4);
+        for (std::size_t i = 0; i < bytes.size(); ++i)
+            bytes[i] = sourceValue(i);
+        auto output = bytes;
+        const std::array regions{BufferTextureCopyRegion{.extent = {side, side, 1}}};
+        std::array<std::array<double, 21>, 4> times{};
+        for (int iteration = -3; iteration < 21; ++iteration)
+        {
+            for (int pass = 0; pass < 2; ++pass)
+            {
+                const int staged = (iteration + 3 + pass) % 2;
+                std::memset(output.data(), 0, output.size());
+                const auto start = std::chrono::steady_clock::now();
+                auto image = staged ? device->createTexture(desc) : device->createTextureWithData(desc, bytes);
+                REQUIRE(image);
+                if (staged)
+                {
+                    auto src = device->createBuffer(
+                        {.size = bytes.size(), .usage = BufferUsage::copySource, .memoryType = MemoryType::upload});
+                    auto dst = device->createBuffer({.size = bytes.size(),
+                                                     .usage = BufferUsage::copyDestination,
+                                                     .memoryType = MemoryType::readback});
+                    REQUIRE(src);
+                    REQUIRE(dst);
+                    REQUIRE(device->writeBuffer(*src, 0, bytes));
+                    auto cmd = test::acquireCommandBuffer(*device, QueueType::graphics);
+                    REQUIRE(cmd);
+                    REQUIRE(device->textureBarrier(*cmd,
+                                                   TextureBarrier{.texture = *image,
+                                                                  .stagesAfter = PipelineStage::copy,
+                                                                  .accessAfter = Access::copyDestination,
+                                                                  .layoutAfter = TextureLayout::copyDestination}));
+                    REQUIRE(device->copyBufferToTexture(*cmd, *src, *image, regions));
+                    REQUIRE(device->textureBarrier(*cmd,
+                                                   TextureBarrier{.texture = *image,
+                                                                  .stagesBefore = PipelineStage::copy,
+                                                                  .stagesAfter = PipelineStage::copy,
+                                                                  .accessBefore = Access::copyDestination,
+                                                                  .accessAfter = Access::copySource,
+                                                                  .layoutBefore = TextureLayout::copyDestination,
+                                                                  .layoutAfter = TextureLayout::copySource}));
+                    REQUIRE(device->copyTextureToBuffer(*cmd, *image, *dst, regions));
+                    auto point = device->submit(std::move(*cmd));
+                    REQUIRE(point);
+                    REQUIRE(device->wait(*point));
+                    REQUIRE(device->readBuffer(*dst, 0, output));
+                    REQUIRE(device->destroyBuffer(*src));
+                    REQUIRE(device->destroyBuffer(*dst));
+                }
+                else
+                {
+                    const auto uploaded = std::chrono::steady_clock::now();
+                    REQUIRE(device->readTextureData(*image, output));
+                    const auto read = std::chrono::steady_clock::now();
+                    if (iteration >= 0)
+                    {
+                        times[2][iteration] = std::chrono::duration<double, std::micro>(uploaded - start).count();
+                        times[3][iteration] = std::chrono::duration<double, std::micro>(read - uploaded).count();
+                    }
+                }
+                REQUIRE(device->destroyTexture(*image));
+                const auto elapsed = std::chrono::steady_clock::now() - start;
+                if (iteration >= 0)
+                    times[staged][iteration] = std::chrono::duration<double, std::micro>(elapsed).count();
+                REQUIRE(std::memcmp(output.data(), bytes.data(), bytes.size()) == 0);
+            }
+        }
+        for (auto& samples : times)
+            std::ranges::sort(samples);
+        std::printf("%u RGBA8 median round trip (us): host %.2f, staged %.2f\n", side, times[0][10], times[1][10]);
+        std::printf("Host create + upload %.2f us, read %.2f us\n", times[2][10], times[3][10]);
+    }
 }
 
 TEST_CASE("Vulkan layouts stay local until submission and preserve untouched subresources",
