@@ -303,11 +303,14 @@ namespace rachis::vulkan
         [[nodiscard]] Status invalidateMappedMemoryRanges(BufferHandle buffer,
                                                           std::span<const MappedMemoryRange> ranges);
         [[nodiscard]] Status writeBuffer(BufferHandle buffer, std::uint64_t offset, std::span<const std::byte> data);
-        [[nodiscard]] Status readTextureData(TextureHandle texture, std::span<std::byte> destination);
+        [[nodiscard]] Status readOrPlanTextureReadback(TextureHandle texture,
+                                                       std::span<std::byte> destination,
+                                                       std::vector<BufferTextureCopyRegion>& staging);
         [[nodiscard]] Status readBuffer(BufferHandle buffer, std::uint64_t offset, std::span<std::byte> destination);
         [[nodiscard]] Result<ResourceMemoryRequirements> queryTextureMemoryRequirements(const TextureDesc& desc) const;
         [[nodiscard]] Result<TextureHandle> createTexture(const TextureDesc& desc,
-                                                          std::span<const std::byte> data = {});
+                                                          std::span<const std::byte> data = {},
+                                                          HostImageMemory memory = HostImageMemory::deviceLocal);
         [[nodiscard]] Result<TextureHandle> createSharedTexture(const TextureDesc& desc);
         [[nodiscard]] Result<SharedHandle> exportSharedTexture(TextureHandle texture);
         [[nodiscard]] Result<TextureHandle> importSharedTexture(SharedHandleView handle, const TextureDesc& desc);
@@ -593,6 +596,7 @@ namespace rachis::vulkan
             std::shared_ptr<std::vector<VkImageLayout>> submittedLayouts;
             std::shared_ptr<std::vector<TextureLayout>> submittedPublicLayouts;
             bool hostUploaded = false;
+            bool hostCached = false;
             VulkanSharingFamilies sharingFamilies{};
             bool alive = true;
             bool swapchainBorrowed = false;

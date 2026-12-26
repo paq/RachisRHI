@@ -4273,7 +4273,9 @@ namespace rachis::vulkan
         }
     } // namespace
 
-    Status VulkanResourceAllocator::readTextureData(TextureHandle texture, std::span<std::byte> destination)
+    Status VulkanResourceAllocator::readOrPlanTextureReadback(TextureHandle texture,
+                                                              std::span<std::byte> destination,
+                                                              std::vector<BufferTextureCopyRegion>& staging)
     {
         const std::scoped_lock lock(mutex_);
         if (!table_->vkCopyImageToMemory)
@@ -4291,6 +4293,24 @@ namespace rachis::vulkan
         if (!hostRegions(record->desc, destination, VK_STRUCTURE_TYPE_IMAGE_TO_MEMORY_COPY, regions))
             return std::unexpected(
                 Error{ErrorCode::invalidArgument, 0, "Expected tightly packed data for every mip and layer."});
+        // Release the resource lock before recording or waiting on a GPU copy.
+        if (!record->hostCached && hasAny(record->desc.usage, TextureUsage::copySource))
+        {
+            std::uint64_t offset = 0;
+            for (const auto& region : regions)
+            {
+                const auto extent = region.imageExtent;
+                for (std::uint32_t layer = 0; layer < region.imageSubresource.layerCount; ++layer)
+                {
+                    staging.push_back(BufferTextureCopyRegion{
+                        .bufferOffset = offset,
+                        .textureSubresource = {.mipLevel = region.imageSubresource.mipLevel, .arrayLayer = layer},
+                        .extent = {extent.width, extent.height, 1}});
+                    offset += std::uint64_t(extent.width) * extent.height * 4;
+                }
+            }
+            return {};
+        }
         const VkCopyImageToMemoryInfo copy{VK_STRUCTURE_TYPE_COPY_IMAGE_TO_MEMORY_INFO,
                                            nullptr,
                                            0,
@@ -4305,7 +4325,8 @@ namespace rachis::vulkan
     }
 
     Result<TextureHandle> VulkanResourceAllocator::createTexture(const TextureDesc& desc,
-                                                                 std::span<const std::byte> data)
+                                                                 std::span<const std::byte> data,
+                                                                 HostImageMemory memory)
     {
         auto valid = validateTextureDesc(desc);
         if (!valid)
@@ -4346,8 +4367,17 @@ namespace rachis::vulkan
                 !limits)
                 return std::unexpected(std::move(limits.error()));
         }
-        auto allocationCreate = imageAllocationCreateInfo(
-            *createInfo, MemoryType::deviceLocal, desc.residencyPriority, texturePoolClass(desc.usage));
+        record.hostCached = memory == HostImageMemory::hostCached;
+        auto allocationCreate =
+            imageAllocationCreateInfo(*createInfo,
+                                      record.hostCached ? MemoryType::readback : MemoryType::deviceLocal,
+                                      desc.residencyPriority,
+                                      texturePoolClass(desc.usage));
+        if (allocationCreate && record.hostCached)
+        {
+            allocationCreate->flags &= ~VMA_ALLOCATION_CREATE_MAPPED_BIT;
+            allocationCreate->requiredFlags |= VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
+        }
         if (!allocationCreate)
         {
             return std::unexpected(std::move(allocationCreate.error()));
@@ -4356,12 +4386,18 @@ namespace rachis::vulkan
         record.keepAlive->allocator = allocator_;
         const auto created = vmaCreateImage(
             allocator_, &*createInfo, &*allocationCreate, &record.image, &record.allocation, &record.allocationInfo);
+        if (record.hostCached && created == VK_ERROR_FEATURE_NOT_PRESENT)
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "No compatible host-cached image memory."});
         if (created != VK_SUCCESS)
         {
             return std::unexpected(makeVulkanError(allocationErrorCode(created), created, "vmaCreateImage"));
         }
         record.keepAlive->image = record.image;
         record.keepAlive->allocation = record.allocation;
+        // Explicit residency pools select their own memory type independently of VMA requiredFlags.
+        if (record.hostCached &&
+            !(memory_.memoryTypes[record.allocationInfo.memoryType].propertyFlags & VK_MEMORY_PROPERTY_HOST_CACHED_BIT))
+            return std::unexpected(Error{ErrorCode::unsupported, 0, "No compatible host-cached image memory."});
         record.allocationId = nextAllocationId_.fetch_add(1, std::memory_order_relaxed);
         record.allocationBytes = record.allocationInfo.size;
         if (!record.label.empty())

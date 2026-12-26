@@ -239,6 +239,9 @@ TEST_CASE("Vulkan host image copy initializes a texture before GPU readback",
     sampledDesc.usage = TextureUsage::sampled;
     auto sampled = device->createTextureWithData(sampledDesc, bytes);
     REQUIRE(sampled);
+    decltype(bytes) direct{};
+    REQUIRE(device->readTextureData(*sampled, direct));
+    CHECK(direct == bytes);
     REQUIRE(device->textureBarrier(*cmd,
                                    TextureBarrier{.texture = *sampled,
                                                   .stagesBefore = PipelineStage::all,
@@ -275,6 +278,19 @@ TEST_CASE("Vulkan host image copy initializes a texture before GPU readback",
     REQUIRE_FALSE(device->readTextureData(*arrayTexture, std::span(result).subspan(4)));
     REQUIRE(device->readTextureData(*arrayTexture, result));
     CHECK(result == packed);
+    result.fill(std::byte{});
+    REQUIRE(device->readTextureData(*arrayTexture, result));
+    CHECK(result == packed);
+    auto cached = device->createTextureWithData(arrayDesc, packed, HostImageMemory::hostCached);
+    if (cached)
+    {
+        result.fill(std::byte{});
+        REQUIRE(device->readTextureData(*cached, result));
+        CHECK(result == packed);
+        REQUIRE(device->destroyTexture(*cached));
+    }
+    else
+        CHECK(cached.error().code == ErrorCode::unsupported);
     REQUIRE(device->destroyTexture(*arrayTexture));
     REQUIRE_FALSE(device->readTextureData(*arrayTexture, result));
     REQUIRE(device->destroyTexture(*sampled));
@@ -305,15 +321,23 @@ TEST_CASE("Vulkan host and staged texture round trip timings",
             bytes[i] = sourceValue(i);
         auto output = bytes;
         const std::array regions{BufferTextureCopyRegion{.extent = {side, side, 1}}};
-        std::array<std::array<double, 21>, 4> times{};
+        auto cached = device->createTextureWithData(desc, bytes, HostImageMemory::hostCached);
+        const int paths = cached ? 3 : 2;
+        if (cached)
+            REQUIRE(device->destroyTexture(*cached));
+        else
+            REQUIRE(cached.error().code == ErrorCode::unsupported);
+        std::array<std::array<double, 21>, 7> times{};
         for (int iteration = -3; iteration < 21; ++iteration)
         {
-            for (int pass = 0; pass < 2; ++pass)
+            for (int pass = 0; pass < paths; ++pass)
             {
-                const int staged = (iteration + 3 + pass) % 2;
+                const int path = (iteration + 3 + pass) % paths;
+                const bool staged = path == 1;
+                const auto memory = path == 2 ? HostImageMemory::hostCached : HostImageMemory::deviceLocal;
                 std::memset(output.data(), 0, output.size());
                 const auto start = std::chrono::steady_clock::now();
-                auto image = staged ? device->createTexture(desc) : device->createTextureWithData(desc, bytes);
+                auto image = staged ? device->createTexture(desc) : device->createTextureWithData(desc, bytes, memory);
                 REQUIRE(image);
                 if (staged)
                 {
@@ -356,21 +380,30 @@ TEST_CASE("Vulkan host and staged texture round trip timings",
                     const auto read = std::chrono::steady_clock::now();
                     if (iteration >= 0)
                     {
-                        times[2][iteration] = std::chrono::duration<double, std::micro>(uploaded - start).count();
-                        times[3][iteration] = std::chrono::duration<double, std::micro>(read - uploaded).count();
+                        times[3 + path][iteration] =
+                            std::chrono::duration<double, std::micro>(uploaded - start).count();
+                        times[4 + path][iteration] = std::chrono::duration<double, std::micro>(read - uploaded).count();
                     }
                 }
                 REQUIRE(device->destroyTexture(*image));
                 const auto elapsed = std::chrono::steady_clock::now() - start;
                 if (iteration >= 0)
-                    times[staged][iteration] = std::chrono::duration<double, std::micro>(elapsed).count();
+                    times[path][iteration] = std::chrono::duration<double, std::micro>(elapsed).count();
                 REQUIRE(std::memcmp(output.data(), bytes.data(), bytes.size()) == 0);
             }
         }
         for (auto& samples : times)
             std::ranges::sort(samples);
-        std::printf("%u RGBA8 median round trip (us): host %.2f, staged %.2f\n", side, times[0][10], times[1][10]);
-        std::printf("Host create + upload %.2f us, read %.2f us\n", times[2][10], times[3][10]);
+        std::printf("%u RGBA8 median round trip (us): device-local + staged read %.2f, all staged %.2f\n",
+                    side,
+                    times[0][10],
+                    times[1][10]);
+        std::printf("Device-local create + upload %.2f us, read %.2f us\n", times[3][10], times[4][10]);
+        if (paths == 3)
+            std::printf("Cached round trip %.2f us, create + upload %.2f us, read %.2f us\n",
+                        times[2][10],
+                        times[5][10],
+                        times[6][10]);
     }
 }
 

@@ -664,8 +664,10 @@ namespace rachis
         [[nodiscard]] Result<ResourceMemoryRequirements> queryTextureMemoryRequirements(const TextureDesc& desc) const;
         [[nodiscard]] Result<TextureHandle> createTexture(const TextureDesc& desc);
         // Synchronous, tightly packed RGBA8/BGRA8 upload. The initial layout is common.
-        [[nodiscard]] Result<TextureHandle> createTextureWithData(const TextureDesc& desc,
-                                                                  std::span<const std::byte> data);
+        [[nodiscard]] Result<TextureHandle> createTextureWithData(
+            const TextureDesc& desc,
+            std::span<const std::byte> data,
+            HostImageMemory memory = HostImageMemory::deviceLocal);
         [[nodiscard]] Result<TextureHandle> createPlacedTexture(const ResourcePlacement& placement,
                                                                 const TextureDesc& desc);
 

@@ -154,7 +154,8 @@ namespace rachis::vulkan
             const TextureDesc& desc) const override;
         [[nodiscard]] Result<TextureHandle> createTexture(const TextureDesc& desc) override;
         [[nodiscard]] Result<TextureHandle> createTextureWithData(const TextureDesc& desc,
-                                                                  std::span<const std::byte> data) override;
+                                                                  std::span<const std::byte> data,
+                                                                  HostImageMemory memory) override;
         [[nodiscard]] Result<TextureHandle> createSharedTexture(const TextureDesc& desc) override;
         [[nodiscard]] Result<SharedHandle> exportSharedTexture(TextureHandle texture) override;
         [[nodiscard]] Result<TextureHandle> importSharedTexture(SharedHandleView handle,

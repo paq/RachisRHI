@@ -298,7 +298,8 @@ namespace rachis::detail
             const TextureDesc& desc) const = 0;
         [[nodiscard]] virtual Result<TextureHandle> createTexture(const TextureDesc& desc) = 0;
         [[nodiscard]] virtual Result<TextureHandle> createTextureWithData(const TextureDesc&,
-                                                                          std::span<const std::byte>)
+                                                                          std::span<const std::byte>,
+                                                                          HostImageMemory)
         {
             return std::unexpected(Error{ErrorCode::unsupported, 0, "Host image copy is unavailable."});
         }

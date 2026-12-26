@@ -1770,7 +1770,9 @@ namespace rachis
         });
     }
 
-    Result<TextureHandle> Device::createTextureWithData(const TextureDesc& desc, std::span<const std::byte> data)
+    Result<TextureHandle> Device::createTextureWithData(const TextureDesc& desc,
+                                                        std::span<const std::byte> data,
+                                                        HostImageMemory memory)
     {
         return guardBadAlloc([&]() -> Result<TextureHandle> {
             if (!backend_)
@@ -1786,7 +1788,9 @@ namespace rachis
             if (data.empty() || data.size() % 4 != 0)
                 return std::unexpected(
                     Error{ErrorCode::invalidArgument, 0, "Host upload requires exactly four bytes per texel."});
-            return backend_->createTextureWithData(desc, data);
+            if (memory != HostImageMemory::deviceLocal && memory != HostImageMemory::hostCached)
+                return std::unexpected(Error{ErrorCode::invalidArgument, 0, "Invalid host image memory preference."});
+            return backend_->createTextureWithData(desc, data, memory);
         });
     }
 

@@ -1355,7 +1355,55 @@ namespace rachis::vulkan
     {
         if (auto blocked = requireActive(); !blocked)
             return std::unexpected(std::move(blocked.error()));
-        return observe(resources_.readTextureData(texture, destination));
+        std::vector<BufferTextureCopyRegion> regions;
+        auto status = observe(resources_.readOrPlanTextureReadback(texture, destination, regions));
+        if (!status || regions.empty())
+            return status;
+        auto buffer = createBuffer(
+            {.size = destination.size(), .usage = BufferUsage::copyDestination, .memoryType = MemoryType::readback});
+        if (!buffer)
+            return std::unexpected(std::move(buffer.error()));
+        struct Cleanup
+        {
+            VulkanDevice& device;
+            BufferHandle buffer;
+            CommandPoolHandle pool{};
+            ~Cleanup()
+            {
+                if (pool != CommandPoolHandle{})
+                    (void)device.destroyCommandPool(pool);
+                (void)device.destroyBuffer(buffer);
+            }
+        } cleanup{*this, *buffer};
+        auto pool = createCommandPool({.queueType = QueueType::graphics, .maxCommandBuffers = 1});
+        if (!pool)
+            return std::unexpected(std::move(pool.error()));
+        cleanup.pool = *pool;
+        auto command = acquireCommandBuffer(*pool);
+        if (!command)
+            return std::unexpected(std::move(command.error()));
+        TextureBarrier barrier{.texture = texture,
+                               .stagesBefore = PipelineStage::all,
+                               .stagesAfter = PipelineStage::copy,
+                               .accessBefore = Access::common,
+                               .accessAfter = Access::copySource,
+                               .layoutBefore = TextureLayout::common,
+                               .layoutAfter = TextureLayout::copySource};
+        if (auto result = textureBarrier(**command, barrier); !result)
+            return result;
+        if (auto result = copyTextureToBufferRegions(**command, texture, *buffer, regions); !result)
+            return result;
+        std::swap(barrier.stagesBefore, barrier.stagesAfter);
+        std::swap(barrier.accessBefore, barrier.accessAfter);
+        std::swap(barrier.layoutBefore, barrier.layoutAfter);
+        if (auto result = textureBarrier(**command, barrier); !result)
+            return result;
+        auto point = submit(std::span(&*command, 1), {});
+        if (!point)
+            return std::unexpected(std::move(point.error()));
+        if (auto result = wait(*point); !result)
+            return result;
+        return readBuffer(*buffer, 0, destination);
     }
 
     Status VulkanDevice::readBuffer(BufferHandle buffer, std::uint64_t offset, std::span<std::byte> destination)
@@ -1381,11 +1429,13 @@ namespace rachis::vulkan
         return observe(resources_.createTexture(desc));
     }
 
-    Result<TextureHandle> VulkanDevice::createTextureWithData(const TextureDesc& desc, std::span<const std::byte> data)
+    Result<TextureHandle> VulkanDevice::createTextureWithData(const TextureDesc& desc,
+                                                              std::span<const std::byte> data,
+                                                              HostImageMemory memory)
     {
         if (auto blocked = requireActive(); !blocked)
             return std::unexpected(std::move(blocked.error()));
-        return observe(resources_.createTexture(desc, data));
+        return observe(resources_.createTexture(desc, data, memory));
     }
 
     Result<TextureHandle> VulkanDevice::createSharedTexture(const TextureDesc& desc)

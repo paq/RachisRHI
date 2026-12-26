@@ -694,6 +694,12 @@ namespace rachis
         std::uint32_t stencil = 0;
     };
 
+    enum class HostImageMemory : std::uint8_t
+    {
+        deviceLocal,
+        hostCached,
+    };
+
     struct TextureDesc final
     {
         TextureDimension dimension = TextureDimension::texture2D;
