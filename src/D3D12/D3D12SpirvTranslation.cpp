@@ -219,7 +219,9 @@ namespace rachis::d3d12
                                              resources.separate_images,
                                              bindings,
                                              [&](const sc::Resource&, const sc::SPIRType& base) {
-                                                 return texture(ShaderResourceType::sampledTexture, base);
+                                                 return texture(base.image.ms ? ShaderResourceType::multisampledTexture
+                                                                              : ShaderResourceType::sampledTexture,
+                                                                base);
                                              });
                 !status)
             {

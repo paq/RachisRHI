@@ -73,9 +73,13 @@ namespace rachis
         storageTexelBuffer,
         combinedTextureSampler,
         inputAttachment,
+
+        // A sampled view of a multisampled texture, read per sample: Texture2DMS / Texture2DMSArray in HLSL,
+        // texture2d_ms / texture2d_ms_array in Metal, and a sampled image with MS = 1 in SPIR-V.
+        multisampledTexture,
     };
 
-    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::inputAttachment) + 1U;
+    inline constexpr std::size_t bindingTypeCount = static_cast<std::size_t>(BindingType::multisampledTexture) + 1U;
 
     [[nodiscard]] constexpr bool isTexelBufferBinding(BindingType type) noexcept
     {

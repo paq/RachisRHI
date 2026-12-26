@@ -236,7 +236,6 @@ TEST_CASE("Vulkan pipeline creation rejects malformed state and unsupported stag
                     })
                     .has_value());
 
-    const std::array colorTargets{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
     auto attachmentless = device.createGraphicsPipeline({
         .layout = *emptyLayout,
         .vertexShader = *vertex,
@@ -253,6 +252,7 @@ TEST_CASE("Vulkan pipeline creation rejects malformed state and unsupported stag
         CHECK(attachmentless.error().code == rachis::ErrorCode::unsupported);
     }
 
+    const std::array colorTargets{rachis::ColorTargetState{.format = rachis::Format::rgba8Unorm}};
     auto geometryRejected = device.createGraphicsPipeline({
         .layout = *emptyLayout,
         .vertexShader = *vertex,

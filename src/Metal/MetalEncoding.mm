@@ -171,7 +171,7 @@ namespace rachis::metal
                 capacity.maxBuffer = (std::max)(capacity.maxBuffer, endIndex);
             }
             else if (type == BindingType::sampledTexture || type == BindingType::storageTexture ||
-                     isTexelBufferBinding(type))
+                     type == BindingType::multisampledTexture || isTexelBufferBinding(type))
             {
                 capacity.anyTexture = true;
                 capacity.maxTexture = (std::max)(capacity.maxTexture, endIndex);
@@ -219,6 +219,7 @@ namespace rachis::metal
                     }
                     else if (res.type == ShaderResourceType::sampledTexture ||
                              res.type == ShaderResourceType::storageTexture ||
+                             res.type == ShaderResourceType::multisampledTexture ||
                              res.type == ShaderResourceType::uniformTexelBuffer ||
                              res.type == ShaderResourceType::storageTexelBuffer)
                     {
@@ -312,7 +313,7 @@ namespace rachis::metal
                 [table setAddress:(slot.gpuAddress + slot.offset + dynamicOffset) atIndex:targetIndex];
             }
             else if ((slot.type == BindingType::sampledTexture || slot.type == BindingType::storageTexture ||
-                      isTexelBufferBinding(slot.type)) &&
+                      slot.type == BindingType::multisampledTexture || isTexelBufferBinding(slot.type)) &&
                      slot.texture != nil)
             {
                 [table setTexture:slot.texture.gpuResourceID atIndex:targetIndex];

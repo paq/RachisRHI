@@ -124,7 +124,8 @@ namespace rachis::metal
             properties.sampleCounts = nonEmptySamples;
             if (detail::formatHasDepth(format) && supportsMultisample(properties.sampleCounts))
             {
-                properties.features |= rachis::FormatFeature::multisampleResolve;
+                properties.features |=
+                    rachis::FormatFeature::multisampleResolve | rachis::FormatFeature::multisampleLoad;
                 properties.depthResolveModes = rachis::ResolveModeMask::minimum | rachis::ResolveModeMask::maximum;
             }
             return properties;
@@ -143,6 +144,10 @@ namespace rachis::metal
             properties.features |= rachis::FormatFeature::viewFormatReinterpretation;
             properties.sampleCounts =
                 (!int32 || device.supports32BitMSAA) ? nonEmptySamples : rachis::SampleCountMask::x1;
+            if (supportsMultisample(properties.sampleCounts))
+            {
+                properties.features |= rachis::FormatFeature::multisampleLoad;
+            }
             return properties;
         }
 
@@ -162,6 +167,10 @@ namespace rachis::metal
             properties.features |= rachis::FormatFeature::viewFormatReinterpretation;
         }
         properties.sampleCounts = nonEmptySamples;
+        if (supportsMultisample(properties.sampleCounts))
+        {
+            properties.features |= rachis::FormatFeature::multisampleLoad;
+        }
         const bool canResolve = (!float32 || device.supports32BitMSAA) &&
                                 (format != rachis::Format::rgba32Float || [device supportsFamily:MTLGPUFamilyApple9]);
         if (canResolve && supportsMultisample(properties.sampleCounts))

@@ -461,6 +461,17 @@ namespace rachis::shader_tool
                     return ResourceShape{writable ? "storageTexelBuffer" : "uniformTexelBuffer", count};
                 if (isTextureShape(shape))
                 {
+                    const auto* multisample = type->find("multisample");
+                    if (multisample != nullptr && multisample->asBool() != nullptr && *multisample->asBool())
+                    {
+                        if (writable)
+                        {
+                            return std::unexpected(
+                                "The resource '" + name +
+                                "' is a writable multisampled texture, which RachisRHI cannot bind.");
+                        }
+                        return ResourceShape{"multisampledTexture", count};
+                    }
                     return ResourceShape{writable ? "storageTexture" : "sampledTexture", count};
                 }
                 if (shape == "accelerationStructure")

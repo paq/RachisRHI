@@ -629,7 +629,8 @@ namespace rachis::detail
     [[nodiscard]] constexpr bool allowsUpdateAfterBind(BindingType type) noexcept
     {
         return type == BindingType::sampledTexture || type == BindingType::storageTexture ||
-               type == BindingType::readOnlyStorageBuffer || type == BindingType::storageBuffer;
+               type == BindingType::multisampledTexture || type == BindingType::readOnlyStorageBuffer ||
+               type == BindingType::storageBuffer;
     }
 
     [[nodiscard]] inline Status validateTopLevelInstanceBuffer(BufferHandle instanceBuffer,

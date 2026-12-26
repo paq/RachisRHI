@@ -330,6 +330,7 @@ namespace
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_VIEW_FORMAT_REINTERPRETATION) ==
                   bitsOf(rachis::FormatFeature::viewFormatReinterpretation));
     static_assert(bitsOf(RACHIS_FORMAT_FEATURE_LOGIC_OPERATION) == bitsOf(rachis::FormatFeature::logicOperation));
+    static_assert(bitsOf(RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD) == bitsOf(rachis::FormatFeature::multisampleLoad));
     static_assert(bitsOf(RACHIS_SAMPLE_COUNT_1_BIT) == bitsOf(rachis::SampleCountMask::x1));
     static_assert(bitsOf(RACHIS_SAMPLE_COUNT_2_BIT) == bitsOf(rachis::SampleCountMask::x2));
     static_assert(bitsOf(RACHIS_SAMPLE_COUNT_4_BIT) == bitsOf(rachis::SampleCountMask::x4));
@@ -392,6 +393,9 @@ namespace
     static_assert(bitsOf(RACHIS_BINDING_STORAGE_TEXEL_BUFFER) ==
                   bitsOf(rachis::ShaderResourceType::storageTexelBuffer));
     static_assert(bitsOf(RACHIS_BINDING_SAMPLER) == bitsOf(rachis::BindingType::sampler));
+    static_assert(bitsOf(RACHIS_BINDING_MULTISAMPLED_TEXTURE) == bitsOf(rachis::BindingType::multisampledTexture));
+    static_assert(bitsOf(RACHIS_BINDING_MULTISAMPLED_TEXTURE) ==
+                  bitsOf(rachis::ShaderResourceType::multisampledTexture));
     static_assert(bitsOf(RACHIS_BINDING_FLAG_PARTIALLY_BOUND) == bitsOf(rachis::BindingFlag::partiallyBound));
     static_assert(bitsOf(RACHIS_BINDING_FLAG_VARIABLE_DESCRIPTOR_COUNT) ==
                   bitsOf(rachis::BindingFlag::variableDescriptorCount));
@@ -599,7 +603,7 @@ namespace
     {
         return type <= RACHIS_BINDING_SAMPLER || type == RACHIS_BINDING_UNIFORM_TEXEL_BUFFER ||
                type == RACHIS_BINDING_STORAGE_TEXEL_BUFFER || type == RACHIS_BINDING_COMBINED_TEXTURE_SAMPLER ||
-               type == RACHIS_BINDING_INPUT_ATTACHMENT;
+               type == RACHIS_BINDING_INPUT_ATTACHMENT || type == RACHIS_BINDING_MULTISAMPLED_TEXTURE;
     }
 
     [[nodiscard]] std::optional<rachis::Format> nativeFormat(std::uint32_t format) noexcept
@@ -649,6 +653,11 @@ namespace
     [[nodiscard]] bool validAccess(std::uint32_t access) noexcept
     {
         return (access & ~knownAccess) == 0;
+    }
+
+    [[nodiscard]] std::uint32_t maxSamplerAnisotropy(const rachis::DeviceCapabilities& capabilities) noexcept
+    {
+        return std::clamp(capabilities.limits.maxSamplerAnisotropy, 1U, 16U);
     }
 
     [[nodiscard]] bool validLayout(std::uint32_t layout) noexcept
@@ -1899,7 +1908,7 @@ extern "C"
             output->max_vertex_buffer_stride = capabilities->vertexInput.maxBufferStride;
             output->max_vertex_attribute_offset = capabilities->vertexInput.maxAttributeOffset;
             output->max_vertex_instance_step_rate = capabilities->vertexInput.maxInstanceStepRate;
-            output->reserved0 = 0;
+            output->max_sampler_anisotropy = maxSamplerAnisotropy(*capabilities);
             output->max_storage_buffer_binding_size = capabilities->limits.maxStorageBufferBindingSize;
             output->max_uniform_buffer_binding_size = capabilities->limits.maxUniformBufferSize;
             output->color_input_attachments = capabilities->colorInputAttachments;
@@ -3694,6 +3703,12 @@ extern "C"
             {
                 return *lost;
             }
+            const auto capabilities = device->native.capabilities();
+            if (!capabilities)
+            {
+                return fail(error, RACHIS_STATUS_INVALID_STATE, "device has no capabilities");
+            }
+            const auto anisotropy = std::clamp(desc->max_anisotropy, 1U, maxSamplerAnisotropy(*capabilities));
             return createToken(*device, lock, TokenKind::sampler, output, error, [&] {
                 return device->native.createSampler(
                     {.minFilter = static_cast<rachis::FilterMode>(desc->min_filter),
@@ -3702,6 +3717,7 @@ extern "C"
                      .addressU = static_cast<rachis::AddressMode>(desc->address_u),
                      .addressV = static_cast<rachis::AddressMode>(desc->address_v),
                      .addressW = static_cast<rachis::AddressMode>(desc->address_w),
+                     .maxAnisotropy = anisotropy,
                      .borderColor = static_cast<rachis::BorderColor>(desc->border_color),
                      .label = optionalString(desc->label)});
             });
@@ -4544,6 +4560,36 @@ extern "C"
                                                    .destination = {destination->native},
                                                    .destinationSubresource = subresource(desc->destination_subresource),
                                                    .mode = mode}));
+            });
+        });
+    }
+
+    rachis_status rachis_command_generate_mipmaps(rachis_device* device,
+                                                  rachis_handle command,
+                                                  const rachis_texture_mipmap_desc* desc,
+                                                  rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (!device || !desc)
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device or mipmap descriptor is null");
+            if (!validDesc(desc))
+                return fail(error, RACHIS_STATUS_ABI_MISMATCH, "invalid mipmap descriptor layout");
+            if (!validLayout(desc->base_layout) || !validLayout(desc->final_layout))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid mipmap texture layout");
+            return recordCommand(*device, command, error, [&](rachis::CommandBuffer& cb) {
+                const auto* texture = findTexture(device->tokens, desc->texture);
+                if (!texture)
+                    return invalidHandle(error);
+                return result(error,
+                              device->native.generateMipmaps(
+                                  cb,
+                                  {.texture = {texture->native},
+                                   .subresources = {.firstMipLevel = desc->first_mip_level,
+                                                    .mipLevelCount = desc->mip_level_count,
+                                                    .firstArrayLayer = desc->first_array_layer,
+                                                    .arrayLayerCount = desc->array_layer_count},
+                                   .baseLayout = static_cast<rachis::TextureLayout>(desc->base_layout),
+                                   .finalLayout = static_cast<rachis::TextureLayout>(desc->final_layout)}));
             });
         });
     }

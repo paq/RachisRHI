@@ -3876,6 +3876,10 @@ namespace rachis::vulkan
             if (hasAny(desc.usage, TextureUsage::sampled))
             {
                 features |= FormatFeature::sampled;
+                if (desc.sampleCount > 1)
+                {
+                    features |= FormatFeature::multisampleLoad;
+                }
             }
             if (hasAny(desc.usage, storageTextureUsages))
             {
@@ -5479,6 +5483,10 @@ namespace rachis::vulkan
                 "createTextureView received a stale or foreign texture handle.",
             });
         }
+        if (const auto* violation = detail::multisampledViewViolation(texture->desc, desc); violation != nullptr)
+        {
+            return std::unexpected(Error{ErrorCode::invalidArgument, 0, violation});
+        }
         auto resolved = resolveTextureView(*texture, desc);
         if (!resolved)
         {
@@ -5832,6 +5840,7 @@ namespace rachis::vulkan
             .view = record->view,
             .shaderLayout = record->shaderLayout,
             .usage = record->desc.usage,
+            .sampleCount = texture != nullptr ? texture->desc.sampleCount : 1U,
             .keepAlive = record->keepAlive,
             .swapchainLease = texture != nullptr ? texture->swapchainLease : nullptr,
         };

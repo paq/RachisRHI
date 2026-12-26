@@ -215,6 +215,7 @@ namespace rachis::d3d12
             case BindingType::readOnlyStorageBuffer:
             case BindingType::dynamicReadOnlyStorageBuffer:
             case BindingType::sampledTexture:
+            case BindingType::multisampledTexture:
             case BindingType::accelerationStructure:
                 return D3D12_DESCRIPTOR_RANGE_TYPE_SRV;
             case BindingType::storageBuffer:
@@ -806,6 +807,15 @@ namespace rachis::d3d12
                 device.CreateShaderResourceView(nullptr, &native, destination);
                 return;
             }
+            if (type == BindingType::multisampledTexture)
+            {
+                D3D12_SHADER_RESOURCE_VIEW_DESC native{};
+                native.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                native.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2DMS;
+                native.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                device.CreateShaderResourceView(nullptr, &native, destination);
+                return;
+            }
             if (type == BindingType::accelerationStructure)
             {
                 D3D12_SHADER_RESOURCE_VIEW_DESC native{};
@@ -1040,13 +1050,22 @@ namespace rachis::d3d12
                 return std::unexpected(std::move(view.error()));
             }
             const auto expectedUsage =
-                type == BindingType::sampledTexture ? TextureViewUsage::sampled : TextureViewUsage::storage;
+                type == BindingType::storageTexture ? TextureViewUsage::storage : TextureViewUsage::sampled;
             if (view->usage != expectedUsage)
             {
                 return std::unexpected(Error{
                     ErrorCode::invalidArgument,
                     0,
                     "The texture view usage does not match the binding layout entry.",
+                });
+            }
+            if ((type == BindingType::multisampledTexture) != (view->texture.desc.sampleCount > 1))
+            {
+                return std::unexpected(Error{
+                    ErrorCode::invalidArgument,
+                    0,
+                    "A multisampled texture binding requires a view of a multisampled texture, and other texture "
+                    "bindings require a single-sampled one.",
                 });
             }
             return TextureDescriptorSource{.source = std::move(*view)};
@@ -1138,7 +1157,8 @@ namespace rachis::d3d12
             {
                 return asResourceDescriptorSource(resolveBufferDescriptorSource(managers.resources, type, resource));
             }
-            if (type == BindingType::sampledTexture || type == BindingType::storageTexture)
+            if (type == BindingType::sampledTexture || type == BindingType::storageTexture ||
+                type == BindingType::multisampledTexture)
             {
                 return asResourceDescriptorSource(resolveTextureDescriptorSource(managers.views, type, resource));
             }
