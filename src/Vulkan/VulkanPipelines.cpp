@@ -1761,6 +1761,7 @@ namespace rachis::vulkan
             .frontFace = desc.frontFace,
             .cullMode = desc.cullMode,
             .fillMode = desc.fillMode,
+            .lineRasterization = desc.lineRasterization,
             .depthBias = desc.depthBias,
             .depthBiasClamp = desc.depthBiasClamp,
             .depthBiasSlopeScale = desc.depthBiasSlopeScale,
@@ -3125,6 +3126,20 @@ namespace rachis::vulkan
         {
             rasterization.pNext = &conservative;
         }
+        const auto& line = desc.lineRasterization;
+        VkPipelineRasterizationLineStateCreateInfo lineState{
+            .sType = VK_STRUCTURE_TYPE_PIPELINE_RASTERIZATION_LINE_STATE_CREATE_INFO,
+            .pNext = rasterization.pNext,
+            .lineRasterizationMode =
+                line.mode == LineRasterizationMode::rectangular ? VK_LINE_RASTERIZATION_MODE_RECTANGULAR
+                : line.mode == LineRasterizationMode::bresenham ? VK_LINE_RASTERIZATION_MODE_BRESENHAM
+                                                                : VK_LINE_RASTERIZATION_MODE_RECTANGULAR_SMOOTH,
+            .stippledLineEnable = line.stippled ? VK_TRUE : VK_FALSE,
+            .lineStippleFactor = line.factor,
+            .lineStipplePattern = line.pattern,
+        };
+        if (line.mode != LineRasterizationMode::automatic)
+            rasterization.pNext = &lineState;
         VkSampleMask const sampleMask = desc.sampleMask;
         const auto multisample = makeMultisampleState(desc.sampleCount, &sampleMask, desc.alphaToCoverageEnabled);
         const auto depthStencil = makeDepthStencilState(desc.depthStencil);

@@ -710,6 +710,22 @@ namespace rachis
         std::uint8_t stencilWriteMask = 0xFF;
     };
 
+    enum class LineRasterizationMode : std::uint8_t
+    {
+        automatic,
+        rectangular,
+        bresenham,
+        smooth,
+    };
+
+    struct LineRasterizationState final
+    {
+        LineRasterizationMode mode = LineRasterizationMode::automatic;
+        bool stippled = false;
+        std::uint32_t factor = 1;
+        std::uint16_t pattern = 0xffff;
+    };
+
     struct GraphicsPipelineDesc final
     {
         PipelineLayoutHandle layout = {};
@@ -761,6 +777,7 @@ namespace rachis
         PipelineCachePolicy cachePolicy = PipelineCachePolicy::populate;
 
         std::span<const SpecializationConstant> specializationConstants = {};
+        LineRasterizationState lineRasterization = {};
     };
 
 } // namespace rachis

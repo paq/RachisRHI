@@ -477,6 +477,16 @@ namespace rachis
         bool colorInputAttachments = false;
         bool indexTypeUint8 = false;
         bool hostImageCopy = false;
+        bool rectangularLines = false;
+        bool bresenhamLines = false;
+        bool smoothLines = false;
+        bool stippledRectangularLines = false;
+        bool stippledBresenhamLines = false;
+        bool stippledSmoothLines = false;
+        bool shaderSubgroupRotate = false;
+        bool shaderSubgroupRotateClustered = false;
+        bool shaderFloatControls2 = false;
+        bool shaderExpectAssume = false;
     };
 
     namespace detail

@@ -31,10 +31,14 @@ set(RACHIS_SHADER_SLANG_DXIL_OPTIONS
     -restrictive-capability-check
     -warnings-as-errors all
 )
-set(RACHIS_SHADER_SPIRV_ENVIRONMENT vulkan1.3)
+set(RACHIS_SHADER_SPIRV_ENVIRONMENT vulkan1.3 CACHE STRING "Vulkan target for SPIR-V cooking and validation")
+set_property(CACHE RACHIS_SHADER_SPIRV_ENVIRONMENT PROPERTY STRINGS vulkan1.3 vulkan1.4)
+if(NOT RACHIS_SHADER_SPIRV_ENVIRONMENT MATCHES "^vulkan1[.][34]$")
+    message(FATAL_ERROR "RACHIS_SHADER_SPIRV_ENVIRONMENT must be vulkan1.3 or vulkan1.4")
+endif()
 set(RACHIS_SHADER_GLSLANG_SPIRV_OPTIONS
     -V
-    --target-env vulkan1.3
+    --target-env "${RACHIS_SHADER_SPIRV_ENVIRONMENT}"
 )
 set(RACHIS_SHADER_DXC_SPIRV_OPTIONS
     -spirv
@@ -135,7 +139,14 @@ function(rachis_verify_spirv_dxc)
     if(NOT rachis_dxc_help MATCHES "spirv")
         message(FATAL_ERROR
             "A SPIR-V-capable dxc was not found at '${RACHIS_DXC_SPIRV_EXECUTABLE}'. "
-            "Use the Vulkan SDK dxc; a DXIL-only compiler cannot cook vulkan1.3 modules.")
+            "Use the Vulkan SDK dxc; a DXIL-only compiler cannot cook SPIR-V modules.")
+    endif()
+    if(RACHIS_SHADER_SPIRV_ENVIRONMENT STREQUAL "vulkan1.4")
+        if(rachis_dxc_help MATCHES "vulkan1[.]4")
+            set_property(GLOBAL PROPERTY RACHIS_DXC_SUPPORTS_VULKAN14 TRUE)
+        else()
+            message(STATUS "DXC targets vulkan1.3 with vulkan1.4 validation (no native DXC vulkan1.4 target)")
+        endif()
     endif()
 endfunction()
 
@@ -304,7 +315,7 @@ function(rachis_find_shader_compilers)
         if(NOT RACHIS_SPIRV_VAL_EXECUTABLE)
             message(FATAL_ERROR
                 "spirv-val was not found on PATH. Install SPIRV-Tools from the Vulkan SDK so cooked "
-                "modules are validated for vulkan1.3.")
+                "modules are validated for ${RACHIS_SHADER_SPIRV_ENVIRONMENT}.")
         endif()
         rachis_reject_wrong_architecture("${RACHIS_SPIRV_VAL_EXECUTABLE}" "spirv-val")
     endif()
@@ -724,6 +735,10 @@ function(rachis_cook_dxc_spirv)
         list(APPEND header_args -Fh "${COOK_HEADER}" -Vn "${COOK_SYMBOL}")
     endif()
     set(compile_options ${RACHIS_SHADER_DXC_SPIRV_OPTIONS} ${COOK_OPTIONS})
+    get_property(native14 GLOBAL PROPERTY RACHIS_DXC_SUPPORTS_VULKAN14)
+    if(native14 AND RACHIS_SHADER_SPIRV_ENVIRONMENT STREQUAL "vulkan1.4")
+        list(TRANSFORM compile_options REPLACE "^-fspv-target-env=vulkan1[.]3$" "-fspv-target-env=vulkan1.4")
+    endif()
     foreach(directory IN LISTS COOK_INCLUDE_DIRECTORIES)
         list(APPEND compile_options -I "${directory}")
     endforeach()

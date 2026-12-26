@@ -1209,6 +1209,34 @@ TEST_CASE("Vulkan vertex input rejects strides and offsets that break format ali
     const std::array packedAttributes{rachis::VertexAttribute{.format = rachis::VertexFormat::unorm8x2, .offset = 2}};
     const std::array packedLayouts{rachis::VertexBufferLayout{.stride = 4, .attributes = packedAttributes}};
     auto floatPipeline = device.createGraphicsPipeline(makeDesc(floatLayouts));
+    const auto lineCaps = rachis::test::requireCapabilities(device);
+    using Mode = rachis::LineRasterizationMode;
+    auto lineDesc = makeDesc(floatLayouts);
+    lineDesc.topology = rachis::PrimitiveTopology::lineList;
+    const auto checkLine = [&](Mode mode, bool enabled, bool stippled) {
+        for (bool dashed : {false, true})
+        {
+            lineDesc.lineRasterization = {mode, dashed, 2, 0x0f0f};
+            auto pipeline = device.createGraphicsPipeline(lineDesc);
+            if (enabled && (!dashed || stippled))
+            {
+                REQUIRE(pipeline);
+                REQUIRE(device.destroyPipeline(*pipeline));
+            }
+            else
+            {
+                REQUIRE_FALSE(pipeline);
+                CHECK(pipeline.error().code == rachis::ErrorCode::unsupported);
+            }
+        }
+    };
+    checkLine(Mode::rectangular, lineCaps.rectangularLines, lineCaps.stippledRectangularLines);
+    checkLine(Mode::bresenham, lineCaps.bresenhamLines, lineCaps.stippledBresenhamLines);
+    checkLine(Mode::smooth, lineCaps.smoothLines, lineCaps.stippledSmoothLines);
+    lineDesc.lineRasterization.factor = 257;
+    auto badLine = device.createGraphicsPipeline(lineDesc);
+    REQUIRE_FALSE(badLine);
+    CHECK(badLine.error().code == rachis::ErrorCode::invalidArgument);
     auto instanced = floatLayouts;
     instanced[0].stepMode = rachis::VertexStepMode::instance;
     instanced[0].instanceStepRate = 2;

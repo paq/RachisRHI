@@ -231,6 +231,16 @@ namespace
                 core->maintenance6 = VK_TRUE;
                 core->indexTypeUint8 = VK_TRUE;
                 core->hostImageCopy = VK_TRUE;
+                core->rectangularLines = VK_TRUE;
+                core->bresenhamLines = VK_TRUE;
+                core->smoothLines = VK_TRUE;
+                core->stippledRectangularLines = VK_TRUE;
+                core->stippledBresenhamLines = VK_TRUE;
+                core->stippledSmoothLines = VK_TRUE;
+                core->shaderSubgroupRotate = VK_TRUE;
+                core->shaderSubgroupRotateClustered = VK_TRUE;
+                core->shaderFloatControls2 = VK_TRUE;
+                core->shaderExpectAssume = VK_TRUE;
                 core->vertexAttributeInstanceRateDivisor = VK_TRUE;
                 core->dynamicRenderingLocalRead = VK_TRUE;
             }
@@ -357,6 +367,16 @@ TEST_CASE("Vulkan 1.4 core queries require both instance and device support", "[
             CHECK(record.maintenance6 == enabled);
             CHECK(record.indexTypeUint8 == enabled);
             CHECK(record.hostImageCopy == enabled);
+            CHECK(record.rectangularLines == enabled);
+            CHECK(record.bresenhamLines == enabled);
+            CHECK(record.smoothLines == enabled);
+            CHECK(record.stippledRectangularLines == enabled);
+            CHECK(record.stippledBresenhamLines == enabled);
+            CHECK(record.stippledSmoothLines == enabled);
+            CHECK(record.shaderSubgroupRotate == enabled);
+            CHECK(record.shaderSubgroupRotateClustered == enabled);
+            CHECK(record.shaderFloatControls2 == enabled);
+            CHECK(record.shaderExpectAssume == enabled);
             CHECK(record.maxInstanceStepRate == (enabled ? 17U : 1U));
             CHECK(record.dynamicRenderingLocalRead == enabled);
             CHECK(fakeChainQueried(

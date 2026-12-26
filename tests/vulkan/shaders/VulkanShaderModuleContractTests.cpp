@@ -2160,6 +2160,56 @@ TEST_CASE("Vulkan shader modules gate SPIR-V Float64 and the 16-bit storage capa
         CHECK(accepted.has_value());
     }
 
+    const auto checkOptional = [&](std::uint32_t capability, bool rachis::DeviceCapabilities::* feature) {
+        auto caps = capabilities;
+        auto module = computeModuleDeclaringCapability(capability);
+        caps.*feature = false;
+        auto rejected = createWithoutDevice(module, caps);
+        REQUIRE_FALSE(rejected);
+        CHECK(rejected.error().code == rachis::ErrorCode::unsupported);
+        caps.*feature = true;
+        CHECK(createWithoutDevice(module, caps).has_value());
+    };
+    checkOptional(6026, &rachis::DeviceCapabilities::shaderSubgroupRotate);
+    checkOptional(6029, &rachis::DeviceCapabilities::shaderFloatControls2);
+    checkOptional(5629, &rachis::DeviceCapabilities::shaderExpectAssume);
+
+    const auto rotate = joinSpirvBytes({
+        std::vector<std::uint32_t>{spirvMagicNumber, spirvVersion1_4, 0U, 13U, 0U},
+        spirvInstruction(spirvOpCapability, {spirvCapabilityShader}),
+        spirvInstruction(spirvOpCapability, {6026U}),
+        spirvInstruction(spirvOpCapability, {5629U}),
+        spirvInstructionWithString(spirvOpExtension, {}, "SPV_KHR_subgroup_rotate"),
+        spirvInstructionWithString(spirvOpExtension, {}, "SPV_KHR_expect_assume"),
+        spirvInstruction(spirvOpMemoryModel, {spirvAddressingLogical, spirvMemoryModelGlsl450}),
+        spirvInstructionWithString(spirvOpEntryPoint, {spirvExecutionModelGlCompute, 1U}, "main"),
+        spirvInstruction(spirvOpExecutionMode, {1U, spirvExecutionModeLocalSize, 32U, 1U, 1U}),
+        spirvInstruction(spirvOpTypeVoid, {2U}),
+        spirvInstruction(spirvOpTypeFunction, {3U, 2U}),
+        spirvInstruction(spirvOpTypeInt, {5U, 32U, 0U}),
+        spirvInstruction(spirvOpConstant, {5U, 6U, 3U}),
+        spirvInstruction(spirvOpConstant, {5U, 7U, 1U}),
+        spirvInstruction(spirvOpConstant, {5U, 8U, 4U}),
+        spirvInstruction(spirvOpTypeBool, {9U}),
+        spirvInstruction(41U, {9U, 10U}), // OpConstantTrue
+        spirvInstruction(spirvOpFunction, {2U, 1U, 0U, 3U}),
+        spirvInstruction(spirvOpLabel, {4U}),
+        spirvInstruction(4431U, {5U, 11U, 6U, 7U, 7U, 8U}), // OpGroupNonUniformRotateKHR
+        spirvInstruction(5631U, {9U, 12U, 10U, 10U}),       // OpExpectKHR
+        spirvInstruction(5630U, {12U}),                     // OpAssumeTrueKHR
+        spirvInstruction(spirvOpReturn, {}),
+        spirvInstruction(spirvOpFunctionEnd, {}),
+    });
+    auto rotateCaps = capabilities;
+    rotateCaps.shaderExpectAssume = true;
+    rotateCaps.shaderSubgroupRotate = true;
+    const rachis::ShaderInterfaceDesc rotateInterface{.workgroupSize = rachis::ShaderWorkgroupSize{32, 1, 1}};
+    auto missingClustered = createWithoutDevice(rotate, rotateCaps, rachis::ShaderStage::compute, rotateInterface);
+    REQUIRE_FALSE(missingClustered);
+    INFO(missingClustered.error().message);
+    CHECK(missingClustered.error().code == rachis::ErrorCode::unsupported);
+    rotateCaps.shaderSubgroupRotateClustered = true;
+    REQUIRE(createWithoutDevice(rotate, rotateCaps, rachis::ShaderStage::compute, rotateInterface));
     for (const auto capability : {spirvCapabilityFloat16, spirvCapabilityInt16})
     {
         INFO("arithmetic-only SPIR-V capability " << capability);

@@ -59,9 +59,13 @@ RachisRHI loads the Vulkan loader dynamically at run time rather than linking ag
 - Drivers layered on Direct3D 12 (such as Mesa Dozen) are rejected.
 - CPU implementations (`VK_PHYSICAL_DEVICE_TYPE_CPU`, such as lavapipe and SwiftShader) are rejected on every host. `enumerateAdapters(Backend::vulkan)` may still list them as `AdapterType::software`, but `createDevice` rejects them—even when requested explicitly via `DeviceDesc::adapterId`.
 
-The backend requests Vulkan 1.4 when the loader supports it and Vulkan 1.3 otherwise. Each adapter uses the lower of the requested instance version and its own API version. On Vulkan 1.4, the backend queries and enables `maintenance5` and `dynamicRenderingLocalRead` through core features. On 1.3, each feature requires its corresponding extension (`VK_KHR_maintenance5` or `VK_KHR_dynamic_rendering_local_read`). The shader cooking target remains `vulkan1.3` for compatibility across both paths.
+The backend requests Vulkan 1.4 when the loader supports it and Vulkan 1.3 otherwise. Each adapter uses the lower of the requested instance version and its own API version. On Vulkan 1.4, the backend queries and enables `maintenance5` and `dynamicRenderingLocalRead` through core features. On 1.3, each feature requires its corresponding extension (`VK_KHR_maintenance5` or `VK_KHR_dynamic_rendering_local_read`). Shader cooking defaults to `vulkan1.3` for compatibility across both paths. Configure with `-DRACHIS_SHADER_SPIRV_ENVIRONMENT=vulkan1.4` for 1.4 validation and shader artifact keys. See [shader cooking](using.md#vulkan-14-shader-cooking).
 
-The C++ API exposes three optional Vulkan 1.4 features. On Vulkan 1.3, use 16/32-bit indices, an instance step rate of one, and staging-buffer uploads.
+For line lists and strips, set `GraphicsPipelineDesc::lineRasterization.mode` to `rectangular`, `bresenham` or `smooth`. Check `rectangularLines`, `bresenhamLines` or `smoothLines` respectively. Stippling requires the matching `stippledRectangularLines`, `stippledBresenhamLines` or `stippledSmoothLines` capability. Set `stippled = true`, a 16-bit pattern and a repeat factor from 1 to 256. Bresenham and smooth modes require alpha-to-coverage off. The default `automatic` mode preserves the original rasterizer state.
+
+Select shader variants using `shaderSubgroupRotate`, `shaderSubgroupRotateClustered`, `shaderFloatControls2` and `shaderExpectAssume` in `DeviceCapabilities`. A rotate instruction with a cluster size needs both rotate flags. These line and shader features are enabled only on the Vulkan 1.4 core path.
+
+The C++ API also exposes the following optional Vulkan 1.4 features. On Vulkan 1.3, use 16/32-bit indices, an instance step rate of one, and staging-buffer uploads.
 
 - Check `DeviceCapabilities::indexTypeUint8` before binding `IndexFormat::uint8` or using it for strip restart (restart value `0xff`).
 - For per-instance vertex buffers, `instanceStepRate` can range from 1 through `vertexInput.maxInstanceStepRate`. Rates above one require support for nonzero first instance. A rate of two shares one element across two instances.

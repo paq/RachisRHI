@@ -2870,6 +2870,36 @@ namespace rachis
             {
                 return std::unexpected(detail::preferDeviceLossError(*backend_, std::move(valid.error())));
             }
+            const auto& line = desc.lineRasterization;
+            if (line.mode != LineRasterizationMode::automatic || line.stippled)
+            {
+                const auto& caps = backend_->capabilities();
+                if ((desc.topology != PrimitiveTopology::lineList && desc.topology != PrimitiveTopology::lineStrip) ||
+                    (line.stippled && (line.factor < 1 || line.factor > 256)) ||
+                    (line.mode != LineRasterizationMode::rectangular && desc.alphaToCoverageEnabled))
+                    return std::unexpected(Error{ErrorCode::invalidArgument,
+                                                 0,
+                                                 "Invalid line topology, stipple factor or alpha-to-coverage state."});
+                bool supported = false;
+                switch (line.mode)
+                {
+                case LineRasterizationMode::rectangular:
+                    supported = caps.rectangularLines && (!line.stippled || caps.stippledRectangularLines);
+                    break;
+                case LineRasterizationMode::bresenham:
+                    supported = caps.bresenhamLines && (!line.stippled || caps.stippledBresenhamLines);
+                    break;
+                case LineRasterizationMode::smooth:
+                    supported = caps.smoothLines && (!line.stippled || caps.stippledSmoothLines);
+                    break;
+                default:
+                    return std::unexpected(
+                        Error{ErrorCode::invalidArgument, 0, "Select an explicit line rasterization mode."});
+                }
+                if (!supported)
+                    return std::unexpected(
+                        Error{ErrorCode::unsupported, 0, "Requested line rasterization mode is unavailable."});
+            }
             return backend_->createGraphicsPipeline(desc);
         });
     }

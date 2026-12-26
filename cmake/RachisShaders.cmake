@@ -30,7 +30,7 @@
 #   Metal        slangc and RachisShaderBinaryTool PNMS          not compiled
 #
 # Every backend defines RACHIS_D3D12=1, RACHIS_VULKAN=1, or RACHIS_METAL=1, and Vulkan SPIR-V is
-# for vulkan1.3, checked with spirv-val. HLSL and Slang SPIR-V also define __spirv__, which dxc
+# checked with spirv-val for RACHIS_SHADER_SPIRV_ENVIRONMENT. HLSL and Slang SPIR-V also define __spirv__, which dxc
 # defines itself. GLSL is Vulkan-only: on the other backends its bytecode is empty, and
 # Rachis::RHI needs Vulkan. HLSL and Slang compile with the RachisRHI include directory on the
 # include path, so a shader can include "Rachis/DrawIndex.hlsli".

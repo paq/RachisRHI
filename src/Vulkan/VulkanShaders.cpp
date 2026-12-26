@@ -3904,6 +3904,10 @@ namespace rachis::vulkan
             bool localSizeId = false;
             bool imageGatherExtended = false;
             bool sampleRateShading = false;
+            bool shaderSubgroupRotate = false;
+            bool shaderSubgroupRotateClustered = false;
+            bool shaderFloatControls2 = false;
+            bool shaderExpectAssume = false;
             bool minLod = false;
             bool runtimeDescriptorArray = false;
             bool uniformBufferArrayNonUniformIndexing = false;
@@ -4018,6 +4022,15 @@ namespace rachis::vulkan
             case spirvCapabilitySampleRateShading:
                 requirements.sampleRateShading = true;
                 break;
+            case 6026: // GroupNonUniformRotateKHR
+                requirements.shaderSubgroupRotate = true;
+                break;
+            case 6029: // FloatControls2
+                requirements.shaderFloatControls2 = true;
+                break;
+            case 5629: // ExpectAssumeKHR
+                requirements.shaderExpectAssume = true;
+                break;
             case spirvCapabilityMinLod:
                 requirements.minLod = true;
                 break;
@@ -4094,6 +4107,10 @@ namespace rachis::vulkan
             const auto* words = instruction.words;
             switch (opcode)
             {
+            case 4431: // OpGroupNonUniformRotateKHR has an optional ClusterSize operand.
+                requirements.shaderSubgroupRotate = true;
+                requirements.shaderSubgroupRotateClustered |= wordCount == 7;
+                break;
             case spirvOpCapability:
                 if (wordCount >= 2)
                 {
@@ -4241,6 +4258,15 @@ namespace rachis::vulkan
                                     "Extended image gather offsets are not available on this device."},
                 FeatureSupportCheck{requirements.sampleRateShading && !features.sampleRateShading,
                                     "Sample-rate shading is not available on this device."},
+                FeatureSupportCheck{requirements.shaderSubgroupRotate && !capabilities.shaderSubgroupRotate,
+                                    "shaderSubgroupRotate is unavailable."},
+                FeatureSupportCheck{requirements.shaderSubgroupRotateClustered &&
+                                        !capabilities.shaderSubgroupRotateClustered,
+                                    "shaderSubgroupRotateClustered is unavailable."},
+                FeatureSupportCheck{requirements.shaderFloatControls2 && !capabilities.shaderFloatControls2,
+                                    "shaderFloatControls2 is unavailable."},
+                FeatureSupportCheck{requirements.shaderExpectAssume && !capabilities.shaderExpectAssume,
+                                    "shaderExpectAssume is unavailable."},
                 FeatureSupportCheck{requirements.minLod && !features.shaderResourceMinLod,
                                     "Shader minimum-LOD clamps are not available on this device."},
                 FeatureSupportCheck{

@@ -248,6 +248,7 @@ namespace rachis::vulkan
             FrontFace frontFace = FrontFace::counterClockwise;
             CullMode cullMode = CullMode::back;
             FillMode fillMode = FillMode::solid;
+            LineRasterizationState lineRasterization = {};
             std::int32_t depthBias = 0;
             float depthBiasClamp = 0.0F;
             float depthBiasSlopeScale = 0.0F;

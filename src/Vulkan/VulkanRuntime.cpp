@@ -1629,6 +1629,16 @@ namespace rachis::vulkan
                 record.maintenance6 = features.v14.maintenance6 == VK_TRUE;
                 record.indexTypeUint8 = features.v14.indexTypeUint8 == VK_TRUE;
                 record.hostImageCopy = features.v14.hostImageCopy == VK_TRUE;
+                record.rectangularLines = features.v14.rectangularLines == VK_TRUE;
+                record.bresenhamLines = features.v14.bresenhamLines == VK_TRUE;
+                record.smoothLines = features.v14.smoothLines == VK_TRUE;
+                record.stippledRectangularLines = features.v14.stippledRectangularLines == VK_TRUE;
+                record.stippledBresenhamLines = features.v14.stippledBresenhamLines == VK_TRUE;
+                record.stippledSmoothLines = features.v14.stippledSmoothLines == VK_TRUE;
+                record.shaderSubgroupRotate = features.v14.shaderSubgroupRotate == VK_TRUE;
+                record.shaderSubgroupRotateClustered = features.v14.shaderSubgroupRotateClustered == VK_TRUE;
+                record.shaderFloatControls2 = features.v14.shaderFloatControls2 == VK_TRUE;
+                record.shaderExpectAssume = features.v14.shaderExpectAssume == VK_TRUE;
             }
             else if (hasExtension(device.extensions, VK_KHR_DYNAMIC_RENDERING_LOCAL_READ_EXTENSION_NAME))
             {
@@ -3013,6 +3023,16 @@ namespace rachis::vulkan
                 chain.v14.maintenance6 = record.maintenance6 ? VK_TRUE : VK_FALSE;
                 chain.v14.indexTypeUint8 = record.indexTypeUint8;
                 chain.v14.hostImageCopy = record.hostImageCopy;
+                chain.v14.rectangularLines = record.rectangularLines;
+                chain.v14.bresenhamLines = record.bresenhamLines;
+                chain.v14.smoothLines = record.smoothLines;
+                chain.v14.stippledRectangularLines = record.stippledRectangularLines;
+                chain.v14.stippledBresenhamLines = record.stippledBresenhamLines;
+                chain.v14.stippledSmoothLines = record.stippledSmoothLines;
+                chain.v14.shaderSubgroupRotate = record.shaderSubgroupRotate;
+                chain.v14.shaderSubgroupRotateClustered = record.shaderSubgroupRotateClustered;
+                chain.v14.shaderFloatControls2 = record.shaderFloatControls2;
+                chain.v14.shaderExpectAssume = record.shaderExpectAssume;
                 chain.v14.vertexAttributeInstanceRateDivisor = record.maxInstanceStepRate > 1;
                 prependToChain(chain.features2, chain.v14, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_4_FEATURES);
             }
@@ -3548,6 +3568,16 @@ namespace rachis::vulkan
         capabilities.indirectDraws = true;
         capabilities.indexTypeUint8 = record.indexTypeUint8;
         capabilities.hostImageCopy = record.hostImageCopy;
+        capabilities.rectangularLines = record.rectangularLines;
+        capabilities.bresenhamLines = record.bresenhamLines;
+        capabilities.smoothLines = record.smoothLines;
+        capabilities.stippledRectangularLines = record.stippledRectangularLines;
+        capabilities.stippledBresenhamLines = record.stippledBresenhamLines;
+        capabilities.stippledSmoothLines = record.stippledSmoothLines;
+        capabilities.shaderSubgroupRotate = record.shaderSubgroupRotate;
+        capabilities.shaderSubgroupRotateClustered = record.shaderSubgroupRotateClustered;
+        capabilities.shaderFloatControls2 = record.shaderFloatControls2;
+        capabilities.shaderExpectAssume = record.shaderExpectAssume;
         capabilities.multiDrawIndirect = record.multiDrawIndirect;
         capabilities.drawIndirectCount = record.drawIndirectCount;
         capabilities.shaderDrawIndex = record.shaderDrawParameters;

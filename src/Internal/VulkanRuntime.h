@@ -208,6 +208,16 @@ namespace rachis::vulkan
         bool maintenance6 = false;
         bool indexTypeUint8 = false;
         bool hostImageCopy = false;
+        bool rectangularLines = false;
+        bool bresenhamLines = false;
+        bool smoothLines = false;
+        bool stippledRectangularLines = false;
+        bool stippledBresenhamLines = false;
+        bool stippledSmoothLines = false;
+        bool shaderSubgroupRotate = false;
+        bool shaderSubgroupRotateClustered = false;
+        bool shaderFloatControls2 = false;
+        bool shaderExpectAssume = false;
         std::uint32_t maxInstanceStepRate = 1;
         bool dynamicRenderingLocalRead = false;
         MeshShaderCapabilities meshShader{};

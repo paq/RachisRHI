@@ -677,3 +677,7 @@ the motion vectors include jitter. Submit a camera's evaluations in frame order.
 After evaluation, bind the next compute or ray-tracing pipeline before use.
 Transition the output for its next consumer. Destroy the upscaler when the
 camera retires. A recorded command retains its feature through GPU completion.
+
+### Vulkan 1.4 shader cooking
+
+Set `-DRACHIS_SHADER_SPIRV_ENVIRONMENT=vulkan1.4` at CMake configuration time to use the Vulkan 1.4 target for glslang and spirv-val. The default is `vulkan1.3`. Slang emits SPIR-V directly. DXC uses its native 1.4 target when advertised by its help output, otherwise CMake reports the 1.3 compiler target and still validates against 1.4. The artifact key records the validation environment and compiler options separately. Use a compiler that supports the instructions your shader needs. Keep 1.3-compatible variants for devices without the corresponding features.
