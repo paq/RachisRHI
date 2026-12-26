@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- C ABI 9 exposes optional Vulkan 1.4 host texture uploads and readback, 8-bit indices, line rasterization and shader capabilities. Rebuild clients using earlier ABI 9 snapshots for the expanded device capabilities and graphics pipeline descriptors.
+
 - C ABI version 9 (`RACHIS_ABI_VERSION` 9, `librachis.so.9` / `librachis.9.dylib`): `RACHIS_BINDING_MULTISAMPLED_TEXTURE` and `RACHIS_FORMAT_FEATURE_MULTISAMPLE_LOAD`.
 - Multisampled texture bindings: `BindingType::multisampledTexture` and `ShaderResourceType::multisampledTexture` bind sampled views of multisampled textures for per-sample loads (`Texture2DMS` / `Texture2DMSArray`, Metal `texture2d_ms` / `texture2d_ms_array`, SPIR-V sampled images with `MS = 1`) on Direct3D 12, Vulkan, and Metal. Shader reflection, generated binding layouts, and pipeline validation now keep them apart from `sampledTexture`, and binding sets reject a view whose sample count does not match its entry. `FormatFeature::multisampleLoad` reports the formats that support sampled multisampled textures, and Metal and Vulkan now reject cube, 3D, and storage views of multisampled textures as Direct3D 12 already did.
 

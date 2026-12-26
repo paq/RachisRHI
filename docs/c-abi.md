@@ -181,14 +181,26 @@ Each `rachis_mapped_range` is an `offset` from the start of the buffer (not of t
 | `RACHIS_STATUS_UNSUPPORTED` | Flush on a buffer that is not `RACHIS_MEMORY_UPLOAD`, or invalidate on one that is not `RACHIS_MEMORY_READBACK` |
 | `RACHIS_STATUS_INVALID_STATE` | The buffer is not mapped |
 
+### Vulkan 1.4 optional features in ABI 9
+
+Recompile clients built with an earlier development snapshot of ABI 9. Both `rachis_device_capabilities` and `rachis_graphics_pipeline_desc` grew. Zero-initialize the structures and supply the current `struct_size`.
+
+Check `host_image_copy` before using `rachis_texture_create_with_data`. Supply exactly four bytes per texel for single-sampled, non-transient 2D RGBA8 or BGRA8 (UNORM or sRGB) images. Pack the layers of each mip consecutively from mip 0 onward, without padding. Each dimension halves at each mip, rounding down to a minimum of one. The initial layout is `RACHIS_LAYOUT_COMMON`.
+
+Use `RACHIS_HOST_IMAGE_MEMORY_DEVICE_LOCAL` for GPU use. Include `RACHIS_TEXTURE_COPY_SOURCE` for staged reads on the graphics queue, which must have access to the image. Otherwise reads use direct host copies. For frequent CPU access request `RACHIS_HOST_IMAGE_MEMORY_HOST_CACHED` and handle `RACHIS_STATUS_UNSUPPORTED` if compatible memory is unavailable. Before calling `rachis_texture_read_data`, return every subresource to common, wait for prior GPU work and exclude concurrent use. It reads the entire host-created texture synchronously in the same packed order.
+
+For line lists and strips, set `line_rasterization_mode` to `RACHIS_LINE_RASTERIZATION_RECTANGULAR`, `RACHIS_LINE_RASTERIZATION_BRESENHAM` or `RACHIS_LINE_RASTERIZATION_SMOOTH` when the corresponding `rectangular_lines`, `bresenham_lines` or `smooth_lines` flag is set. For stippling check the corresponding `stippled_` flag, set `line_stipple_enabled` to 1 and provide a factor from 1 through 256 and a 16-bit pattern. Zero initialization selects automatic rasterization without stippling.
+
+Select compatible SPIR-V using `shader_subgroup_rotate`, `shader_subgroup_rotate_clustered`, `shader_float_controls2` and `shader_expect_assume`. Clustered rotation requires both rotate flags.
+
 ## Vertex buffers and indexed draws
 
 - **Shader inputs:** A vertex shader module lists every input location it reads in `vertex_input_locations` (each one unique and below `RACHIS_MAX_VERTEX_ATTRIBUTES`). Other stages leave the list empty. Every backend checks the list against the bytecode and returns `RACHIS_STATUS_INVALID_ARGUMENT` if it omits an input the shader reads; it may also name an input the compiler removed because the shader never reads it. [Shaders](using.md#shaders) explains how shader inputs get their locations on each backend.
 - **Layouts:** `vertex_buffers` in `rachis_graphics_pipeline_desc` holds one `rachis_vertex_buffer_layout` per vertex buffer slot, in slot order. Each layout gives the `stride`, the `step_mode`, and its attributes (`format`, byte `offset`, and `shader_location`). The attributes must cover every location in the vertex shader's `vertex_input_locations`; attributes at other locations are ignored. Likewise, `push_constant_ranges` in a pipeline layout must make every push-constant byte a shader declares visible to its stage, and may hold more. A pipeline missing a declared location or byte returns `RACHIS_STATUS_VALIDATION_ERROR`. A `stride` of `0` feeds the same values to every vertex and instance. Offsets and strides follow the rules in [Vertex input](using.md#vertex-input).
 - **Step rate:** `instance_step_rate` `0` means `1`. `RACHIS_VERTEX_STEP_VERTEX` accepts only that. `RACHIS_VERTEX_STEP_INSTANCE` advances once every `instance_step_rate` instances, up to `max_vertex_instance_step_rate`.
-- **Binding:** `rachis_command_bind_vertex_buffers` binds `binding_count` buffers created with `RACHIS_BUFFER_VERTEX` to consecutive slots from `first_slot`; if any binding is rejected, none of them changes. `rachis_command_bind_index_buffer` binds a `RACHIS_BUFFER_INDEX` buffer as `RACHIS_INDEX_FORMAT_UINT16` or `RACHIS_INDEX_FORMAT_UINT32`.
+- **Binding:** `rachis_command_bind_vertex_buffers` binds `binding_count` buffers created with `RACHIS_BUFFER_VERTEX` to consecutive slots from `first_slot`; if any binding is rejected, none of them changes. `rachis_command_bind_index_buffer` binds a `RACHIS_BUFFER_INDEX` buffer as `RACHIS_INDEX_FORMAT_UINT16` or `RACHIS_INDEX_FORMAT_UINT32`. When `index_type_uint8` is set, `RACHIS_INDEX_FORMAT_UINT8` is also available.
 - **Drawing:** `rachis_command_draw_indexed` reads `index_count` indices starting at index `first_index` of the bound index buffer and adds `base_vertex` to each.
-- **Indexed strips:** For a line or triangle strip drawn with an index buffer, set `strip_index_format` to the format of that index buffer. This turns on primitive restart at index `0xFFFF` or `0xFFFFFFFF`, and Metal requires it for indexed strip draws. Leave it `RACHIS_STRIP_INDEX_NONE` for list topologies, where any other value returns `RACHIS_STATUS_INVALID_ARGUMENT`.
+- **Indexed strips:** For a line or triangle strip drawn with an index buffer, set `strip_index_format` to the format of that index buffer. This turns on primitive restart at index `0xFF` (`RACHIS_STRIP_INDEX_UINT8`), `0xFFFF` or `0xFFFFFFFF`, and Metal requires it for indexed strip draws. Leave it `RACHIS_STRIP_INDEX_NONE` for list topologies, where any other value returns `RACHIS_STATUS_INVALID_ARGUMENT`.
 
 ## Adapters
 

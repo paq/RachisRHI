@@ -453,6 +453,12 @@ namespace
     static_assert(bitsOf(RACHIS_PRESENT_MODE_IMMEDIATE_BIT) == 1U << bitsOf(RACHIS_PRESENT_IMMEDIATE));
     static_assert(RACHIS_REMAINING_SUBRESOURCES == rachis::remainingSubresources);
     static_assert(RACHIS_WHOLE_SIZE == rachis::wholeResource);
+    static_assert(bitsOf(RACHIS_INDEX_FORMAT_UINT8) == bitsOf(rachis::IndexFormat::uint8));
+    static_assert(bitsOf(RACHIS_STRIP_INDEX_UINT8) == bitsOf(rachis::IndexFormat::uint8) + 1U);
+    static_assert(bitsOf(RACHIS_LINE_RASTERIZATION_AUTOMATIC) == bitsOf(rachis::LineRasterizationMode::automatic));
+    static_assert(bitsOf(RACHIS_LINE_RASTERIZATION_RECTANGULAR) == bitsOf(rachis::LineRasterizationMode::rectangular));
+    static_assert(bitsOf(RACHIS_LINE_RASTERIZATION_BRESENHAM) == bitsOf(rachis::LineRasterizationMode::bresenham));
+    static_assert(bitsOf(RACHIS_LINE_RASTERIZATION_SMOOTH) == bitsOf(rachis::LineRasterizationMode::smooth));
     static_assert(bitsOf(RACHIS_INDEX_FORMAT_UINT16) == bitsOf(rachis::IndexFormat::uint16));
     static_assert(bitsOf(RACHIS_INDEX_FORMAT_UINT32) == bitsOf(rachis::IndexFormat::uint32));
     static_assert(bitsOf(RACHIS_STRIP_INDEX_UINT16) == bitsOf(rachis::IndexFormat::uint16) + 1U);
@@ -1912,6 +1918,18 @@ extern "C"
             output->max_storage_buffer_binding_size = capabilities->limits.maxStorageBufferBindingSize;
             output->max_uniform_buffer_binding_size = capabilities->limits.maxUniformBufferSize;
             output->color_input_attachments = capabilities->colorInputAttachments;
+            output->index_type_uint8 = capabilities->indexTypeUint8;
+            output->host_image_copy = capabilities->hostImageCopy;
+            output->rectangular_lines = capabilities->rectangularLines;
+            output->bresenham_lines = capabilities->bresenhamLines;
+            output->smooth_lines = capabilities->smoothLines;
+            output->stippled_rectangular_lines = capabilities->stippledRectangularLines;
+            output->stippled_bresenham_lines = capabilities->stippledBresenhamLines;
+            output->stippled_smooth_lines = capabilities->stippledSmoothLines;
+            output->shader_subgroup_rotate = capabilities->shaderSubgroupRotate;
+            output->shader_subgroup_rotate_clustered = capabilities->shaderSubgroupRotateClustered;
+            output->shader_float_controls2 = capabilities->shaderFloatControls2;
+            output->shader_expect_assume = capabilities->shaderExpectAssume;
             output->reserved2 = 0;
             output->min_uniform_buffer_offset_alignment = capabilities->limits.minUniformBufferOffsetAlignment;
             output->min_storage_buffer_offset_alignment = capabilities->limits.minStorageBufferOffsetAlignment;
@@ -2310,10 +2328,14 @@ extern "C"
         });
     }
 
-    rachis_status rachis_texture_create(rachis_device* device,
-                                        const rachis_texture_desc* desc,
-                                        rachis_handle* output,
-                                        rachis_error* error)
+    static rachis_status createTextureImpl(const void* bytes,
+                                           uint64_t size,
+                                           uint32_t memory,
+                                           bool upload,
+                                           rachis_device* device,
+                                           const rachis_texture_desc* desc,
+                                           rachis_handle* output,
+                                           rachis_error* error)
     {
         return boundary(error, [&]() -> rachis_status {
             if (device == nullptr || output == nullptr)
@@ -2329,6 +2351,8 @@ extern "C"
             {
                 return fail(error, RACHIS_STATUS_ABI_MISMATCH, "unsupported texture descriptor layout");
             }
+            if (upload && (!validHostByteSpan(bytes, size) || memory > RACHIS_HOST_IMAGE_MEMORY_HOST_CACHED))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid host texture upload arguments");
             const auto format = nativeFormat(desc->format);
             if (!format || desc->dimension > RACHIS_TEXTURE_3D || (desc->usage & ~knownTextureUsage) != 0)
             {
@@ -2359,6 +2383,12 @@ extern "C"
                 native.usage = static_cast<rachis::TextureUsage>(desc->usage);
                 native.viewFormats = *viewFormats;
                 native.label = optionalString(desc->label);
+                if (upload)
+                    return device->native.createTextureWithData(
+                        native,
+                        {static_cast<const std::byte*>(bytes), static_cast<std::size_t>(size)},
+                        memory == RACHIS_HOST_IMAGE_MEMORY_HOST_CACHED ? rachis::HostImageMemory::hostCached
+                                                                       : rachis::HostImageMemory::deviceLocal);
                 return device->native.createTexture(native);
             });
             if (status == RACHIS_STATUS_OK)
@@ -2366,6 +2396,44 @@ extern "C"
                 device->tokens.find(*output)->format = *format;
             }
             return status;
+        });
+    }
+
+    rachis_status rachis_texture_create(rachis_device* device,
+                                        const rachis_texture_desc* desc,
+                                        rachis_handle* output,
+                                        rachis_error* error)
+    {
+        return createTextureImpl(nullptr, 0, 0, false, device, desc, output, error);
+    }
+
+    rachis_status rachis_texture_create_with_data(rachis_device* device,
+                                                  const rachis_texture_desc* desc,
+                                                  const void* bytes,
+                                                  uint64_t size,
+                                                  uint32_t memory,
+                                                  rachis_handle* output,
+                                                  rachis_error* error)
+    {
+        return createTextureImpl(bytes, size, memory, true, device, desc, output, error);
+    }
+
+    rachis_status rachis_texture_read_data(
+        rachis_device* device, rachis_handle texture, void* bytes, uint64_t size, rachis_error* error)
+    {
+        return boundary(error, [&]() -> rachis_status {
+            if (device == nullptr || !validHostByteSpan(bytes, size))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid host texture read arguments");
+            std::shared_lock const lock(device->mutex);
+            if (const auto lost = rejectLostDevice(*device, error))
+                return *lost;
+            const auto* token = findTexture(device->tokens, texture);
+            if (!token)
+                return invalidHandle(error);
+            return result(
+                error,
+                device->native.readTextureData(rachis::TextureHandle{token->native},
+                                               {static_cast<std::byte*>(bytes), static_cast<std::size_t>(size)}));
         });
     }
 
@@ -4189,10 +4257,14 @@ extern "C"
             }
             if (!validArray(desc->vertex_buffers, desc->vertex_buffer_count) ||
                 desc->vertex_buffer_count > RACHIS_MAX_VERTEX_BUFFERS ||
-                desc->strip_index_format > RACHIS_STRIP_INDEX_UINT32)
+                desc->strip_index_format > RACHIS_STRIP_INDEX_UINT8)
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid graphics vertex input");
             }
+            if (desc->line_rasterization_mode > RACHIS_LINE_RASTERIZATION_SMOOTH || desc->line_stipple_enabled > 1 ||
+                desc->line_stipple_pattern > 0xffff || desc->line_stipple_factor > 256 ||
+                (desc->line_stipple_enabled && !desc->line_stipple_factor))
+                return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "invalid line rasterization state");
             std::vector<std::vector<rachis::VertexAttribute>> vertexAttributes(desc->vertex_buffer_count);
             std::vector<rachis::VertexBufferLayout> vertexBuffers;
             vertexBuffers.reserve(desc->vertex_buffer_count);
@@ -4282,6 +4354,10 @@ extern "C"
                     .sampleCount = desc->sample_count == 0 ? 1U : desc->sample_count,
                     .label = optionalString(desc->label),
                     .specializationConstants = specializationConstants,
+                    .lineRasterization = {static_cast<rachis::LineRasterizationMode>(desc->line_rasterization_mode),
+                                          desc->line_stipple_enabled != 0,
+                                          desc->line_stipple_enabled ? desc->line_stipple_factor : 1U,
+                                          static_cast<std::uint16_t>(desc->line_stipple_pattern)},
                 });
             });
         });
@@ -4693,7 +4769,7 @@ extern "C"
                                                    rachis_error* error)
     {
         return boundary(error, [&]() -> rachis_status {
-            if (device == nullptr || indexFormat > RACHIS_INDEX_FORMAT_UINT32)
+            if (device == nullptr || indexFormat > RACHIS_INDEX_FORMAT_UINT8)
             {
                 return fail(error, RACHIS_STATUS_INVALID_ARGUMENT, "device is null or the index format is invalid");
             }

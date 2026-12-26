@@ -1005,6 +1005,61 @@ TEST_CASE("C ABI multisampled texture bindings accept only views of multisampled
     requireNoValidationErrors(device.get(), error);
 }
 
+TEST_CASE("C ABI host image transfers preserve packed mips and array layers",
+          RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
+{
+    auto error = makeError();
+    auto device = createDevice(error, RACHIS_VALIDATION_STANDARD);
+    rachis_device_capabilities caps{};
+    caps.struct_size = sizeof(caps);
+    requireOk(rachis_device_query_capabilities(device.get(), &caps, &error), error);
+    CHECK((!caps.shader_subgroup_rotate_clustered || caps.shader_subgroup_rotate));
+    rachis_texture_desc desc{};
+    desc.struct_size = sizeof(desc);
+    desc.abi_version = RACHIS_ABI_VERSION;
+    desc.dimension = RACHIS_TEXTURE_2D;
+    desc.format = RACHIS_FORMAT_RGBA8_UNORM;
+    desc.usage = RACHIS_TEXTURE_COPY_SOURCE | RACHIS_TEXTURE_SAMPLED;
+    desc.width = 3;
+    desc.height = 2;
+    desc.depth_or_array_layers = 2;
+    desc.mip_levels = 2;
+    desc.sample_count = 1;
+    std::array<std::uint8_t, (6 + 1) * 2 * 4> bytes{};
+    for (std::size_t i = 0; i < bytes.size(); ++i)
+        bytes[i] = static_cast<std::uint8_t>(i * 3);
+    rachis_handle image = 42;
+    const auto upload = [&](std::uint32_t memory, const void* data) {
+        return rachis_texture_create_with_data(device.get(), &desc, data, bytes.size(), memory, &image, &error);
+    };
+    CHECK(upload(0, nullptr) == RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(image == 0);
+    CHECK(upload(256, bytes.data()) == RACHIS_STATUS_INVALID_ARGUMENT);
+    for (auto memory : {RACHIS_HOST_IMAGE_MEMORY_DEVICE_LOCAL, RACHIS_HOST_IMAGE_MEMORY_HOST_CACHED})
+    {
+        auto status = upload(memory, bytes.data());
+        if (!caps.host_image_copy ||
+            (memory == RACHIS_HOST_IMAGE_MEMORY_HOST_CACHED && status == RACHIS_STATUS_UNSUPPORTED))
+        {
+            REQUIRE(status == RACHIS_STATUS_UNSUPPORTED);
+            CHECK(image == 0);
+            continue;
+        }
+        requireOk(status, error);
+        decltype(bytes) output{};
+        const auto read = [&](void* data, std::uint64_t size) {
+            return rachis_texture_read_data(device.get(), image, data, size, &error);
+        };
+        CHECK(read(nullptr, output.size()) == RACHIS_STATUS_INVALID_ARGUMENT);
+        CHECK(read(output.data(), output.size() - 4) == RACHIS_STATUS_INVALID_ARGUMENT);
+        requireOk(read(output.data(), output.size()), error);
+        CHECK(output == bytes);
+        requireOk(rachis_texture_destroy(device.get(), image, &error), error);
+        CHECK(read(output.data(), output.size()) == RACHIS_STATUS_INVALID_ARGUMENT);
+    }
+    requireNoValidationErrors(device.get(), error);
+}
+
 TEST_CASE("C ABI buffer bindings reject ranges and offsets past the reported limits",
           RACHIS_CABI_DEVICE_SIZE RACHIS_CABI_DEVICE_REQUIRES "[rachis][cabi]")
 {
@@ -1306,7 +1361,35 @@ TEST_CASE("C ABI draws an indexed quad from mapped vertex and index buffers",
     vertexLayout.attributes = nullptr;
     rejectsPipeline(RACHIS_STATUS_INVALID_ARGUMENT);
     vertexLayout.attributes = attributes.data();
-    pipelineDesc.strip_index_format = RACHIS_STRIP_INDEX_UINT32 + 1;
+    auto lines = pipelineDesc;
+    lines.topology = RACHIS_TOPOLOGY_LINE_LIST;
+    lines.line_rasterization_mode = RACHIS_LINE_RASTERIZATION_RECTANGULAR;
+    lines.line_stipple_enabled = 1;
+    lines.line_stipple_factor = 2;
+    lines.line_stipple_pattern = 0x0f0f;
+    rachis_handle linePipeline = 0;
+    const auto lineStatus = rachis_graphics_pipeline_create(device.get(), &lines, &linePipeline, &error);
+    if (capabilities.rectangular_lines && capabilities.stippled_rectangular_lines)
+    {
+        requireOk(lineStatus, error);
+        requireOk(rachis_pipeline_destroy(device.get(), linePipeline, &error), error);
+    }
+    else
+        CHECK(lineStatus == RACHIS_STATUS_UNSUPPORTED);
+    lines.line_stipple_pattern = 0x10000;
+    CHECK(rachis_graphics_pipeline_create(device.get(), &lines, &linePipeline, &error) ==
+          RACHIS_STATUS_INVALID_ARGUMENT);
+    CHECK(linePipeline == 0);
+    if (capabilities.index_type_uint8)
+    {
+        auto strip = pipelineDesc;
+        strip.topology = RACHIS_TOPOLOGY_TRIANGLE_STRIP;
+        strip.strip_index_format = RACHIS_STRIP_INDEX_UINT8;
+        rachis_handle byteStrip = 0;
+        requireOk(rachis_graphics_pipeline_create(device.get(), &strip, &byteStrip, &error), error);
+        requireOk(rachis_pipeline_destroy(device.get(), byteStrip, &error), error);
+    }
+    pipelineDesc.strip_index_format = RACHIS_STRIP_INDEX_UINT8 + 1;
     rejectsPipeline(RACHIS_STATUS_INVALID_ARGUMENT);
     pipelineDesc.strip_index_format = RACHIS_STRIP_INDEX_UINT16;
     rejectsPipeline(RACHIS_STATUS_INVALID_ARGUMENT);
@@ -1428,8 +1511,13 @@ TEST_CASE("C ABI draws an indexed quad from mapped vertex and index buffers",
     requireOk(rachis_command_bind_vertex_buffers(device.get(), command, 0, &vertexBinding, 1, &error), error);
     CHECK(rachis_command_draw_indexed(device.get(), command, 6, 1, 2, 1, 0, &error) != RACHIS_STATUS_OK);
     CHECK(rachis_command_bind_index_buffer(
-              device.get(), command, indexBuffer, RACHIS_INDEX_FORMAT_UINT32 + 1, 0, &error) ==
+              device.get(), command, indexBuffer, RACHIS_INDEX_FORMAT_UINT8 + 1, 0, &error) ==
           RACHIS_STATUS_INVALID_ARGUMENT);
+    const auto byteStatus =
+        rachis_command_bind_index_buffer(device.get(), command, indexBuffer, RACHIS_INDEX_FORMAT_UINT8, 1, &error);
+    const rachis_status expectedByteStatus =
+        capabilities.index_type_uint8 ? RACHIS_STATUS_OK : RACHIS_STATUS_UNSUPPORTED;
+    CHECK(byteStatus == expectedByteStatus);
     CHECK(rachis_command_bind_index_buffer(device.get(), command, pipeline, RACHIS_INDEX_FORMAT_UINT16, 0, &error) ==
           RACHIS_STATUS_INVALID_ARGUMENT);
     requireOk(

@@ -552,13 +552,15 @@ extern "C"
     enum
     {
         RACHIS_INDEX_FORMAT_UINT16 = 0,
-        RACHIS_INDEX_FORMAT_UINT32 = 1
+        RACHIS_INDEX_FORMAT_UINT32 = 1,
+        RACHIS_INDEX_FORMAT_UINT8 = 2
     };
     enum
     {
         RACHIS_STRIP_INDEX_NONE = 0,
         RACHIS_STRIP_INDEX_UINT16 = 1,
-        RACHIS_STRIP_INDEX_UINT32 = 2
+        RACHIS_STRIP_INDEX_UINT32 = 2,
+        RACHIS_STRIP_INDEX_UINT8 = 3
     };
     enum
     {
@@ -708,6 +710,18 @@ extern "C"
         uint64_t min_uniform_buffer_offset_alignment;
         uint32_t color_input_attachments;
         uint32_t reserved2;
+        uint32_t index_type_uint8;
+        uint32_t host_image_copy;
+        uint32_t rectangular_lines;
+        uint32_t bresenham_lines;
+        uint32_t smooth_lines;
+        uint32_t stippled_rectangular_lines;
+        uint32_t stippled_bresenham_lines;
+        uint32_t stippled_smooth_lines;
+        uint32_t shader_subgroup_rotate;
+        uint32_t shader_subgroup_rotate_clustered;
+        uint32_t shader_float_controls2;
+        uint32_t shader_expect_assume;
     } rachis_device_capabilities;
 
     typedef struct rachis_format_properties
@@ -1383,6 +1397,14 @@ extern "C"
         uint64_t offset;
     } rachis_vertex_buffer_binding;
 
+    enum
+    {
+        RACHIS_LINE_RASTERIZATION_AUTOMATIC = 0,
+        RACHIS_LINE_RASTERIZATION_RECTANGULAR = 1,
+        RACHIS_LINE_RASTERIZATION_BRESENHAM = 2,
+        RACHIS_LINE_RASTERIZATION_SMOOTH = 3
+    };
+
     typedef struct rachis_graphics_pipeline_desc
     {
         uint32_t struct_size;
@@ -1405,6 +1427,10 @@ extern "C"
         uint32_t specialization_constant_count;
         uint32_t sample_count;
         uint32_t depth_clamp_enabled;
+        uint32_t line_rasterization_mode;
+        uint32_t line_stipple_enabled;
+        uint32_t line_stipple_factor;  /* 1..256 when enabled */
+        uint32_t line_stipple_pattern; /* 16 bits */
     } rachis_graphics_pipeline_desc;
 
     typedef struct rachis_viewport
@@ -1647,6 +1673,23 @@ extern "C"
                                                                     uint32_t range_count,
                                                                     rachis_error* error);
 
+    enum
+    {
+        RACHIS_HOST_IMAGE_MEMORY_DEVICE_LOCAL = 0,
+        RACHIS_HOST_IMAGE_MEMORY_HOST_CACHED = 1
+    };
+
+    /* Tightly packed RGBA8/BGRA8, all layers of each mip before the next mip. */
+    RACHIS_API rachis_status rachis_texture_create_with_data(rachis_device* device,
+                                                             const rachis_texture_desc* desc,
+                                                             const void* bytes,
+                                                             uint64_t size,
+                                                             uint32_t memory,
+                                                             rachis_handle* output,
+                                                             rachis_error* error);
+    /* Wait for prior GPU use and return every subresource to COMMON before reading. */
+    RACHIS_API rachis_status rachis_texture_read_data(
+        rachis_device* device, rachis_handle texture, void* bytes, uint64_t size, rachis_error* error);
     RACHIS_API rachis_status rachis_texture_create(rachis_device* device,
                                                    const rachis_texture_desc* desc,
                                                    rachis_handle* output,
