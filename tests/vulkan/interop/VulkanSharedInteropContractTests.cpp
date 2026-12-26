@@ -91,13 +91,38 @@ namespace
         REQUIRE(device.unmapBuffer(buffer).has_value());
     }
 
+    void prepareProducerReadback(rachis::Device& device,
+                                 rachis::CommandBuffer& command,
+                                 rachis::BufferHandle shared,
+                                 rachis::BufferHandle readback)
+    {
+        // Order the producer's earlier upload and any previous copy to the same readback buffer.
+        for (const auto buffer : {shared, readback})
+        {
+            REQUIRE(device
+                        .bufferBarrier(command,
+                                       rachis::BufferBarrier{
+                                           .buffer = buffer,
+                                           .stagesBefore = rachis::PipelineStage::copy,
+                                           .stagesAfter = rachis::PipelineStage::copy,
+                                           .accessBefore = rachis::Access::copyDestination,
+                                           .accessAfter = buffer == shared ? rachis::Access::copySource
+                                                                           : rachis::Access::copyDestination,
+                                       })
+                        .has_value());
+        }
+    }
+
     [[nodiscard]] rachis::TimelinePoint copyBuffer(rachis::Device& device,
                                                    rachis::BufferHandle source,
                                                    rachis::BufferHandle destination,
-                                                   rachis::QueueType queueType = rachis::QueueType::copy)
+                                                   rachis::QueueType queueType = rachis::QueueType::copy,
+                                                   bool producerReadback = false)
     {
         auto command = rachis::test::acquireCommandBuffer(device, queueType);
         REQUIRE(command.has_value());
+        if (producerReadback)
+            prepareProducerReadback(device, *command, source, destination);
         REQUIRE(device
                     .copyBuffer(*command,
                                 rachis::BufferCopy{
@@ -210,6 +235,17 @@ namespace
     {
         auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
         REQUIRE(command.has_value());
+        // Re-export checks reuse the same destination for copies from different images.
+        REQUIRE(device
+                    .bufferBarrier(*command,
+                                   rachis::BufferBarrier{
+                                       .buffer = readback,
+                                       .stagesBefore = rachis::PipelineStage::copy,
+                                       .stagesAfter = rachis::PipelineStage::copy,
+                                       .accessBefore = rachis::Access::copyDestination,
+                                       .accessAfter = rachis::Access::copyDestination,
+                                   })
+                    .has_value());
         REQUIRE(device
                     .textureBarrier(*command,
                                     rachis::TextureBarrier{
@@ -739,6 +775,7 @@ TEST_CASE("Vulkan shared buffers use explicit cross-device timeline handoffs",
 
     auto producerReadCommand = rachis::test::acquireCommandBuffer(producer, rachis::QueueType::copy);
     REQUIRE(producerReadCommand.has_value());
+    prepareProducerReadback(producer, *producerReadCommand, *sharedBuffer, *producerReadback);
     REQUIRE(producer
                 .copyBuffer(*producerReadCommand,
                             rachis::BufferCopy{
@@ -944,9 +981,11 @@ TEST_CASE("Vulkan shared buffer re-exports name their buffer after an earlier ex
     fillUpload(secondConsumer, *consumerUpload, consumerSeed);
     const auto consumerPoint = copyBuffer(secondConsumer, *consumerUpload, *reimported);
     handOff(secondConsumer, consumerPoint, producer, rachis::QueueType::copy);
-    REQUIRE(producer.wait(copyBuffer(producer, *otherBuffer, *producerReadback)).has_value());
+    REQUIRE(producer.wait(copyBuffer(producer, *otherBuffer, *producerReadback, rachis::QueueType::copy, true))
+                .has_value());
     requireReadback(producer, *producerReadback, otherSeed);
-    REQUIRE(producer.wait(copyBuffer(producer, *exportedBuffer, *producerReadback)).has_value());
+    REQUIRE(producer.wait(copyBuffer(producer, *exportedBuffer, *producerReadback, rachis::QueueType::copy, true))
+                .has_value());
     requireReadback(producer, *producerReadback, consumerSeed);
 
     REQUIRE(secondConsumer.destroyBuffer(*reimported).has_value());

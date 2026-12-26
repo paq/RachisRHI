@@ -450,7 +450,10 @@ TEST_CASE("Vulkan graphics pipeline binding rejects ray-tracing pipelines",
 
     auto command = rachis::test::acquireCommandBuffer(device, rachis::QueueType::graphics);
     REQUIRE(command.has_value());
-    REQUIRE(device.beginRendering(*command, rachis::RenderingDesc{}).has_value());
+    REQUIRE(
+        device
+            .beginRendering(*command, {.attachmentless = rachis::AttachmentlessRenderingDesc{.width = 1, .height = 1}})
+            .has_value());
     const auto graphicsBound = device.bindGraphicsPipeline(*command, *pipeline);
     REQUIRE_FALSE(graphicsBound.has_value());
     CHECK(graphicsBound.error().code == rachis::ErrorCode::invalidArgument);

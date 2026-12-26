@@ -1221,6 +1221,47 @@ namespace rachis::d3d12
     struct QueueManager::Impl final
     {
         ID3D12Device* device = nullptr;
+        struct ImportedFence final
+        {
+            SharedHandle identity;
+            ComPtr<ID3D12Fence> fence;
+        };
+        std::mutex importMutex;
+        std::vector<std::weak_ptr<ImportedFence>> imports;
+
+        // Duplicate NT handles can name the same timeline. Overlapping waits must
+        // use a single native fence even when their exported handle values differ.
+        Result<std::shared_ptr<ImportedFence>> importFence(SharedHandleView handle)
+        {
+            const auto source = std::bit_cast<HANDLE>(handle.value);
+            static const auto compare = reinterpret_cast<BOOL(WINAPI*)(HANDLE, HANDLE)>(
+                GetProcAddress(GetModuleHandleW(L"KernelBase.dll"), "CompareObjectHandles"));
+            if (!compare)
+                return std::unexpected(Error{ErrorCode::unsupported, 0, "CompareObjectHandles is unavailable."});
+            const std::scoped_lock lock(importMutex);
+            std::erase_if(imports, [](const auto& entry) { return entry.expired(); });
+            for (const auto& entry : imports)
+            {
+                if (auto live = entry.lock();
+                    live && compare(source, std::bit_cast<HANDLE>(live->identity.view().value)))
+                    return live;
+            }
+            auto imported = std::make_shared<ImportedFence>();
+            HANDLE duplicate = nullptr;
+            if (!DuplicateHandle(
+                    GetCurrentProcess(), source, GetCurrentProcess(), &duplicate, 0, FALSE, DUPLICATE_SAME_ACCESS))
+                return std::unexpected(nativeError(
+                    ErrorCode::invalidArgument, HRESULT_FROM_WIN32(GetLastError()), "DuplicateHandle(queue fence)"));
+            imported->identity = SharedHandle::adopt({handle.type, std::bit_cast<std::uintptr_t>(duplicate)});
+            const HRESULT result = device->OpenSharedHandle(duplicate, IID_PPV_ARGS(&imported->fence));
+            if (FAILED(result))
+                return std::unexpected(
+                    nativeError(result == E_OUTOFMEMORY ? ErrorCode::outOfMemory : ErrorCode::invalidArgument,
+                                result,
+                                "ID3D12Device::OpenSharedHandle(queue fence)"));
+            imports.emplace_back(imported);
+            return imported;
+        }
         std::shared_ptr<FenceEventPool> eventPool = std::make_shared<FenceEventPool>();
         ComPtr<ID3D12Device3> residencyDevice;
         ComPtr<ID3D12Fence> residencyFence;
@@ -2588,16 +2629,19 @@ namespace rachis::d3d12
             });
         }
 
-        ComPtr<ID3D12Fence> externalFence;
-        const HRESULT openResult =
-            impl_->device->OpenSharedHandle(std::bit_cast<HANDLE>(point.handle.value), IID_PPV_ARGS(&externalFence));
-        if (FAILED(openResult))
+        std::shared_ptr<Impl::ImportedFence> retention;
+        try
         {
-            return std::unexpected(
-                nativeError(openResult == E_OUTOFMEMORY ? ErrorCode::outOfMemory : ErrorCode::invalidArgument,
-                            openResult,
-                            "ID3D12Device::OpenSharedHandle(queue fence)"));
+            auto imported = impl_->importFence(point.handle);
+            if (!imported)
+                return std::unexpected(std::move(imported.error()));
+            retention = std::move(*imported);
         }
+        catch (const std::bad_alloc&)
+        {
+            return std::unexpected(Error{ErrorCode::outOfMemory, 0, "Failed to retain the imported D3D12 fence."});
+        }
+        const auto& externalFence = retention->fence;
         if (externalFence->GetCompletedValue() == std::numeric_limits<std::uint64_t>::max())
         {
             const HRESULT removedReason = impl_->device->GetDeviceRemovedReason();
@@ -2611,20 +2655,6 @@ namespace rachis::d3d12
                 0,
                 "The imported D3D12 fence reads UINT64_MAX because its producer device was removed or signalled that "
                 "value. No shared wait was enqueued.",
-            });
-        }
-
-        std::shared_ptr<void> retention;
-        try
-        {
-            retention = std::make_shared<ComPtr<ID3D12Fence>>(externalFence);
-        }
-        catch (const std::bad_alloc&)
-        {
-            return std::unexpected(Error{
-                ErrorCode::outOfMemory,
-                0,
-                "Failed to retain the imported D3D12 fence.",
             });
         }
 
